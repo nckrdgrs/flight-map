@@ -1,0 +1,292 @@
+# Personal global flight map.
+#
+#   ultrafeeder - decodes your RTL-SDR, serves the local tar1090 map,
+#                 feeds five community aggregators (adsb.lol, adsb.fi,
+#                 airplanes.live, FlyItalyADSB, ADS-B Exchange; feeding
+#                 unlocks their global data access; see README.md)
+#   globalmap   - merges local + adsb.fi snapshot + FlyItalyADSB (plus
+#                 optional extra sources) into one world map
+#                 (stdlib Python, negligible load on a server)
+#
+# Optional services are behind compose profiles and off by default:
+#   adsbhub   - feed your data TO ADSBHub (reciprocal stream is separate)
+#   uat978    - 978 MHz UAT decoder (second dongle)
+#   airframes - ACARS/VDL2 datalink feeding (extra dongle(s))
+#   piaware   - FlightAware feeder in relay mode (premium viewing only)
+#   fr24      - Flightradar24 feeder (premium viewing only)
+# Enable one with e.g.: docker compose --profile piaware up -d
+#
+# Copy .env.example to .env and fill it in before starting.
+services:
+  ultrafeeder:
+    image: ghcr.io/sdr-enthusiasts/docker-adsb-ultrafeeder:latest
+    container_name: ultrafeeder
+    hostname: ultrafeeder
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    device_cgroup_rules:
+      - "c 189:* rwm"
+    ports:
+      - "8080:80"       # tar1090 local map
+      - "30003:30003"   # SBS/BaseStation output
+      - "30005:30005"   # Beast output (other feeder software)
+    environment:
+      TZ: ${TZ:?set TZ in .env}
+      READSB_DEVICE_TYPE: rtlsdr
+      READSB_RTLSDR_DEVICE: ${READSB_RTLSDR_DEVICE:?set dongle serial in .env}
+      READSB_GAIN: auto
+      # Antenna position: required for MLAT, must be accurate (<10 m).
+      READSB_LAT: ${READSB_LAT:?set antenna latitude in .env}
+      READSB_LON: ${READSB_LON:?set antenna longitude in .env}
+      READSB_ALT: ${READSB_ALT:?set antenna altitude e.g. 30m in .env}
+      UUID: ${UUID:?set station UUID in .env}
+      MLAT_USER: ${MLAT_USER:?set station name in .env}
+      # Server build: graphs/collectd stats on, tar1090 self-updates,
+      # aircraft database (registration/type) in the local JSON.
+      GRAPHS1090_DISABLE: ${GRAPHS1090_DISABLE:-false}
+      UPDATE_TAR1090: "true"
+      TAR1090_ENABLE_AC_DB: "true"
+      # One decoder feeds all five networks at once; the merged union
+      # beats any single network. To stop feeding a network, delete
+      # its adsb/mlat lines (see README.md).
+      ULTRAFEEDER_CONFIG: >-
+        adsb,in.adsb.lol,30004,beast_reduce_plus_out;
+        adsb,feed.adsb.fi,30004,beast_reduce_plus_out;
+        adsb,feed.airplanes.live,30004,beast_reduce_plus_out;
+        adsb,dati.flyitalyadsb.com,4905,beast_reduce_plus_out;
+        adsb,feed.adsbexchange.com,30004,beast_reduce_plus_out;
+        mlat,in.adsb.lol,31090;
+        mlat,feed.adsb.fi,31090;
+        mlat,feed.airplanes.live,31090;
+        mlat,dati.flyitalyadsb.com,30100;
+        mlat,feed.adsbexchange.com,31090
+    volumes:
+      - ./data/globe_history:/var/globe_history
+      - ./data/collectd:/var/lib/collectd
+      - /dev/bus/usb:/dev/bus/usb
+    tmpfs:
+      - /run:exec,size=256M
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+
+  globalmap:
+    build: ./globalmap
+    image: flight-map-globalmap:latest
+    container_name: globalmap
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    healthcheck:
+      test: ["CMD", "python3", "-c",
+             "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      - ultrafeeder
+    ports:
+      - "${GLOBALMAP_PORT:-8081}:8081"
+    environment:
+      # Optional. Without it the map still gets local + adsb.fi data.
+      # Feeder Pro (free once FlyItalyADSB sees your feed) or paid Pro
+      # is required for the whole-world radius request.
+      FIA_API_KEY: ${FIA_API_KEY:-}
+      # Server polling: local every 1 s, FlyItaly every 10 s
+      # (259k req/month, well inside feeder Pro's 10M).
+      # adsb.fi snapshot stays at its 30 s rate limit.
+      LOCAL_POLL_S: "1"
+      FIA_POLL_S: "10"
+      # Antenna position, reused for range rings / nearest / alerts.
+      READSB_LAT: ${READSB_LAT:-}
+      READSB_LON: ${READSB_LON:-}
+      # Alerts (off unless ALERT_WEBHOOK_URL is set; URL is a secret).
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      ALERT_FORMAT: ${ALERT_FORMAT:-generic}
+      ALERT_RADIUS_NM: ${ALERT_RADIUS_NM:-100}
+      ALERT_WATCHLIST: ${ALERT_WATCHLIST:-}
+      ALERT_COOLDOWN_S: ${ALERT_COOLDOWN_S:-1800}
+      # Extra position sources (all off by default; see README.md).
+      ADSBHUB_ENABLE: ${ADSBHUB_ENABLE:-false}
+      ADSB_LOL_ENABLE: ${ADSB_LOL_ENABLE:-false}
+      ADSB_LOL_API_KEY: ${ADSB_LOL_API_KEY:-}
+      AIRPLANES_LIVE_ENABLE: ${AIRPLANES_LIVE_ENABLE:-false}
+      # Optional Airframes enrichment key (datalink, not positions).
+      AIRFRAMES_API_KEY: ${AIRFRAMES_API_KEY:-}
+      # Local history (SQLite under /data) for playback/heatmap.
+      HISTORY_ENABLE: ${HISTORY_ENABLE:-true}
+      HISTORY_INTERVAL_S: ${HISTORY_INTERVAL_S:-10}
+      HISTORY_RETENTION_DAYS: ${HISTORY_RETENTION_DAYS:-30}
+      # METAR weather overlay (aviationweather.gov).
+      METAR_ENABLE: ${METAR_ENABLE:-true}
+    volumes:
+      # SQLite history. The container runs as nobody (uid/gid 65534),
+      # so the host directory must be writable by 65534:
+      #   sudo chown -R 65534:65534 data/globalmap
+      - ./data/globalmap:/data
+    deploy:
+      resources:
+        limits:
+          # Raised from 512M for history/heatmap work.
+          memory: 1G
+
+  # --- Optional services (compose profiles, off by default) ---
+
+  # Feed your data TO ADSBHub. This is separate from the reciprocal
+  # stream into globalmap (ADSBHUB_ENABLE). Requires an ADSBHub
+  # account and IP whitelisting; verify the SBSHOST env name against
+  # the image docs before relying on it (see README.md).
+  adsbhub:
+    image: ghcr.io/sdr-enthusiasts/docker-adsbhub:latest
+    container_name: adsbhub
+    restart: unless-stopped
+    profiles: ["adsbhub"]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    depends_on:
+      - ultrafeeder
+    environment:
+      TZ: ${TZ:-UTC}
+      SBSHOST: ultrafeeder
+
+  # 978 MHz UAT decoder. Needs a second dongle with a unique serial.
+  # To merge UAT into ultrafeeder, add `adsb,dump978,30978,uat_in;`
+  # to ULTRAFEEDER_CONFIG and set ENABLE_978=true /
+  # URL_978=http://dump978/skyaware978 on ultrafeeder (documented in
+  # README.md; not enabled in the default config).
+  dump978:
+    image: ghcr.io/sdr-enthusiasts/docker-dump978:latest
+    container_name: dump978
+    hostname: dump978
+    restart: unless-stopped
+    profiles: ["uat978"]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    device_cgroup_rules:
+      - "c 189:* rwm"
+    environment:
+      TZ: ${TZ:-UTC}
+      DUMP978_RTLSDR_DEVICE: ${DUMP978_RTLSDR_DEVICE:-}
+      LAT: ${READSB_LAT:-}
+      LON: ${READSB_LON:-}
+    volumes:
+      - /dev/bus/usb:/dev/bus/usb
+
+  # Airframes datalink stack: ACARS + VDL2 via acars_router.
+  # Needs extra dongle(s) with unique serials. ZMQ/OUTPUT env names
+  # are unverified; check the image docs (see README.md).
+  acars_router:
+    image: ghcr.io/sdr-enthusiasts/docker-acars_router:latest
+    container_name: acars_router
+    hostname: acars_router
+    restart: unless-stopped
+    profiles: ["airframes"]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    environment:
+      TZ: ${TZ:-UTC}
+      AR_SEND_UDP_ACARS: feed.airframes.io:5550
+      AR_SEND_TCP_VDLM2: feed.airframes.io:5553
+      AR_RECV_ZMQ_VDLM2: dumpvdl2:45555
+
+  dumpvdl2:
+    image: ghcr.io/sdr-enthusiasts/docker-dumpvdl2:latest
+    container_name: dumpvdl2
+    hostname: dumpvdl2
+    restart: unless-stopped
+    profiles: ["airframes"]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    device_cgroup_rules:
+      - "c 189:* rwm"
+    depends_on:
+      - acars_router
+    environment:
+      TZ: ${TZ:-UTC}
+      FREQUENCIES: "${VDL_FREQUENCIES:-136650000;136725000;136775000;136800000;136825000;136875000;136900000;136975000}"
+      RTL_SERIAL: ${VDL_RTL_SERIAL:-}
+      FEED_ID: ${AIRFRAMES_FEED_ID:-}
+      # Unverified env names; check the image docs.
+      ZMQ_MODE: server
+      ZMQ_ENDPOINT: tcp://0.0.0.0:45555
+    volumes:
+      - /dev/bus/usb:/dev/bus/usb
+
+  acarsdec:
+    image: ghcr.io/sdr-enthusiasts/docker-acarsdec:latest
+    container_name: acarsdec
+    hostname: acarsdec
+    restart: unless-stopped
+    profiles: ["airframes"]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    device_cgroup_rules:
+      - "c 189:* rwm"
+    depends_on:
+      - acars_router
+    environment:
+      TZ: ${TZ:-UTC}
+      FEED_ID: ${AIRFRAMES_FEED_ID:-}
+      # Unverified env name; check the image docs.
+      OUTPUT_SERVER: acars_router
+      FREQUENCIES: "${ACARS_FREQUENCIES:-130025000;130450000;131125000;131550000}"
+      RTL_SERIAL: ${ACARS_RTL_SERIAL:-}
+    volumes:
+      - /dev/bus/usb:/dev/bus/usb
+
+  # FlightAware feeder in relay mode (no SDR access needed; reads
+  # Beast from ultrafeeder). Premium viewing account only; the data
+  # is not reusable in your own map.
+  piaware:
+    image: ghcr.io/sdr-enthusiasts/docker-piaware:latest
+    container_name: piaware
+    hostname: piaware
+    restart: unless-stopped
+    profiles: ["piaware"]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    depends_on:
+      - ultrafeeder
+    environment:
+      TZ: ${TZ:-UTC}
+      RECEIVER_TYPE: relay
+      BEASTHOST: ultrafeeder
+      BEASTPORT: "30005"
+      FEEDER_ID: ${PIAWARE_FEEDER_ID:-}
+      MLAT_RESULTS_BEASTHOST: ultrafeeder
+      MLAT_RESULTS_BEASTPORT: "31004"
+    tmpfs:
+      - /run:exec,size=64M
+      - /var/log:size=32M
+
+  # Flightradar24 feeder (reads Beast from ultrafeeder; no SDR
+  # access). Premium viewing account only; the data is not reusable
+  # in your own map.
+  fr24:
+    image: ghcr.io/sdr-enthusiasts/docker-flightradar24:latest
+    container_name: fr24
+    hostname: fr24
+    restart: unless-stopped
+    profiles: ["fr24"]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    depends_on:
+      - ultrafeeder
+    environment:
+      TZ: ${TZ:-UTC}
+      BEASTHOST: ultrafeeder
+      FR24KEY: ${FR24KEY:-}
+    tmpfs:
+      - /run:exec,size=64M
+      - /var/log:size=32M

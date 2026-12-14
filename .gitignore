@@ -1,0 +1,12 @@
+.env
+data/globe_history/*
+data/collectd/*
+data/globalmap/*
+!data/globe_history/.gitkeep
+!data/collectd/.gitkeep
+!data/globalmap/.gitkeep
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+__pycache__/
