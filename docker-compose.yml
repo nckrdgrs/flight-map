@@ -132,15 +132,23 @@ services:
       PHOTO_CACHE_ENABLE: ${PHOTO_CACHE_ENABLE:-true}
       PHOTO_CACHE_TTL_H: ${PHOTO_CACHE_TTL_H:-24}
       PHOTO_CACHE_MAX_MB: ${PHOTO_CACHE_MAX_MB:-512}
-      # Custom plane-icon SVGs: drop files in data/globalmap/icons/
-      # (mounted at /data/icons); no restart needed for new files.
+      # Custom plane-icon SVGs are read from /data/icons, its own
+      # mount below (ICONS_DIR in .env relocates it); no restart
+      # needed for new files, just reload the map page.
       CUSTOM_ICONS_DIR: /data/icons
     volumes:
-      # SQLite history, photo cache (photos/), custom icons (icons/).
-      # The container runs as nobody (uid/gid 65534),
-      # so the host directory must be writable by 65534:
+      # SQLite history + photo cache (photos/). The container runs
+      # as nobody (uid/gid 65534), so the host directory must be
+      # writable by 65534:
       #   sudo chown -R 65534:65534 data/globalmap
       - ${FLIGHT_MAP_STORE:-.}/data/globalmap:/data
+      # Custom icons: separate read-only mount so the icon folder can
+      # live anywhere. Default keeps the old location
+      # ($FLIGHT_MAP_STORE/data/globalmap/icons); set ICONS_DIR in
+      # .env to relocate, e.g.
+      #   ICONS_DIR=/home/nick/planes/ADS-B_Radar_Free_Aircraft_SVG_Icons
+      # Files only need to be readable (chmod 644).
+      - ${ICONS_DIR:-${FLIGHT_MAP_STORE:-.}/data/globalmap/icons}:/data/icons:ro
     deploy:
       resources:
         limits:

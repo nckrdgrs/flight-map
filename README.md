@@ -240,8 +240,12 @@ the local-receiver ring, military magenta, and emergency pulse
 still apply on top.
 
 To use your own artwork, drop SVG files into
-`data/globalmap/icons/` (mounted at `/data/icons`; create the
-folder if needed, no restart required):
+`data/globalmap/icons/` (create the folder if needed, no restart
+required). That folder is its own read-only mount in compose
+(`/data/icons`), so it can live anywhere: set `ICONS_DIR` in
+`.env` to relocate it — e.g. point it straight at an icon pack
+folder you already have. Default is
+`$FLIGHT_MAP_STORE/data/globalmap/icons`.
 
 - `widebody.svg` (any category name) overrides that category.
 - `b738.svg` (a type designator, lowercase) overrides one type and
@@ -258,9 +262,7 @@ substituted with that colour if you prefer. Only use SVGs you
 trust: they are inlined into the page (script tags are stripped).
 The mapping and file list are served at `/api/icons`; individual
 files at `/icons/<name>.svg`. Custom icons are git-ignored along
-with the rest of `data/globalmap/`. (If you set
-`FLIGHT_MAP_STORE` in `.env`, the folder is
-`$FLIGHT_MAP_STORE/data/globalmap/icons/` instead.)
+with the rest of `data/globalmap/`. (Relocate with `ICONS_DIR` in `.env` — see above.)
 
 Third-party icon packs whose files are named by family or make —
 e.g. the free [ADS-B Radar](https://www.adsb-radar.com/help/icons.html)
