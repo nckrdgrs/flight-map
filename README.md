@@ -258,7 +258,27 @@ substituted with that colour if you prefer. Only use SVGs you
 trust: they are inlined into the page (script tags are stripped).
 The mapping and file list are served at `/api/icons`; individual
 files at `/icons/<name>.svg`. Custom icons are git-ignored along
-with the rest of `data/globalmap/`.
+with the rest of `data/globalmap/`. (If you set
+`FLIGHT_MAP_STORE` in `.env`, the folder is
+`$FLIGHT_MAP_STORE/data/globalmap/icons/` instead.)
+
+Third-party icon packs whose files are named by family or make —
+e.g. the free [ADS-B Radar](https://www.adsb-radar.com/help/icons.html)
+set (`a320.svg`, `b737.svg`, `b747.svg`, `cessna.svg`,
+`fighter.svg`, ...) — work as-is: just copy the whole pack into
+`data/globalmap/icons/` and the map maps each family file to its
+type designators automatically (`a320` covers A318–A321 + neo,
+`b737` covers B731–B739 + MAX, `cessna` the Cessna GA types,
+`fighter` military jets, and so on). The pack's emitter-category
+files (`a0`–`a7`, `b0`–`b4`, `c0`) are used as a fallback matched
+against the aircraft's ADS-B category when its type is unknown.
+Helper: `sh scripts/install-icon-pack.sh <pack-dir>` copies a pack
+into the right place (honouring `FLIGHT_MAP_STORE`). The ADS-B
+Radar pack is free for personal/commercial use with a backlink;
+when pack icons are present the map adds that credit to its
+attribution line automatically. Note pack SVGs may use fixed fills
+instead of `currentColor` — then altitude colouring won't apply to
+them; edit the fill to `currentColor` if you want it back.
 
 ## Optional profiles
 

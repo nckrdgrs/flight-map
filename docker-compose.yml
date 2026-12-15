@@ -1,5 +1,9 @@
 # Personal global flight map.
 #
+# FLIGHT_MAP_STORE (.env) sets where data/ lives; default "." = here.
+# Split code/data layouts can point it elsewhere, e.g.
+#   FLIGHT_MAP_STORE=/home/nick/Docker/2.Store/osint/flight-map
+#
 #   ultrafeeder - decodes your RTL-SDR, serves the local tar1090 map,
 #                 feeds five community aggregators (adsb.lol, adsb.fi,
 #                 airplanes.live, FlyItalyADSB, ADS-B Exchange; feeding
@@ -63,8 +67,8 @@ services:
         mlat,dati.flyitalyadsb.com,30100;
         mlat,feed.adsbexchange.com,31090
     volumes:
-      - ./data/globe_history:/var/globe_history
-      - ./data/collectd:/var/lib/collectd
+      - ${FLIGHT_MAP_STORE:-.}/data/globe_history:/var/globe_history
+      - ${FLIGHT_MAP_STORE:-.}/data/collectd:/var/lib/collectd
       - /dev/bus/usb:/dev/bus/usb
     tmpfs:
       - /run:exec,size=256M
@@ -136,7 +140,7 @@ services:
       # The container runs as nobody (uid/gid 65534),
       # so the host directory must be writable by 65534:
       #   sudo chown -R 65534:65534 data/globalmap
-      - ./data/globalmap:/data
+      - ${FLIGHT_MAP_STORE:-.}/data/globalmap:/data
     deploy:
       resources:
         limits:

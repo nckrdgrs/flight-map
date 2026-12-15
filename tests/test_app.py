@@ -359,6 +359,28 @@ class IconTest(unittest.TestCase):
         self.assertEqual(app.icons_manifest(custom_dir=custom)
                          ["custom_types"], {"C172": "cessna"})
 
+    def test_manifest_icon_pack_aliases(self):
+        import tempfile, os, json
+        custom = tempfile.mkdtemp()
+        for name in ("a320", "b737", "cessna", "a3", "fighter"):
+            with open(os.path.join(custom, name + ".svg"), "w") as fh:
+                fh.write("<svg/>")
+        manifest = app.icons_manifest(custom_dir=custom)
+        # family files map to their designators
+        self.assertEqual(manifest["types"]["A320"], "a320")
+        self.assertEqual(manifest["types"]["A21N"], "a320")
+        self.assertEqual(manifest["types"]["B738"], "b737")
+        self.assertEqual(manifest["types"]["C172"], "cessna")
+        self.assertEqual(manifest["types"]["F16"], "fighter")
+        self.assertIn("a3", manifest["custom"])  # category file listed
+        self.assertIn("ADS-B Radar", manifest["attribution"])
+        # icons.json still wins over pack aliases
+        with open(os.path.join(custom, "icons.json"), "w") as fh:
+            json.dump({"B738": "my737"}, fh)
+        manifest = app.icons_manifest(custom_dir=custom)
+        self.assertEqual(manifest["types"]["B738"], "my737")
+        self.assertEqual(manifest["types"]["B739"], "b737")
+
 
 class PhotoCacheTest(unittest.TestCase):
     def setUp(self):

@@ -1033,6 +1033,53 @@ TYPE_PREFIXES = [
     ("C15", "ga"), ("C18", "ga"), ("C20", "ga"),
 ]
 
+# Icon-pack aliases: third-party packs (e.g. the free ADS-B Radar set)
+# name files by family/make (a320.svg, b737.svg, cessna.svg, ...) or by
+# ADS-B emitter category (a3.svg, b1.svg, ...). If such a file is in the
+# custom icons dir it is mapped to these type designators automatically;
+# icons.json and exact type files (b738.svg) still win. Category files
+# are matched in the frontend against ac.category.
+ICON_PACK_ALIASES = {
+    "a320": "A318 A319 A320 A321 A19N A20N A21N",
+    "a330": "A332 A333 A338 A339",
+    "a340": "A342 A343 A345 A346",
+    "a380": "A388",
+    "b737": "B731 B732 B733 B734 B735 B736 B737 B738 B739 B37M B38M "
+            "B39M B3XM",
+    "b747": "B741 B742 B743 B744 B748",
+    "b767": "B762 B763 B764",
+    "b777": "B772 B773 B77L B77W",
+    "b787": "B788 B789 B78X",
+    "md11": "MD11",
+    "c130": "C130 C30J",
+    "dh8a": "DH8A DH8B DH8C DH8D",
+    "e195": "E190 E195",
+    "erj": "E135 E145",
+    "crjx": "CRJ1 CRJ2 CRJ7 CRJ9 CRJX",
+    "f100": "F70 F100",
+    "glf5": "GLF2 GLF3 GLF4 GLF5 GLF6 GLEX GL7T",
+    "fa7x": "FA7X FA8X F900 FA50",
+    "learjet": "LJ35 LJ45 LJ60 LJ75",
+    "cessna": "C150 C152 C162 C172 C175 C177 C180 C182 C185 C206 C207 "
+              "C210",
+    "beechcraft": "BE33 BE35 BE36 BE55 BE58 BE20 B350 BE9L BE40",
+    "fighter": "F14 F15 F16 F18 F22 F35 F4 F5 A10 A4 AV8B EUFI RFAL "
+               "GR4 TOR",
+    "heavyfreighter": "C5 C17 A400 AN12 AN22 AN24 AN26 AN72 AN124",
+    "amphibian": "DHC2 DHC3 DHC6",
+    "tiltrotorcraft": "V22",
+}
+# Display size per pack icon (falls back to category sizes otherwise).
+ICON_PACK_SIZES = {"a330": 36, "a340": 36, "a380": 38, "b747": 36,
+                   "b767": 34, "b777": 36, "b787": 34, "md11": 34,
+                   "heavyfreighter": 36, "fighter": 28, "cessna": 22,
+                   "beechcraft": 24, "amphibian": 24,
+                   "tiltrotorcraft": 26}
+# ADS-B emitter-category icon files in packs: a0-a7, b0-b4, c0-c3.
+ICON_CATEGORY_FILES = ["a%d" % i for i in range(8)] + \
+                      ["b%d" % i for i in range(5)] + \
+                      ["c%d" % i for i in range(4)]
+
 
 def category_for_type(type_code, dbflags=None):
     """Icon category for an ICAO type designator (ac.t)."""
@@ -1109,13 +1156,32 @@ def _custom_type_map(custom_dir):
 
 def icons_manifest(custom_dir=None):
     custom_dir = custom_icons_dir() if custom_dir is None else custom_dir
+    custom = _custom_icon_names(custom_dir)
+    # Icon-pack family files present in the custom dir map to their
+    # type designators; icons.json (custom_types) overrides them.
+    pack_types = {}
+    for name, type_list in ICON_PACK_ALIASES.items():
+        if name in custom:
+            for t in type_list.split():
+                pack_types[t] = name
     custom_types = _custom_type_map(custom_dir)
     types = dict(TYPE_CATEGORY)
+    types.update(pack_types)
     types.update(custom_types)
-    return {"categories": ICON_CATEGORIES, "sizes": ICON_SIZES,
+    sizes = dict(ICON_SIZES)
+    for name, size in ICON_PACK_SIZES.items():
+        if name in custom:
+            sizes[name] = size
+    pack = [n for n in custom
+            if n in ICON_PACK_ALIASES or n in ICON_CATEGORY_FILES]
+    return {"categories": ICON_CATEGORIES, "sizes": sizes,
             "types": types, "custom_types": custom_types,
+            "pack_types": pack_types,
             "prefixes": [[p, c] for p, c in TYPE_PREFIXES],
-            "custom": _custom_icon_names(custom_dir)}
+            "custom": custom,
+            # ADS-B Radar pack licence: free with a backlink.
+            "attribution": ("Icons: ADS-B Radar (adsb-radar.com)"
+                            if pack else None)}
 
 
 # ---------------------------------------------------------------- snapshot/stats

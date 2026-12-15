@@ -282,6 +282,9 @@ function iconNameFor(ac) {
     if (type && m.prefixes) {
       for (const pair of m.prefixes) if (type.startsWith(pair[0])) return pair[1];
     }
+    /* icon-pack emitter-category files: a3.svg, b1.svg, ... */
+    const cat = String(ac.category || "").trim().toLowerCase();
+    if (cat && (m.custom || []).includes(cat)) return cat;
   }
   if (isMilitary(ac)) return "military";
   return "default";
@@ -310,6 +313,8 @@ async function loadIcons() {
     for (const name of iconManifest.categories || []) ensureIcon(name);
     for (const name of iconManifest.custom || []) ensureIcon(name);
     for (const name of Object.values(iconManifest.custom_types || {})) ensureIcon(name);
+    if (iconManifest.attribution && map.attributionControl)
+      map.attributionControl.addAttribution(esc(iconManifest.attribution));
     refreshIcons();
   } catch (e) { /* fallback glyph stays in use */ }
 }
