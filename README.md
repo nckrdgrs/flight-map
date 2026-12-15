@@ -99,7 +99,8 @@ history recording will fail with permission errors.
 Then open:
 
 - Local map (your receiver only): `http://<server>:8080/`
-  (graphs at `http://<server>:8080/graphs1090/`)
+  (graphs at `http://<server>:8080/graphs1090/`; set `TAR1090_MAP`
+  in `.env` if you want the local map on a different host port)
 - Global merged map: `http://<server>:8081/`
 - Merger health/sources: `http://<server>:8081/api/health`
 
@@ -233,8 +234,10 @@ to always hot-link.
 Aircraft markers use top-down SVG silhouettes by ICAO type
 designator, shipped in `globalmap/icons/`: `widebody`,
 `narrowbody`, `regional`, `turboprop`, `bizjet`, `ga`,
-`helicopter`, `military`, `glider`, and `default` (unknown type;
+`helicopter`, `military`, `glider`, `default`, and `fallback`
+(a question mark, for aircraft with no type/category icon match;
 military-flagged aircraft with an unknown type get `military`).
+Drop your own `fallback.svg` in the icons folder to override it.
 Widebodies draw larger, GA/helicopters smaller; altitude colour,
 the local-receiver ring, military magenta, and emergency pulse
 still apply on top.
@@ -275,7 +278,8 @@ type designators automatically (`a320` covers A318–A321 + neo,
 files (`a0`–`a7`, `b0`–`b4`, `c0`) are used as a fallback matched
 against the aircraft's ADS-B category when its type is unknown.
 Helper: `sh scripts/install-icon-pack.sh <pack-dir>` copies a pack
-into the right place (honouring `FLIGHT_MAP_STORE`). The ADS-B
+into the right place (honouring `ICONS_DIR`, else
+`FLIGHT_MAP_STORE`). The ADS-B
 Radar pack is free for personal/commercial use with a backlink;
 when pack icons are present the map adds that credit to its
 attribution line automatically. Note pack SVGs may use fixed fills

@@ -287,7 +287,7 @@ function iconNameFor(ac) {
     if (cat && (m.custom || []).includes(cat)) return cat;
   }
   if (isMilitary(ac)) return "military";
-  return "default";
+  return "fallback";  /* no type/category icon matched: question mark */
 }
 function iconSizeFor(name, ac) {
   const sizes = (iconManifest && iconManifest.sizes) || {};

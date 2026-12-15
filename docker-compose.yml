@@ -33,7 +33,7 @@ services:
     device_cgroup_rules:
       - "c 189:* rwm"
     ports:
-      - "8080:80"       # tar1090 local map
+      - "${TAR1090_MAP:-8080}:80"  # tar1090 local map (TAR1090_MAP in .env relocates it)
       - "30003:30003"   # SBS/BaseStation output
       - "30005:30005"   # Beast output (other feeder software)
     environment:

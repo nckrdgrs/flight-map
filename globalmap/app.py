@@ -969,10 +969,10 @@ def make_photo_cache():
 # ---------------------------------------------------------------- icons
 ICON_CATEGORIES = ["widebody", "narrowbody", "regional", "turboprop",
                    "bizjet", "ga", "helicopter", "military", "glider",
-                   "default"]
+                   "default", "fallback"]
 ICON_SIZES = {"widebody": 36, "narrowbody": 30, "regional": 28,
               "turboprop": 28, "bizjet": 28, "ga": 24, "helicopter": 24,
-              "military": 30, "glider": 28, "default": 28}
+              "military": 30, "glider": 28, "default": 28, "fallback": 24}
 BUILTIN_ICONS_DIR = str(Path(__file__).with_name("icons"))
 
 _TYPE_CATEGORY_GROUPS = {
@@ -1092,7 +1092,7 @@ def category_for_type(type_code, dbflags=None):
                 return cat
     if isinstance(dbflags, int) and dbflags & 1:
         return "military"
-    return "default"
+    return "fallback"
 
 
 def custom_icons_dir():

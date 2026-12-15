@@ -306,8 +306,8 @@ class IconTest(unittest.TestCase):
         self.assertEqual(app.category_for_type("ZZZZ", dbflags=1), "military")
         self.assertEqual(app.category_for_type(None, dbflags=1), "military")
         self.assertEqual(app.category_for_type("B738", dbflags=1), "narrowbody")
-        self.assertEqual(app.category_for_type("ZZZZ"), "default")
-        self.assertEqual(app.category_for_type(None), "default")
+        self.assertEqual(app.category_for_type("ZZZZ"), "fallback")
+        self.assertEqual(app.category_for_type(None), "fallback")
 
     def test_builtin_icons_exist_and_resolve(self):
         for cat in app.ICON_CATEGORIES:
