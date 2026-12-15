@@ -165,6 +165,18 @@ class AlertTest(unittest.TestCase):
         generic = app.build_webhook_payload("generic", alert)
         self.assertEqual(generic["event"], "flight_alert")
 
+    def test_alerts_feature_on_without_webhook(self):
+        # Alerts are recorded for the panel even with no webhook;
+        # config must not gate the panel on webhook delivery.
+        old = app.ALERT_WEBHOOK_URL
+        app.ALERT_WEBHOOK_URL = ""
+        try:
+            features = app.config()["features"]
+        finally:
+            app.ALERT_WEBHOOK_URL = old
+        self.assertTrue(features["alerts"])
+        self.assertFalse(features["alerts_webhook"])
+
 
 class HistoryTest(unittest.TestCase):
     def setUp(self):

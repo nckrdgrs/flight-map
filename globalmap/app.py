@@ -755,7 +755,10 @@ def config():
         "receiver": {"lat": RECEIVER_LAT, "lon": RECEIVER_LON},
         "features": {
             "history": bool(history and history.enabled),
-            "alerts": bool(ALERT_WEBHOOK_URL),
+            # Alerts are always recorded for /api/alerts + the panel;
+            # the webhook only controls external delivery.
+            "alerts": True,
+            "alerts_webhook": bool(ALERT_WEBHOOK_URL),
             "metar": METAR_ENABLE,
             "photo": True,
             "route": True,

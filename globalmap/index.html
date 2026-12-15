@@ -724,7 +724,10 @@ async function refreshStats() {
   } catch (e) { $("statsBox").textContent = "stats unavailable"; }
 }
 async function refreshAlerts() {
-  if (!config.features.alerts) return;
+  if (!config.features.alerts) {
+    $("alertsList").innerHTML = '<li class="muted">alerts off</li>';
+    return;
+  }
   try {
     const data = await getJSON("/api/alerts");
     const ul = $("alertsList");
