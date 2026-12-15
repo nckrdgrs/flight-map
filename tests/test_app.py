@@ -283,3 +283,297 @@ class StatsTest(unittest.TestCase):
         self.assertGreater(p["flyitaly"], p["adsblol"])
         self.assertEqual(p["adsblol"], p["airplanes"])
         self.assertGreater(p["airplanes"], p["adsbfi"])
+
+
+class IconTest(unittest.TestCase):
+    def test_category_exact_prefix_military_unknown(self):
+        self.assertEqual(app.category_for_type("B77W"), "widebody")
+        self.assertEqual(app.category_for_type("a359"), "widebody")
+        self.assertEqual(app.category_for_type("B738"), "narrowbody")
+        self.assertEqual(app.category_for_type("E195"), "regional")
+        self.assertEqual(app.category_for_type("AT76"), "turboprop")
+        self.assertEqual(app.category_for_type("GLF6"), "bizjet")
+        self.assertEqual(app.category_for_type("C172"), "ga")
+        self.assertEqual(app.category_for_type("H145"), "helicopter")
+        self.assertEqual(app.category_for_type("F35"), "military")
+        self.assertEqual(app.category_for_type("GLID"), "glider")
+        # prefix fallbacks for unlisted variants
+        self.assertEqual(app.category_for_type("B779"), "widebody")
+        self.assertEqual(app.category_for_type("A35X"), "widebody")
+        self.assertEqual(app.category_for_type("E19X"), "regional")
+        self.assertEqual(app.category_for_type("CRJX"), "regional")
+        # military flag only when type unknown; known type wins
+        self.assertEqual(app.category_for_type("ZZZZ", dbflags=1), "military")
+        self.assertEqual(app.category_for_type(None, dbflags=1), "military")
+        self.assertEqual(app.category_for_type("B738", dbflags=1), "narrowbody")
+        self.assertEqual(app.category_for_type("ZZZZ"), "default")
+        self.assertEqual(app.category_for_type(None), "default")
+
+    def test_builtin_icons_exist_and_resolve(self):
+        for cat in app.ICON_CATEGORIES:
+            path = app.resolve_icon(cat, custom_dir="/nonexistent")
+            self.assertIsNotNone(path, cat)
+            self.assertTrue(path.endswith(cat + ".svg"))
+
+    def test_custom_overrides_builtin_and_type_file(self):
+        import tempfile, os
+        custom = tempfile.mkdtemp()
+        with open(os.path.join(custom, "widebody.svg"), "w") as fh:
+            fh.write("<svg>custom wide</svg>")
+        with open(os.path.join(custom, "b738.svg"), "w") as fh:
+            fh.write("<svg>custom 737</svg>")
+        self.assertEqual(app.resolve_icon("widebody", custom_dir=custom),
+                         os.path.join(custom, "widebody.svg"))
+        self.assertEqual(app.resolve_icon("b738", custom_dir=custom),
+                         os.path.join(custom, "b738.svg"))
+        # untouched category still builtin
+        self.assertTrue(app.resolve_icon("ga", custom_dir=custom)
+                        .endswith(os.path.join("icons", "ga.svg")))
+        manifest = app.icons_manifest(custom_dir=custom)
+        self.assertEqual(manifest["custom"], ["b738", "widebody"])
+        self.assertEqual(manifest["types"]["B738"], "narrowbody")
+
+    def test_traversal_and_bad_names_rejected(self):
+        for bad in ("../app", "..%2fapp", "/etc/passwd", "a/b", "a\\b",
+                    "", ".hidden", "wide body", "widebody.svg"):
+            self.assertIsNone(app.resolve_icon(bad, custom_dir="/tmp"), bad)
+        self.assertIsNone(app.resolve_icon("nosuchicon", custom_dir="/tmp"))
+
+    def test_manifest_icons_json_merge(self):
+        import tempfile, os, json
+        custom = tempfile.mkdtemp()
+        with open(os.path.join(custom, "my737.svg"), "w") as fh:
+            fh.write("<svg/>")
+        with open(os.path.join(custom, "icons.json"), "w") as fh:
+            json.dump({"B738": "my737", "bad": "../evil",
+                       "A359": "a350-custom"}, fh)
+        manifest = app.icons_manifest(custom_dir=custom)
+        self.assertEqual(manifest["custom_types"],
+                         {"B738": "my737", "A359": "a350-custom"})
+        self.assertEqual(manifest["types"]["B738"], "my737")
+        self.assertEqual(manifest["types"]["B739"], "narrowbody")
+        self.assertIn("widebody", manifest["categories"])
+        # {"types": {...}} wrapper also accepted
+        with open(os.path.join(custom, "icons.json"), "w") as fh:
+            json.dump({"types": {"C172": "cessna"}}, fh)
+        self.assertEqual(app.icons_manifest(custom_dir=custom)
+                         ["custom_types"], {"C172": "cessna"})
+
+
+class PhotoCacheTest(unittest.TestCase):
+    def setUp(self):
+        import tempfile, os
+        self.dir = tempfile.mkdtemp()
+        self.meta_calls = []
+        self.img_calls = []
+        self.photo = {"photos": [{"thumbnail": "https://x/t1.jpg",
+                                   "link": "https://x/p1",
+                                   "photographer": "Jane", "id": 111}],
+                      "credit": "Planespotters.net"}
+        self.cache = app.PhotoCache(
+            self.dir, True, ttl_h=24, max_mb=512,
+            meta_fetcher=self._meta, image_fetcher=self._img)
+        self.assertTrue(self.cache.enabled)
+
+    def _meta(self, hex_id):
+        self.meta_calls.append(hex_id)
+        return self.photo
+
+    def _img(self, url):
+        self.img_calls.append(url)
+        return b"\xff\xd8fakejpeg", "image/jpeg", "jpg"
+
+    def test_miss_downloads_then_hit_serves_local(self):
+        out = self.cache.get("abc123", now=1000)
+        self.assertEqual(out["photos"][0]["thumbnail"],
+                         "/api/photo/abc123/image")
+        self.assertEqual(out["photos"][0]["photographer"], "Jane")
+        self.assertEqual(out["photos"][0]["link"], "https://x/p1")
+        self.assertTrue(out["cached"])
+        self.assertEqual(len(self.meta_calls), 1)
+        self.assertEqual(len(self.img_calls), 1)
+        # fresh hit: no more upstream calls
+        out = self.cache.get("abc123", now=1000 + 3600)
+        self.assertEqual(out["photos"][0]["thumbnail"],
+                         "/api/photo/abc123/image")
+        self.assertEqual(len(self.meta_calls), 1)
+        self.assertEqual(len(self.img_calls), 1)
+        stats = self.cache.stats()
+        self.assertEqual(stats["count"], 1)
+        self.assertGreater(stats["bytes"], 0)
+
+    def test_ttl_revalidate_same_photo_keeps_file(self):
+        self.cache.get("abc123", now=1000)
+        out = self.cache.get("abc123", now=1000 + 25 * 3600)
+        self.assertEqual(len(self.meta_calls), 2)   # revalidated
+        self.assertEqual(len(self.img_calls), 1)    # not re-downloaded
+        self.assertTrue(out["cached"])
+        # TTL refreshed: next call is a fresh hit again
+        self.cache.get("abc123", now=1000 + 26 * 3600)
+        self.assertEqual(len(self.meta_calls), 2)
+
+    def test_ttl_revalidate_changed_photo_redownloads(self):
+        self.cache.get("abc123", now=1000)
+        self.photo = {"photos": [{"thumbnail": "https://x/t2.jpg",
+                                   "link": "https://x/p2",
+                                   "photographer": "Bob", "id": 222}],
+                      "credit": "Planespotters.net"}
+        out = self.cache.get("abc123", now=1000 + 25 * 3600)
+        self.assertEqual(len(self.img_calls), 2)
+        self.assertEqual(self.img_calls[-1], "https://x/t2.jpg")
+        self.assertEqual(out["photos"][0]["photographer"], "Bob")
+
+    def test_negative_cache(self):
+        self.photo = {"photos": [], "credit": "Planespotters.net"}
+        out = self.cache.get("def456", now=1000)
+        self.assertEqual(out["photos"], [])
+        out = self.cache.get("def456", now=1000 + 3600)
+        self.assertEqual(out["photos"], [])
+        self.assertEqual(len(self.meta_calls), 1)  # not hammered
+        self.assertEqual(self.img_calls, [])
+
+    def test_download_failure_falls_back_remote_and_retries(self):
+        def bad_img(url):
+            self.img_calls.append(url)
+            raise ValueError("boom")
+        self.cache._image_fetcher = bad_img
+        out = self.cache.get("abc123", now=1000)
+        self.assertEqual(out["photos"][0]["thumbnail"], "https://x/t1.jpg")
+        self.assertFalse(out["cached"])
+        self.assertEqual(out["photos"][0]["photographer"], "Jane")
+        # next popup retries the download (meta fresh, image missing)
+        self.cache._image_fetcher = self._img
+        out = self.cache.get("abc123", now=1000 + 60)
+        self.assertEqual(out["photos"][0]["thumbnail"],
+                         "/api/photo/abc123/image")
+        self.assertEqual(len(self.meta_calls), 1)
+
+    def test_stale_served_when_revalidation_fails(self):
+        self.cache.get("abc123", now=1000)
+
+        def bad_meta(hex_id):
+            raise ValueError("api down")
+        self.cache._meta_fetcher = bad_meta
+        out = self.cache.get("abc123", now=1000 + 48 * 3600)
+        self.assertEqual(out["photos"][0]["thumbnail"],
+                         "/api/photo/abc123/image")
+
+    def test_prune_oldest_first(self):
+        import os, time
+        small = app.PhotoCache(self.dir, True, ttl_h=24,
+                               max_mb=0.0001,  # ~105 bytes
+                               meta_fetcher=self._meta,
+                               image_fetcher=lambda url: (b"x" * 80,
+                                                          "image/jpeg",
+                                                          "jpg"))
+        small.get("aaaaaa", now=1000)
+        # age the first entry so it is unambiguously oldest
+        old = time.time() - 10000
+        os.utime(os.path.join(self.dir, "AAAAAA.jpg"), (old, old))
+        small.get("bbbbbb", now=2000)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "AAAAAA.jpg")))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "AAAAAA.json")))
+        self.assertTrue(os.path.exists(os.path.join(self.dir, "BBBBBB.jpg")))
+
+    def test_image_file_and_etag(self):
+        self.cache.get("abc123", now=1000)
+        found = self.cache.image_file("abc123")
+        self.assertIsNotNone(found)
+        path, ctype, etag = found
+        self.assertTrue(path.endswith("ABC123.jpg"))
+        self.assertEqual(ctype, "image/jpeg")
+        self.assertTrue(etag.startswith('"') and etag.endswith('"'))
+        self.assertIsNone(self.cache.image_file("ffffff"))
+        self.assertIsNone(self.cache.image_file("../etc"))
+        self.assertIsNone(self.cache.image_file("abc12"))  # too short
+
+    def test_disabled_and_unwritable(self):
+        off = app.PhotoCache(self.dir, False, meta_fetcher=self._meta,
+                             image_fetcher=self._img)
+        self.assertFalse(off.enabled)
+        out = off.get("abc123", now=1000)
+        self.assertEqual(out["photos"][0]["thumbnail"], "https://x/t1.jpg")
+        self.assertFalse(out["cached"])
+        bad = app.PhotoCache("/proc/cannot/photos", True,
+                             fallback_dir="/proc/also/cannot")
+        self.assertFalse(bad.enabled)
+        self.assertIsNotNone(bad.error)
+
+    def test_fallback_dir_used(self):
+        import tempfile
+        fallback = tempfile.mkdtemp()
+        cache = app.PhotoCache("/proc/cannot/photos", True,
+                               fallback_dir=fallback,
+                               meta_fetcher=self._meta,
+                               image_fetcher=self._img)
+        self.assertTrue(cache.enabled)
+        self.assertEqual(cache.dir, fallback)
+
+
+class PhotoImageHttpTest(unittest.TestCase):
+    """ETag/304 + icon serving through the real handler (in-process)."""
+
+    def setUp(self):
+        import tempfile, threading
+        from http.server import ThreadingHTTPServer
+        self.dir = tempfile.mkdtemp()
+        self._old_cache = app.photo_cache
+        app.photo_cache = app.PhotoCache(
+            self.dir, True,
+            meta_fetcher=lambda h: {"photos": [{
+                "thumbnail": "https://x/t.jpg", "link": "https://x/p",
+                "photographer": "Jane", "id": 1}],
+                "credit": "Planespotters.net"},
+            image_fetcher=lambda url: (b"\xff\xd8img", "image/jpeg", "jpg"))
+        app.photo_cache.get("abc123", now=1000)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever,
+                                       daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        app.photo_cache = self._old_cache
+
+    def _get(self, path, headers=None):
+        import urllib.request, urllib.error
+        req = urllib.request.Request(
+            "http://127.0.0.1:%d%s" % (self.port, path),
+            headers=headers or {})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, resp.headers, resp.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers, e.read()
+
+    def test_image_etag_304(self):
+        status, headers, body = self._get("/api/photo/abc123/image")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Content-Type"), "image/jpeg")
+        self.assertIn("max-age=86400", headers.get("Cache-Control"))
+        etag = headers.get("ETag")
+        self.assertTrue(etag)
+        status, _, body = self._get("/api/photo/abc123/image",
+                                    {"If-None-Match": etag})
+        self.assertEqual(status, 304)
+        self.assertEqual(body, b"")
+        status, _, _ = self._get("/api/photo/ffffff/image")
+        self.assertEqual(status, 404)
+        status, _, _ = self._get("/api/photo/nothex")
+        self.assertEqual(status, 400)
+
+    def test_icon_and_manifest_endpoints(self):
+        import json
+        status, headers, body = self._get("/icons/widebody.svg")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Content-Type"), "image/svg+xml")
+        self.assertIn(b"currentColor", body)
+        status, _, _ = self._get("/icons/..%2fapp.svg")
+        self.assertEqual(status, 404)
+        status, _, body = self._get("/api/icons")
+        self.assertEqual(status, 200)
+        manifest = json.loads(body)
+        self.assertEqual(manifest["types"]["B738"], "narrowbody")
+        self.assertIn("helicopter", manifest["categories"])

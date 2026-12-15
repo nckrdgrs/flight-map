@@ -123,8 +123,17 @@ services:
       HISTORY_RETENTION_DAYS: ${HISTORY_RETENTION_DAYS:-30}
       # METAR weather overlay (aviationweather.gov).
       METAR_ENABLE: ${METAR_ENABLE:-true}
+      # Local Planespotters thumbnail cache under /data/photos
+      # (same volume/ownership as history; see README).
+      PHOTO_CACHE_ENABLE: ${PHOTO_CACHE_ENABLE:-true}
+      PHOTO_CACHE_TTL_H: ${PHOTO_CACHE_TTL_H:-24}
+      PHOTO_CACHE_MAX_MB: ${PHOTO_CACHE_MAX_MB:-512}
+      # Custom plane-icon SVGs: drop files in data/globalmap/icons/
+      # (mounted at /data/icons); no restart needed for new files.
+      CUSTOM_ICONS_DIR: /data/icons
     volumes:
-      # SQLite history. The container runs as nobody (uid/gid 65534),
+      # SQLite history, photo cache (photos/), custom icons (icons/).
+      # The container runs as nobody (uid/gid 65534),
       # so the host directory must be writable by 65534:
       #   sudo chown -R 65534:65534 data/globalmap
       - ./data/globalmap:/data

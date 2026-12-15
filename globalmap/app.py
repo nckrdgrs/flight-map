@@ -13,13 +13,15 @@ Sources, merged by ICAO hex with freshest-position-wins:
   adsbfi    - adsb.fi feeder snapshot, 2x/minute, feeder-IP bound
 
 Plus: alerts (webhook), SQLite history/playback/heatmap, METAR proxy,
-photo/route/aircraft-info enrichment, Airframes datalink lookup,
+photo (locally cached)/route/aircraft-info enrichment,
+custom per-type SVG icons, Airframes datalink lookup,
 receiver stats. Serves Leaflet map at / and JSON under /api/.
 """
 import gzip
 import json
 import math
 import os
+import re
 import socket
 import sqlite3
 import threading
@@ -102,6 +104,17 @@ HISTORY_INTERVAL_S = _env_float("HISTORY_INTERVAL_S", 10)
 HISTORY_RETENTION_DAYS = _env_float("HISTORY_RETENTION_DAYS", 30)
 
 METAR_ENABLE = _env_bool("METAR_ENABLE", True)
+
+# Local Planespotters thumbnail cache under the /data volume.
+# Planespotters terms: responses cacheable up to 24 h, photographer
+# credit + photo-page link must stay with the image (popup keeps both).
+PHOTO_CACHE_ENABLE = _env_bool("PHOTO_CACHE_ENABLE", True)
+PHOTO_CACHE_DIR = os.environ.get("PHOTO_CACHE_DIR", "/data/photos")
+PHOTO_CACHE_TTL_H = _env_float("PHOTO_CACHE_TTL_H", 24)
+PHOTO_CACHE_MAX_MB = _env_float("PHOTO_CACHE_MAX_MB", 512)
+PHOTO_MAX_BYTES = 2 * 1024 * 1024
+# User icon overrides (SVG) live here; builtin icons ship in icons/.
+CUSTOM_ICONS_DIR = os.environ.get("CUSTOM_ICONS_DIR", "/data/icons")
 AIRFRAMES_KEY = os.environ.get("AIRFRAMES_API_KEY", "").strip()
 AIRFRAMES_BASE = os.environ.get("AIRFRAMES_API_BASE",
                                 "https://api.airframes.io/v1").rstrip("/")
@@ -603,6 +616,7 @@ def parse_photo(payload):
             "thumbnail": thumb.get("src") if isinstance(thumb, dict) else thumb,
             "link": p.get("link"),
             "photographer": p.get("photographer"),
+            "id": p.get("id"),
         })
     return {"photos": [p for p in photos if p["thumbnail"]],
             "credit": "Planespotters.net"}
@@ -681,6 +695,429 @@ def parse_stats_rate(payload):
     return None
 
 
+# ---------------------------------------------------------------- photo cache
+HEX_RE = re.compile(r"^[0-9a-fA-F]{6}$")
+ICON_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+_IMAGE_EXT = {"image/jpeg": "jpg", "image/png": "png",
+              "image/webp": "webp", "image/gif": "gif"}
+
+
+def download_image(url, timeout=15, max_bytes=PHOTO_MAX_BYTES):
+    """Download one thumbnail; returns (bytes, content_type, ext)."""
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if not ctype.startswith("image/"):
+            raise ValueError("not an image: %s" % (ctype or "no content-type"))
+        data = resp.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError("image larger than %d bytes" % max_bytes)
+    ext = _IMAGE_EXT.get(ctype)
+    if not ext:
+        suffix = urllib.parse.urlparse(url).path.rsplit(".", 1)[-1].lower()
+        ext = suffix if suffix in ("jpg", "jpeg", "png", "webp", "gif") else "jpg"
+        ext = "jpg" if ext == "jpeg" else ext
+    return data, ctype, ext
+
+
+def _fetch_photo_meta(hex_id):
+    return parse_photo(fetch_json(
+        "https://api.planespotters.net/pub/photos/hex/" + hex_id.upper()))
+
+
+class PhotoCache:
+    """Disk cache of Planespotters thumbnails + metadata sidecars.
+
+    Layout: {HEX}.json meta (photographer, link, source_url, photo_id,
+    fetched_at, ext, content_type, no_photo) and {HEX}.{ext} image.
+    Within TTL the local copy is served; after TTL metadata is
+    revalidated and the image re-downloaded only if the photo changed.
+    No-photo results are negative-cached for the same TTL. Any failure
+    degrades to the remote thumbnail URL (pre-cache behaviour).
+    """
+
+    def __init__(self, directory, enabled=True, ttl_h=24, max_mb=512,
+                 meta_fetcher=None, image_fetcher=None, fallback_dir=None):
+        self.enabled = False
+        self.error = None
+        self.dir = None
+        self.ttl_s = max(0.0, float(ttl_h)) * 3600
+        self.max_bytes = int(float(max_mb) * 1024 * 1024)
+        self._meta_fetcher = meta_fetcher or _fetch_photo_meta
+        self._image_fetcher = image_fetcher or download_image
+        self._lock = threading.Lock()
+        if not enabled:
+            self.error = "disabled"
+            return
+        candidates = [directory]
+        if fallback_dir and fallback_dir != directory:
+            candidates.append(fallback_dir)
+        errors = []
+        for cand in candidates:
+            try:
+                os.makedirs(cand, exist_ok=True)
+                probe = os.path.join(cand, ".write-probe")
+                with open(probe, "wb") as fh:
+                    fh.write(b"ok")
+                os.unlink(probe)
+                self.dir = cand
+                self.enabled = True
+                return
+            except Exception as exc:
+                errors.append("%s: %s" % (cand, exc))
+        self.error = ("; ".join(errors) +
+                      " (check data/globalmap ownership: uid 65534)")
+        print("photo cache disabled: %s" % self.error, flush=True)
+
+    # -- paths (hex is validated before any of these are called)
+    def _meta_path(self, hex_id):
+        return os.path.join(self.dir, hex_id.upper() + ".json")
+
+    def _image_path(self, hex_id, ext):
+        return os.path.join(self.dir, hex_id.upper() + "." + ext)
+
+    def _read_meta(self, hex_id):
+        try:
+            with open(self._meta_path(hex_id), "r", encoding="utf-8") as fh:
+                meta = json.load(fh)
+            return meta if isinstance(meta, dict) else None
+        except Exception:
+            return None
+
+    def _write_meta(self, hex_id, meta):
+        path = self._meta_path(hex_id)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(meta, fh)
+        os.replace(tmp, path)
+
+    def _result(self, hex_id, meta, local):
+        thumb = ("/api/photo/%s/image" % hex_id.lower()) if local \
+            else meta.get("source_url")
+        return {"photos": [{"thumbnail": thumb,
+                            "link": meta.get("link"),
+                            "photographer": meta.get("photographer"),
+                            "id": meta.get("photo_id")}],
+                "credit": "Planespotters.net", "cached": bool(local)}
+
+    def _has_image(self, hex_id, meta):
+        return bool(meta and meta.get("ext") and os.path.isfile(
+            self._image_path(hex_id, meta["ext"])))
+
+    def _store_image(self, hex_id, meta):
+        """Download meta's source_url to disk; True on success."""
+        data, ctype, ext = self._image_fetcher(meta["source_url"])
+        old_ext = meta.get("ext")
+        path = self._image_path(hex_id, ext)
+        tmp = path + ".tmp"
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, path)
+        if old_ext and old_ext != ext:
+            try:
+                os.unlink(self._image_path(hex_id, old_ext))
+            except OSError:
+                pass
+        meta["ext"] = ext
+        meta["content_type"] = ctype
+        return True
+
+    def get(self, hex_id, now=None):
+        """Photo result dict for a validated hex (same shape as before)."""
+        hex_id = hex_id.upper()
+        now = time.time() if now is None else now
+        if not self.enabled:
+            result = self._meta_fetcher(hex_id)
+            result["cached"] = False
+            return result
+        with self._lock:
+            meta = self._read_meta(hex_id)
+            fresh = bool(meta and now - float(meta.get("fetched_at") or 0)
+                         < self.ttl_s)
+            if fresh:
+                if meta.get("no_photo"):
+                    return {"photos": [], "credit": "Planespotters.net",
+                            "cached": True}
+                if self._has_image(hex_id, meta):
+                    return self._result(hex_id, meta, local=True)
+                # Meta fresh but image missing (earlier download failed):
+                # retry the download, else fall back to the remote URL.
+                try:
+                    self._store_image(hex_id, meta)
+                    self._write_meta(hex_id, meta)
+                    self._prune(keep=hex_id)
+                    return self._result(hex_id, meta, local=True)
+                except Exception:
+                    return self._result(hex_id, meta, local=False)
+            # Stale or absent: revalidate against Planespotters.
+            try:
+                result = self._meta_fetcher(hex_id)
+            except Exception:
+                if meta and self._has_image(hex_id, meta):
+                    return self._result(hex_id, meta, local=True)  # stale ok
+                raise
+            photos = result.get("photos") or []
+            if not photos:
+                if meta and meta.get("ext"):
+                    try:
+                        os.unlink(self._image_path(hex_id, meta["ext"]))
+                    except OSError:
+                        pass
+                self._write_meta(hex_id, {"hex": hex_id, "no_photo": True,
+                                          "fetched_at": now})
+                return {"photos": [], "credit": "Planespotters.net",
+                        "cached": True}
+            photo = photos[0]
+            new_meta = {"hex": hex_id, "no_photo": False,
+                        "photographer": photo.get("photographer"),
+                        "link": photo.get("link"),
+                        "source_url": photo.get("thumbnail"),
+                        "photo_id": photo.get("id"),
+                        "fetched_at": now,
+                        "ext": meta.get("ext") if meta else None,
+                        "content_type": meta.get("content_type") if meta else None}
+            same_photo = bool(meta and not meta.get("no_photo") and (
+                (new_meta["photo_id"] and
+                 new_meta["photo_id"] == meta.get("photo_id")) or
+                new_meta["source_url"] == meta.get("source_url")))
+            if same_photo and self._has_image(hex_id, new_meta):
+                self._write_meta(hex_id, new_meta)  # refresh TTL only
+                return self._result(hex_id, new_meta, local=True)
+            try:
+                self._store_image(hex_id, new_meta)
+            except Exception:
+                new_meta["ext"] = None
+                self._write_meta(hex_id, new_meta)
+                return self._result(hex_id, new_meta, local=False)
+            self._write_meta(hex_id, new_meta)
+            self._prune(keep=hex_id)
+            return self._result(hex_id, new_meta, local=True)
+
+    def image_file(self, hex_id):
+        """(path, content_type, etag) for a cached image, or None."""
+        if not self.enabled or not HEX_RE.match(hex_id or ""):
+            return None
+        meta = self._read_meta(hex_id.upper())
+        if not self._has_image(hex_id.upper(), meta):
+            return None
+        path = self._image_path(hex_id.upper(), meta["ext"])
+        st = os.stat(path)
+        etag = '"%x-%x"' % (st.st_size, st.st_mtime_ns)
+        ctype = meta.get("content_type") or "image/jpeg"
+        return path, ctype, etag
+
+    def _entries(self):
+        out = []
+        if not self.enabled:
+            return out
+        try:
+            names = os.listdir(self.dir)
+        except OSError:
+            return out
+        for name in names:
+            if name.endswith((".json", ".tmp")) or name.startswith("."):
+                continue
+            path = os.path.join(self.dir, name)
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            if os.path.isfile(path):
+                out.append((st.st_mtime, st.st_size, name))
+        return out
+
+    def _prune(self, keep=None):
+        """Oldest-first eviction until under the size cap."""
+        if self.max_bytes <= 0:
+            return 0
+        entries = sorted(self._entries())  # oldest first
+        total = sum(size for _, size, _ in entries)
+        removed = 0
+        for _, size, name in entries:
+            if total <= self.max_bytes:
+                break
+            hex_id = name.rsplit(".", 1)[0].upper()
+            if keep and hex_id == keep.upper() and len(entries) - removed <= 1:
+                continue
+            for victim in (name, hex_id + ".json"):
+                try:
+                    os.unlink(os.path.join(self.dir, victim))
+                except OSError:
+                    pass
+            total -= size
+            removed += 1
+        return removed
+
+    def stats(self):
+        entries = self._entries()
+        return {"enabled": self.enabled, "count": len(entries),
+                "bytes": sum(size for _, size, _ in entries),
+                "error": self.error}
+
+
+photo_cache = None  # created in main(); tests may assign their own
+
+
+def make_photo_cache():
+    fallback = os.path.join(os.path.dirname(os.path.abspath(HISTORY_DB)),
+                            "photos")
+    return PhotoCache(PHOTO_CACHE_DIR, PHOTO_CACHE_ENABLE,
+                      PHOTO_CACHE_TTL_H, PHOTO_CACHE_MAX_MB,
+                      fallback_dir=fallback)
+
+
+# ---------------------------------------------------------------- icons
+ICON_CATEGORIES = ["widebody", "narrowbody", "regional", "turboprop",
+                   "bizjet", "ga", "helicopter", "military", "glider",
+                   "default"]
+ICON_SIZES = {"widebody": 36, "narrowbody": 30, "regional": 28,
+              "turboprop": 28, "bizjet": 28, "ga": 24, "helicopter": 24,
+              "military": 30, "glider": 28, "default": 28}
+BUILTIN_ICONS_DIR = str(Path(__file__).with_name("icons"))
+
+_TYPE_CATEGORY_GROUPS = {
+    "widebody": "B741 B742 B743 B744 B748 B762 B763 B764 B772 B773 B77L "
+                "B77W B788 B789 B78X A306 A310 A332 A333 A338 A339 A342 "
+                "A343 A345 A346 A359 A35K A388 MD11 L101 IL96",
+    "narrowbody": "A19N A20N A21N A318 A319 A320 A321 A220 BCS1 BCS3 "
+                  "B731 B732 B733 B734 B735 B736 B737 B738 B739 B37M "
+                  "B38M B39M B3XM B712 MD81 MD82 MD83 MD88 MD90",
+    "regional": "E135 E145 E170 E175 E190 E195 E75L E75S CRJ1 CRJ2 "
+                "CRJ7 CRJ9 CRJX RJ85 RJ1H F70 F100",
+    "turboprop": "AT43 AT45 AT72 AT73 AT75 AT76 DH8A DH8B DH8C DH8D "
+                 "SF34 B190 BE20 B350 BE9L PC12 C208 L410 SW4 DHC6",
+    "bizjet": "GLF2 GLF3 GLF4 GLF5 GLF6 GLEX GL7T FA10 FA20 FA50 FA7X "
+              "FA8X F900 CL30 CL35 CL60 C25A C25B C25C C500 C510 C525 "
+              "C550 C560 C56X C650 C680 C68A C750 C700 E50P E55P LJ35 "
+              "LJ45 LJ60 LJ75 H25B BE40 GALX",
+    "ga": "C150 C152 C162 C172 C175 C177 C180 C182 C185 C206 C207 C210 "
+          "PA18 PA22 PA24 PA28 PA30 PA32 PA34 PA44 PA46 SR20 SR22 DA20 "
+          "DA40 DA42 DA62 DR40 P28A P28B BE33 BE35 BE36 BE55 BE58 "
+          "M20P M20T RV7 RV8 RV10 AA5 DV20",
+    "helicopter": "EC20 EC25 EC30 EC35 EC45 EC55 EC75 H125 H130 H135 "
+                  "H145 H155 H160 H175 H215 H225 H500 H60 UH1 UH60 "
+                  "B06 B407 B412 B429 R22 R44 R66 AW09 AW109 AW119 "
+                  "AW139 AW169 AW189 S61 S64 S76 S92 MD52 MD60 AS50 "
+                  "AS55 AS65 BK17",
+    "military": "F14 F15 F16 F18 F22 F35 F4 F5 A10 A4 B1 B2 B52 C17 "
+                "C5 C130 C30J K35R KC10 KC46 E2 E3 E6 P3 P8 U2 T38 "
+                "T6 AV8B EUFI RFAL GR4 TOR C295 C27J A400",
+    "glider": "GLID ASW20 ASW24 ASW27 ASW28 ASG29 ASK13 ASK21 DG40 "
+              "DG80 LS4 LS6 LS8 SZD9 SZD50 VENT DISC NIMB ARC",
+}
+TYPE_CATEGORY = {t: cat for cat, types in _TYPE_CATEGORY_GROUPS.items()
+                 for t in types.split()}
+# Ordered prefix fallbacks (specific before generic). Exact designators
+# above always win, so e.g. C172 (ga) beats any C17-ish prefix.
+TYPE_PREFIXES = [
+    ("B77", "widebody"), ("B78", "widebody"), ("B74", "widebody"),
+    ("B76", "widebody"), ("A35", "widebody"), ("A33", "widebody"),
+    ("A34", "widebody"), ("A38", "widebody"), ("A30", "widebody"),
+    ("A20N", "narrowbody"), ("A21N", "narrowbody"),
+    ("A31", "narrowbody"), ("A32", "narrowbody"),
+    ("B73", "narrowbody"), ("B38", "narrowbody"), ("B39", "narrowbody"),
+    ("BCS", "narrowbody"),
+    ("E17", "regional"), ("E19", "regional"), ("E14", "regional"),
+    ("CRJ", "regional"),
+    ("AT7", "turboprop"), ("AT4", "turboprop"), ("DH8", "turboprop"),
+    ("GLF", "bizjet"), ("FA7", "bizjet"), ("FA8", "bizjet"),
+    ("CL6", "bizjet"), ("C56", "bizjet"), ("C68", "bizjet"),
+    ("C25", "bizjet"), ("LJ", "bizjet"),
+    ("EC", "helicopter"), ("H14", "helicopter"), ("H13", "helicopter"),
+    ("AW1", "helicopter"), ("UH", "helicopter"), ("R44", "helicopter"),
+    ("ASW", "glider"), ("ASG", "glider"), ("ASK", "glider"),
+    ("SZD", "glider"), ("GLID", "glider"),
+    ("C13", "military"), ("F15", "military"), ("F16", "military"),
+    ("F18", "military"), ("F22", "military"), ("F35", "military"),
+    ("SR2", "ga"), ("DA4", "ga"), ("PA28", "ga"), ("PA32", "ga"),
+    ("C15", "ga"), ("C18", "ga"), ("C20", "ga"),
+]
+
+
+def category_for_type(type_code, dbflags=None):
+    """Icon category for an ICAO type designator (ac.t)."""
+    t = str(type_code or "").strip().upper()
+    if t in TYPE_CATEGORY:
+        return TYPE_CATEGORY[t]
+    if t:
+        for prefix, cat in TYPE_PREFIXES:
+            if t.startswith(prefix):
+                return cat
+    if isinstance(dbflags, int) and dbflags & 1:
+        return "military"
+    return "default"
+
+
+def custom_icons_dir():
+    if os.path.isdir(CUSTOM_ICONS_DIR):
+        return CUSTOM_ICONS_DIR
+    fallback = os.path.join(os.path.dirname(os.path.abspath(HISTORY_DB)),
+                            "icons")
+    return fallback if os.path.isdir(fallback) else CUSTOM_ICONS_DIR
+
+
+def _sanitize_icon_name(name):
+    name = str(name or "").strip().lower()
+    return name if ICON_NAME_RE.match(name) else None
+
+
+def resolve_icon(name, custom_dir=None, builtin_dir=None):
+    """Path for an icon name: user override first, then builtin."""
+    name = _sanitize_icon_name(name)
+    if not name:
+        return None
+    for directory in (custom_dir if custom_dir is not None
+                      else custom_icons_dir(),
+                      builtin_dir if builtin_dir is not None
+                      else BUILTIN_ICONS_DIR):
+        path = os.path.join(directory, name + ".svg")
+        # Belt and braces: resolved path must stay inside the directory.
+        if os.path.isfile(path) and os.path.abspath(path).startswith(
+                os.path.abspath(directory) + os.sep):
+            return path
+    return None
+
+
+def _custom_icon_names(custom_dir):
+    try:
+        return sorted(f[:-4] for f in os.listdir(custom_dir)
+                      if f.endswith(".svg")
+                      and _sanitize_icon_name(f[:-4]))
+    except OSError:
+        return []
+
+
+def _custom_type_map(custom_dir):
+    """icons.json flat mapping {"B738": "myfile"} (or {"types": {...}})."""
+    try:
+        with open(os.path.join(custom_dir, "icons.json"),
+                  encoding="utf-8") as fh:
+            data = json.load(fh)
+    except Exception:
+        return {}
+    if isinstance(data, dict) and isinstance(data.get("types"), dict):
+        data = data["types"]
+    if not isinstance(data, dict):
+        return {}
+    out = {}
+    for key, value in data.items():
+        name = _sanitize_icon_name(value)
+        if name and isinstance(key, str) and key.strip():
+            out[key.strip().upper()] = name
+    return out
+
+
+def icons_manifest(custom_dir=None):
+    custom_dir = custom_icons_dir() if custom_dir is None else custom_dir
+    custom_types = _custom_type_map(custom_dir)
+    types = dict(TYPE_CATEGORY)
+    types.update(custom_types)
+    return {"categories": ICON_CATEGORIES, "sizes": ICON_SIZES,
+            "types": types, "custom_types": custom_types,
+            "prefixes": [[p, c] for p, c in TYPE_PREFIXES],
+            "custom": _custom_icon_names(custom_dir)}
+
+
 # ---------------------------------------------------------------- snapshot/stats
 def snapshot(bbox=None, limit=3000):
     expire()
@@ -747,6 +1184,9 @@ def stats():
                     "rows": history.rows() if history else 0,
                     "error": history.error if history else "not started"},
         "alerts_configured": bool(ALERT_WEBHOOK_URL),
+        "photo_cache": (photo_cache.stats() if photo_cache else
+                        {"enabled": False, "count": 0, "bytes": 0,
+                         "error": "not started"}),
     }
 
 
@@ -761,6 +1201,8 @@ def config():
             "alerts_webhook": bool(ALERT_WEBHOOK_URL),
             "metar": METAR_ENABLE,
             "photo": True,
+            "photo_cache": bool(photo_cache and photo_cache.enabled),
+            "icons": True,
             "route": True,
             "airframes": bool(AIRFRAMES_KEY),
         },
@@ -785,14 +1227,17 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def send_body(self, body, content_type, code=200):
+    def send_body(self, body, content_type, code=200, headers=None):
         if isinstance(body, str):
             body = body.encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
         self.end_headers()
-        self.wfile.write(body)
+        if body:
+            self.wfile.write(body)
 
     def send_json(self, obj, code=200):
         self.send_body(json.dumps(obj), "application/json", code)
@@ -817,7 +1262,12 @@ class Handler(BaseHTTPRequestHandler):
                         "sources": dict(source_status),
                         "history": {"enabled": bool(history and history.enabled),
                                     "error": history.error if history else None},
-                        "alerts_configured": bool(ALERT_WEBHOOK_URL)}
+                        "alerts_configured": bool(ALERT_WEBHOOK_URL),
+                        "photo_cache": {
+                            "enabled": bool(photo_cache
+                                            and photo_cache.enabled),
+                            "error": (photo_cache.error
+                                      if photo_cache else None)}}
             self.send_json(body)
         elif path == "/api/config":
             self.send_json(config())
@@ -853,13 +1303,24 @@ class Handler(BaseHTTPRequestHandler):
             pts = history.query(frm=frm, to=to, hex_id=hex_id,
                                 limit=10000) if history else []
             self.send_json({"hex": hex_id.lower(), "points": pts})
+        elif path == "/api/icons":
+            self.send_json(icons_manifest())
+        elif path.startswith("/icons/") and path.endswith(".svg"):
+            self.handle_icon(path)
+        elif path.startswith("/api/photo/") and path.endswith("/image"):
+            self.handle_photo_image(path)
         elif path.startswith("/api/photo/"):
-            hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1]).upper()
-            result = cached(
-                "photo:" + hex_id, 86400,
-                lambda: parse_photo(fetch_json(
-                    "https://api.planespotters.net/pub/photos/hex/" + hex_id)))
-            self.send_json(result)
+            hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1])
+            if not HEX_RE.match(hex_id):
+                self.send_json({"error": "bad hex"}, 400)
+            elif photo_cache is not None:
+                self.send_json(photo_cache.get(hex_id))
+            else:
+                result = cached(
+                    "photo:" + hex_id.upper(), 86400,
+                    lambda: _fetch_photo_meta(hex_id))
+                result = dict(result, cached=False)
+                self.send_json(result)
         elif path.startswith("/api/route/"):
             callsign = urllib.parse.unquote(path.rsplit("/", 1)[1]).upper()
 
@@ -896,6 +1357,31 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_airframes(path, qs)
         else:
             self.send_body("not found", "text/plain", 404)
+
+    def handle_photo_image(self, path):
+        hex_id = urllib.parse.unquote(path.split("/")[-2])
+        found = photo_cache.image_file(hex_id) if photo_cache else None
+        if not found:
+            self.send_json({"error": "no cached photo"}, 404)
+            return
+        file_path, ctype, etag = found
+        headers = {"Cache-Control": "public, max-age=86400", "ETag": etag}
+        if self.headers.get("If-None-Match", "").strip() in (etag, "*"):
+            self.send_body(b"", ctype, 304, headers)
+            return
+        with open(file_path, "rb") as fh:
+            self.send_body(fh.read(), ctype, 200, headers)
+
+    def handle_icon(self, path):
+        name = urllib.parse.unquote(path[len("/icons/"):-len(".svg")])
+        file_path = resolve_icon(name)
+        if not file_path:
+            self.send_body("not found", "text/plain", 404)
+            return
+        with open(file_path, "rb") as fh:
+            body = fh.read()
+        self.send_body(body, "image/svg+xml", 200,
+                       {"Cache-Control": "public, max-age=3600"})
 
     def time_range(self, qs):
         now = time.time()
@@ -953,8 +1439,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    global history
+    global history, photo_cache
     history = History(HISTORY_DB, HISTORY_ENABLE)
+    photo_cache = make_photo_cache()
     threads = [threading.Thread(target=recorder, daemon=True)]
     if LOCAL_URL:
         threads.append(threading.Thread(
@@ -994,9 +1481,11 @@ def main():
             target=poller, args=(name, url, interval, headers), daemon=True))
     for t in threads:
         t.start()
-    print("global map on http://0.0.0.0:%d/ (alerts %s, history %s)"
+    print("global map on http://0.0.0.0:%d/ (alerts %s, history %s,"
+          " photo cache %s)"
           % (PORT, "on" if ALERT_WEBHOOK_URL else "off",
-             "on" if history.enabled else "off"), flush=True)
+             "on" if history.enabled else "off",
+             "on" if photo_cache.enabled else "off"), flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
 
 

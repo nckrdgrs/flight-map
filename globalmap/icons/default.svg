@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <!-- Top-down silhouette, nose up. Recoloured by the map via
+       fill="currentColor" (CSS color on the marker wrapper);
+       a {{color}} token is also substituted if present. -->
+  <path fill="currentColor" stroke="#111" stroke-width="0.6" stroke-linejoin="round" d="M12 2 L15 10 L22 14 L22 16.5 L15 14.5 L15 20 L18.5 22 L18.5 24 L12 22.6 L5.5 24 L5.5 22 L9 20 L9 14.5 L2 16.5 L2 14 L9 10 Z"/>
+</svg>

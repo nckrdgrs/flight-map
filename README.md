@@ -132,9 +132,14 @@ The global map (`:8081`) includes:
   whole-world API (with key), plus optional ADSBHub, adsb.lol, and
   airplanes.live sources (see Extra sources below), all merged by
   ICAO hex with freshest-position-wins.
-- **Enrichment:** aircraft photo and route lookup where available
-  (see Enrichment credits/licensing below), plus registration/type
-  from the source payloads.
+- **Enrichment:** aircraft photo (cached locally, see Photo cache
+  below) and route lookup where available (see Enrichment
+  credits/licensing below), plus registration/type from the source
+  payloads.
+- **Per-type plane icons:** top-down silhouettes by aircraft type
+  (widebody/narrowbody/regional/turboprop/bizjet/GA/helicopter/
+  military/glider), replaceable with your own SVGs (see Custom
+  plane icons below).
 - **History:** positions recorded to local SQLite for playback and
   heatmap.
 - **Stats:** source/health status at `/api/health`, and
@@ -200,6 +205,61 @@ then only cover whatever is already stored). The database files
 are git-ignored; back them up by copying `data/globalmap` if you
 care about keeping history.
 
+## Photo cache
+
+With `PHOTO_CACHE_ENABLE=true` (the default), the first time you
+open an aircraft popup globalmap downloads the Planespotters
+thumbnail once and stores it under `data/globalmap/photos/`
+(mounted at `/data/photos`), with a small JSON sidecar holding the
+photographer, photo-page link, and fetch time. Later popups serve
+the local copy (`/api/photo/<hex>/image`, browser-cacheable with
+ETag) instead of pulling from Planespotters every time. This is a
+personal-use cache: the photographer credit and link stay in the
+popup, metadata is revalidated after `PHOTO_CACHE_TTL_H` hours
+(default 24, the Planespotters caching allowance) and the image is
+re-downloaded only if the photo changed, and "no photo" answers are
+cached for the same TTL so the API is not hammered. The cache is
+capped at `PHOTO_CACHE_MAX_MB` (default 512) with oldest-first
+eviction; count/size show in the Stats panel and `/api/stats`. If
+the download or the cache directory fails, the popup falls back to
+the remote Planespotters thumbnail as before. Same ownership rule
+as history: the directory must be writable by uid/gid 65534
+(`sudo chown -R 65534:65534 data/globalmap`). Clear it any time
+with `rm data/globalmap/photos/*`; set `PHOTO_CACHE_ENABLE=false`
+to always hot-link.
+
+## Custom plane icons
+
+Aircraft markers use top-down SVG silhouettes by ICAO type
+designator, shipped in `globalmap/icons/`: `widebody`,
+`narrowbody`, `regional`, `turboprop`, `bizjet`, `ga`,
+`helicopter`, `military`, `glider`, and `default` (unknown type;
+military-flagged aircraft with an unknown type get `military`).
+Widebodies draw larger, GA/helicopters smaller; altitude colour,
+the local-receiver ring, military magenta, and emergency pulse
+still apply on top.
+
+To use your own artwork, drop SVG files into
+`data/globalmap/icons/` (mounted at `/data/icons`; create the
+folder if needed, no restart required):
+
+- `widebody.svg` (any category name) overrides that category.
+- `b738.svg` (a type designator, lowercase) overrides one type and
+  wins over its category.
+- `data/globalmap/icons/icons.json` can map types to arbitrary
+  file names, e.g. `{"B738": "my-737", "A359": "a350"}` (flat
+  mapping, or `{"types": {...}}`); this wins over both.
+
+Convention: `viewBox="0 0 24 24"`, nose pointing up (the map
+rotates by track), and `fill="currentColor"` on the silhouette —
+the map sets CSS `color` on the marker to the altitude/military/
+emergency colour. A literal `{{color}}` token in the SVG is also
+substituted with that colour if you prefer. Only use SVGs you
+trust: they are inlined into the page (script tags are stripped).
+The mapping and file list are served at `/api/icons`; individual
+files at `/icons/<name>.svg`. Custom icons are git-ignored along
+with the rest of `data/globalmap/`.
+
 ## Optional profiles
 
 Extra feeder/decoder services sit behind compose profiles and are
@@ -243,9 +303,10 @@ Notes and caveats:
 
 ## Enrichment credits/licensing
 
-- **Photos:** aircraft photos come from Planespotters; keep the
-  photographer/Planespotters credit shown with each photo and
-  respect their terms.
+- **Photos:** aircraft photos come from Planespotters and are
+  cached locally for personal use (see Photo cache above); keep
+  the photographer/Planespotters credit and photo-page link shown
+  with each photo and respect their terms.
 - **Routes:** origin/destination lookup (adsbdb) is best-effort and
   can be stale or wrong; treat it as a hint, not ground truth.
 - **METAR:** weather data from aviationweather.gov (NOAA), gated by
@@ -315,12 +376,14 @@ docker-compose.yml      ultrafeeder + globalmap, plus optional
 .env.example            copy to .env and fill in
 globalmap/app.py        merger + API (stdlib only, Python 3.9+)
 globalmap/index.html    Leaflet map (tiles/CDN loaded by the browser)
+globalmap/icons/        builtin per-type plane SVG silhouettes
 globalmap/Dockerfile    python:3.11-slim, multi-arch
 scripts/check-host.sh   read-only host sanity check
 scripts/setup-ubuntu.sh Ubuntu host prep (DVB blacklist, udev rule)
 tests/test_app.py       merger unit tests (python3 -m unittest discover tests)
 data/                   globe_history + collectd volumes, and
-                        data/globalmap (SQLite history, uid 65534)
+                        data/globalmap (SQLite history, photos/
+                        cache, icons/ overrides; uid 65534)
 ```
 
 The merger can also run without Docker for testing:

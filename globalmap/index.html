@@ -167,6 +167,8 @@ function esc(v) {
     .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 function safeUrl(u) {
+  const str = String(u == null ? "" : u);
+  if (str.startsWith("/") && !str.startsWith("//")) return str;  // local cache
   try {
     const x = new URL(String(u));
     return (x.protocol === "http:" || x.protocol === "https:") ? x.href : "";
@@ -219,6 +221,9 @@ let config = {receiver: {lat: null, lon: null},
 let receiver = null;                 // {lat, lon} or null
 const entries = new Map();           // hex -> {marker, ac, baseLat, baseLon, baseTime, iconKey, visible}
 let followHex = null;
+let iconManifest = null;             // /api/icons: types/prefixes/custom
+const iconSvgCache = new Map();      // icon name -> svg text (or null)
+const iconPending = new Set();       // names being fetched
 let suppressMove = false;
 let playback = {active: false, playing: false, from: 0, to: 0, byHex: new Map(), timer: null};
 
@@ -258,21 +263,80 @@ function labelFor(ac) {
 }
 function labelsVisible() { return $("lLabels").checked && map.getZoom() >= 9; }
 
+/* Custom icons by aircraft type: builtin SVGs in globalmap/icons/,
+   user overrides in data/globalmap/icons/ (served at /icons/<name>.svg).
+   Silhouettes use fill="currentColor"; the marker wrapper sets CSS
+   color to the altitude/military/emergency colour. A {{color}} token
+   in a custom SVG is substituted too. */
+const FALLBACK_GLYPH = '<svg viewBox="0 0 24 24"><path fill="currentColor" ' +
+  'stroke="#111" stroke-width="0.7" d="M12 2 L15 10 L22 14 L22 16.5 L15 14.5 ' +
+  'L15 20 L18.5 22 L18.5 24 L12 22.6 L5.5 24 L5.5 22 L9 20 L9 14.5 L2 16.5 ' +
+  'L2 14 L9 10 Z"/></svg>';
+function iconNameFor(ac) {
+  const type = String(ac.t || "").trim().toUpperCase();
+  const m = iconManifest;
+  if (m) {
+    if (type && m.custom_types && m.custom_types[type]) return m.custom_types[type];
+    if (type && (m.custom || []).includes(type.toLowerCase())) return type.toLowerCase();
+    if (type && m.types && m.types[type]) return m.types[type];
+    if (type && m.prefixes) {
+      for (const pair of m.prefixes) if (type.startsWith(pair[0])) return pair[1];
+    }
+  }
+  if (isMilitary(ac)) return "military";
+  return "default";
+}
+function iconSizeFor(name, ac) {
+  const sizes = (iconManifest && iconManifest.sizes) || {};
+  return sizes[name] || sizes.default || 28;
+}
+function ensureIcon(name) {
+  if (iconSvgCache.has(name) || iconPending.has(name)) return;
+  iconPending.add(name);
+  fetch("/icons/" + encodeURIComponent(name) + ".svg")
+    .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.text(); })
+    .then(text => {
+      /* user-supplied SVG: strip scripts before inline injection */
+      iconSvgCache.set(name, text.replace(/<script[\s\S]*?<\/script>/gi, ""));
+      refreshIcons();
+      if (playback.active) renderPlayback();
+    })
+    .catch(() => { iconSvgCache.set(name, null); })
+    .finally(() => iconPending.delete(name));
+}
+async function loadIcons() {
+  try {
+    iconManifest = await getJSON("/api/icons");
+    for (const name of iconManifest.categories || []) ensureIcon(name);
+    for (const name of iconManifest.custom || []) ensureIcon(name);
+    for (const name of Object.values(iconManifest.custom_types || {})) ensureIcon(name);
+    refreshIcons();
+  } catch (e) { /* fallback glyph stays in use */ }
+}
 function iconFor(ac) {
   const rot = (typeof ac.track === "number") ? ac.track : 0;
+  const name = iconNameFor(ac);
+  ensureIcon(name);
+  const size = iconSizeFor(name, ac);
   const cls = "plane-wrap" + (ac.source === "local" ? " local" : "") +
               (isEmergency(ac) ? " emergency" : "");
   const label = labelsVisible()
-    ? '<span class="plane-label">' + esc(labelFor(ac)) + "</span>" : "";
-  const html = '<div class="' + cls + '">' +
+    ? '<span class="plane-label" style="left:' + (size - 2) + 'px">' +
+      esc(labelFor(ac)) + "</span>" : "";
+  const color = colorFor(ac);
+  const svg = (iconSvgCache.get(name) || FALLBACK_GLYPH)
+    .split("{{color}}").join(color);
+  const html = '<div class="' + cls + '" style="width:' + size + 'px;height:' +
+    size + 'px;color:' + color + '">' +
     '<div class="plane-glyph" style="transform:rotate(' + rot + 'deg)">' +
-    '<svg viewBox="0 0 24 24"><path fill="' + colorFor(ac) + '" stroke="#111" stroke-width="0.7" ' +
-    'd="M12 2 L15 10 L22 14 L22 16.5 L15 14.5 L15 20 L18.5 22 L18.5 24 L12 22.6 L5.5 24 L5.5 22 L9 20 L9 14.5 L2 16.5 L2 14 L9 10 Z"/></svg>' +
-    "</div>" + label + "</div>";
-  return L.divIcon({className: "plane-icon", html: html, iconSize: [28, 28], iconAnchor: [14, 14]});
+    svg + "</div>" + label + "</div>";
+  return L.divIcon({className: "plane-icon", html: html,
+                    iconSize: [size, size], iconAnchor: [size / 2, size / 2]});
 }
 function iconKeyFor(ac) {
-  return [colorFor(ac), ac.source === "local", isEmergency(ac),
+  const name = iconNameFor(ac);
+  return [name, iconSvgCache.has(name) && iconSvgCache.get(name) ? 1 : 0,
+          colorFor(ac), ac.source === "local", isEmergency(ac),
           labelsVisible() ? labelFor(ac) : "",
           Math.round(((ac.track || 0) % 360) / 5)].join("|");
 }
@@ -718,6 +782,10 @@ async function refreshStats() {
       "local " + esc(s.local_count != null ? s.local_count : "—") +
       " · max range " + (s.max_range_nm != null ? fmtNum(s.max_range_nm, 1) + " nm" : "—") +
       " · msgs/s " + (s.messages_rate != null ? fmtNum(s.messages_rate, 1) : "—") + "<br>" +
+      "photo cache " + (s.photo_cache && s.photo_cache.enabled
+        ? esc(s.photo_cache.count) + " photos, " +
+          (s.photo_cache.bytes / 1048576).toFixed(1) + " MB"
+        : "disabled") + "<br>" +
       "history " + (s.history && s.history.enabled
         ? esc(s.history.rows != null ? s.history.rows.toLocaleString() : "—") + " rows"
         : "disabled");
@@ -877,6 +945,7 @@ function applyFeatures() {
   if (!receiver) $("lRings").disabled = true;
 }
 async function init() {
+  loadIcons();
   refreshAircraft();
   try {
     const cfg = await getJSON("/api/config");
