@@ -235,6 +235,41 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(heat["cells"],
                          [{"lat": -1.0, "lon": -1.0, "count": 1}])
 
+    def test_snapshot_limit_keeps_military_and_emergency(self):
+        import time as _t
+        now = _t.time()
+        with app.lock:
+            saved = dict(app.aircraft)
+            app.aircraft.clear()
+            for i in range(10):  # fresh civil traffic fills the limit
+                app.aircraft["civ%04d" % i] = {
+                    "hex": "civ%04d" % i, "lat": 40.0, "lon": -74.0,
+                    "_pos_time": now, "_source": "adsbfi", "dbFlags": 0}
+            app.aircraft["mil0001"] = {
+                "hex": "mil0001", "lat": 40.0, "lon": -74.0,
+                "_pos_time": now - 30, "_source": "adsbfi", "dbFlags": 1}
+            app.aircraft["emg0001"] = {
+                "hex": "emg0001", "lat": 40.0, "lon": -74.0,
+                "_pos_time": now - 60, "_source": "adsbfi",
+                "dbFlags": 0, "squawk": "7700"}
+        try:
+            out = app.snapshot(limit=3)
+            hexes = [r["hex"] for r in out["aircraft"]]
+            self.assertIn("mil0001", hexes)
+            self.assertIn("emg0001", hexes)
+            self.assertEqual(out["total"], 12)
+        finally:
+            with app.lock:
+                app.aircraft.clear(); app.aircraft.update(saved)
+
+    def test_bbox_normalizes_past_antimeridian(self):
+        bbox = app.parse_bbox({"bbox": ["-10,150,10,210"]})
+        self.assertTrue(app.in_bbox(0, -170, bbox))
+        self.assertTrue(app.in_bbox(0, 170, bbox))
+        self.assertFalse(app.in_bbox(0, 0, bbox))
+        world = app.parse_bbox({"bbox": ["-90,-200,90,200"]})
+        self.assertTrue(app.in_bbox(0, -179, world))
+
     def test_disabled_and_unwritable(self):
         self.assertFalse(app.History("/nonexistent-dir/x.db", False).enabled)
         bad = app.History("/proc/cannot/write.db", True)

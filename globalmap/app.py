@@ -1380,7 +1380,17 @@ def snapshot(bbox=None, limit=3000):
         status = dict(source_status)
     if bbox:
         rows = [r for r in rows if in_bbox(r["lat"], r["lon"], bbox)]
-    rows.sort(key=lambda r: r["_pos_time"], reverse=True)
+    # When the viewport holds more than `limit` (zoomed out), keep the
+    # aircraft that matter most instead of an arbitrary freshest-first
+    # slice that makes planes vanish/appear between zooms and polls:
+    # emergencies, then military, then own-receiver, then freshest.
+    def priority(r):
+        return (str(r.get("squawk") or "") in EMERGENCY_SQUAWKS,
+                bool(isinstance(r.get("dbFlags"), (int, float))
+                     and int(r["dbFlags"]) & 1),
+                r.get("_source") == "local",
+                r["_pos_time"])
+    rows.sort(key=priority, reverse=True)
     total = len(rows)
     out = []
     for r in rows[:limit]:
@@ -1477,7 +1487,17 @@ def parse_bbox(qs):
     parts = [float(x) for x in qs["bbox"][0].split(",")]
     if len(parts) != 4 or not all(math.isfinite(p) for p in parts):
         raise ValueError("bbox")
-    return parts
+    south, west, north, east = parts
+    south = max(-90.0, min(90.0, south))
+    north = max(-90.0, min(90.0, north))
+    # Leaflet bounds can run past +/-180 when panned/zoomed out;
+    # normalize so antimeridian-crossing viewports still match.
+    if east - west >= 360:
+        west, east = -180.0, 180.0
+    else:
+        west = ((west + 540) % 360) - 180
+        east = ((east + 540) % 360) - 180
+    return [south, west, north, east]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1536,7 +1556,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/aircraft":
             bbox = parse_bbox(qs)
             try:
-                limit = min(10000, max(1, int(qs.get("limit", ["3000"])[0])))
+                limit = min(20000, max(1, int(qs.get("limit", ["3000"])[0])))
             except ValueError:
                 limit = 3000
             self.send_json(snapshot(bbox, limit))

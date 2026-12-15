@@ -835,14 +835,15 @@ function bindAircraftPopup(entry) {
 
 /* ---------- live aircraft poll ---------- */
 function bboxParam() {
-  const b = map.getBounds();
-  return [b.getSouth(), b.getWest(), b.getNorth(), b.getEast()]
+  const b = map.getBounds().pad(0.15);  // margin: no edge pop-in/out
+  return [Math.max(-90, b.getSouth()), b.getWest(),
+          Math.min(90, b.getNorth()), b.getEast()]
     .map(v => v.toFixed(5)).join(",");
 }
 async function refreshAircraft() {
   if (playback.active) return;
   try {
-    const data = await getJSON("/api/aircraft?bbox=" + bboxParam() + "&limit=3000");
+    const data = await getJSON("/api/aircraft?bbox=" + bboxParam() + "&limit=10000");
     const seen = new Set();
     const now = Date.now();
     for (const ac of data.aircraft || []) {
