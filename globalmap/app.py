@@ -44,9 +44,11 @@ def _env_bool(name, default=False):
 
 def _env_float(name, default):
     try:
-        return float(os.environ.get(name, "") or default)
+        value = float(os.environ.get(name, "") or default)
     except ValueError:
         return float(default)
+    # nan/inf in .env would silently disable expiry, polling, TTLs, ...
+    return value if math.isfinite(value) else float(default)
 
 
 PORT = int(os.environ.get("GLOBALMAP_PORT", "8081"))
@@ -71,7 +73,9 @@ def _receiver():
         lon = float(os.environ.get("READSB_LON", "") or "nan")
     except ValueError:
         return None, None
-    if math.isnan(lat) or math.isnan(lon) or (lat == 0.0 and lon == 0.0):
+    if not math.isfinite(lat) or not math.isfinite(lon) \
+            or abs(lat) > 90 or abs(lon) > 180 \
+            or (lat == 0.0 and lon == 0.0):
         return None, None
     return lat, lon
 
@@ -129,7 +133,7 @@ KEEP = ("hex", "flight", "r", "t", "lat", "lon", "alt_baro", "alt_geom",
 
 lock = threading.Lock()
 aircraft = {}          # hex -> record (with _pos_time, _source)
-pending_fields = {}    # hex -> partial fields awaiting a position
+pending_fields = {}    # hex -> (ts, partial fields awaiting a position)
 trails = {}            # hex -> [[lat, lon, ts], ...]
 source_status = {}     # name -> {ok, count, error, at}
 recent_alerts = deque(maxlen=100)
@@ -167,10 +171,55 @@ def cached(key, ttl, producer):
 
 
 # ---------------------------------------------------------------- merge
+def _finite_number(value):
+    return isinstance(value, (int, float)) \
+        and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _valid_lat_lon(lat, lon):
+    return _finite_number(lat) and _finite_number(lon) \
+        and abs(lat) <= 90 and abs(lon) <= 180
+
+
+def _clean_fields(row):
+    """KEEP fields from an upstream row, with types the rest of the
+    app (alerts, SQLite history, JSON snapshot, frontend) can rely
+    on. Upstream payloads are not trusted to be well-typed: a dict
+    `flight` used to crash alert evaluation and every history batch,
+    and NaN/Infinity numbers produced invalid JSON that stopped the
+    browser updating aircraft at all."""
+    rec = {}
+    for key in KEEP:
+        if key not in row or key in ("hex", "lat", "lon"):
+            continue
+        value = row[key]
+        if key in ("flight", "r", "t", "category"):
+            if isinstance(value, str):
+                rec[key] = value.strip()
+        elif key == "squawk":
+            if isinstance(value, str):
+                rec[key] = value.strip()
+            elif isinstance(value, int) and not isinstance(value, bool):
+                rec[key] = str(value).zfill(4)
+        elif key == "alt_baro":
+            if value == "ground" or _finite_number(value):
+                rec[key] = value
+        elif key == "dbFlags":
+            if _finite_number(value):
+                rec[key] = int(value)
+        elif _finite_number(value):  # alt_geom, gs, track, baro_rate
+            rec[key] = value
+    if "track" in rec:
+        rec["track"] %= 360
+    if rec.get("gs", 0) < 0:
+        del rec["gs"]
+    return rec
+
+
 def payload_now(payload, fallback):
     """Envelope timestamp in epoch seconds. v2 APIs use ms, readsb uses s."""
     now = payload.get("now")
-    if isinstance(now, (int, float)) and now > 0:
+    if _finite_number(now) and now > 0:
         return now / 1000.0 if now > 1e11 else float(now)
     return fallback
 
@@ -181,22 +230,34 @@ def normalize(payload, source, received_at):
     if rows is None:
         rows = payload.get("ac") or []
     now = payload_now(payload, received_at)
+    expire_s = EXPIRE_S if _finite_number(EXPIRE_S) and EXPIRE_S > 0 else 90
     for row in rows:
         if not isinstance(row, dict):
             continue
-        hex_id = str(row.get("hex") or "").strip().lower()
-        lat, lon = row.get("lat"), row.get("lon")
-        if not hex_id or not isinstance(lat, (int, float)) \
-                or not isinstance(lon, (int, float)):
+        hex_id = row.get("hex")
+        if not isinstance(hex_id, str):
             continue
-        rec = {k: row[k] for k in KEEP if k in row}
-        rec["hex"] = hex_id
-        if isinstance(rec.get("flight"), str):
-            rec["flight"] = rec["flight"].strip()
+        hex_id = hex_id.strip().lower()
+        # readsb uses a "~" prefix for non-ICAO addresses; keep those,
+        # but reject empty/oversized/control-char ids.
+        if not hex_id or len(hex_id) > 16 or any(
+                c.isspace() or ord(c) < 32 for c in hex_id):
+            continue
+        lat, lon = row.get("lat"), row.get("lon")
+        if not _valid_lat_lon(lat, lon):
+            continue
         seen_pos = row.get("seen_pos")
-        rec["_pos_time"] = now - seen_pos if isinstance(
-            seen_pos, (int, float)) else now
-        rec["_source"] = source
+        pos_time = now - seen_pos if _finite_number(seen_pos) else now
+        if pos_time < received_at - expire_s:
+            continue  # already expired: would only fire stale alerts
+        if pos_time > received_at + max(60.0, expire_s):
+            # Upstream clock far ahead (or negative seen_pos): clamping
+            # stops one source's future timestamps from outranking
+            # fresher local positions for the whole skew duration.
+            pos_time = received_at
+        rec = _clean_fields(row)
+        rec.update(hex=hex_id, lat=lat, lon=lon,
+                   _pos_time=pos_time, _source=source)
         yield hex_id, rec
 
 
@@ -222,7 +283,7 @@ def merge(records):
                         rec.setdefault(k, v)
                 pend = pending_fields.pop(hex_id, None)
                 if pend:
-                    for k, v in pend.items():
+                    for k, v in pend[1].items():
                         rec.setdefault(k, v)
                 aircraft[hex_id] = rec
                 _record_trail(rec)
@@ -241,20 +302,27 @@ def merge(records):
 
 def merge_partial(hex_id, fields, source, ts):
     """SBS partial-field update (callsign/velocity/squawk without position)."""
-    if "lat" in fields and "lon" in fields:
-        rec = dict(fields)
-        rec.update(hex=hex_id, _pos_time=ts, _source=source)
+    if not isinstance(hex_id, str) or not hex_id.strip():
+        return 0
+    hex_id = hex_id.strip().lower()
+    cleaned = _clean_fields(fields)
+    lat, lon = fields.get("lat"), fields.get("lon")
+    if _valid_lat_lon(lat, lon):
+        rec = dict(cleaned)
+        rec.update(hex=hex_id, lat=lat, lon=lon,
+                    _pos_time=ts, _source=source)
         return merge([(hex_id, rec)])
     with lock:
         old = aircraft.get(hex_id)
         if old is not None:
-            for k, v in fields.items():
-                if k in KEEP and k not in ("lat", "lon"):
-                    old[k] = v
+            old.update(cleaned)
             rec = dict(old)
         else:
-            pend = pending_fields.setdefault(hex_id, {})
-            pend.update({k: v for k, v in fields.items() if k in KEEP})
+            # Timestamped so expire() can drop partials for aircraft
+            # that never report a position (previously leaked forever).
+            _, pend = pending_fields.get(hex_id, (ts, {}))
+            pend.update(cleaned)
+            pending_fields[hex_id] = (ts, pend)
             rec = None
     if rec is not None:
         evaluate_alerts(rec)
@@ -270,6 +338,15 @@ def expire(now=None):
             del aircraft[h]
             trails.pop(h, None)
             pending_fields.pop(h, None)
+        # Partials/alert-cooldowns for hexes with no live aircraft
+        # must expire too, or both dicts grow for the process lifetime.
+        for h in [h for h, (ts, _) in pending_fields.items()
+                  if now - ts > EXPIRE_S]:
+            del pending_fields[h]
+        if _finite_number(ALERT_COOLDOWN_S):
+            for key in [k for k, ts in _alert_last.items()
+                        if now - ts >= ALERT_COOLDOWN_S]:
+                del _alert_last[key]
     return len(stale)
 
 
@@ -299,17 +376,21 @@ EMERGENCY_SQUAWKS = {"7500", "7600", "7700"}
 def alert_rules_for(rec):
     """Return list of (rule, message) triggered by a record."""
     out = []
-    flight = (rec.get("flight") or "").strip()
-    label = flight or rec.get("r") or rec["hex"].upper()
+    flight = rec.get("flight")
+    flight = flight.strip() if isinstance(flight, str) else ""
+    reg = rec.get("r")
+    label = flight or (reg if isinstance(reg, str) and reg else None) \
+        or rec["hex"].upper()
     squawk = str(rec.get("squawk") or "")
     if squawk in EMERGENCY_SQUAWKS:
         out.append(("emergency-%s" % squawk,
                     "%s squawking %s" % (label, squawk)))
     dist = None
-    if RECEIVER_LAT is not None and "lat" in rec:
+    if RECEIVER_LAT is not None and _valid_lat_lon(
+            rec.get("lat"), rec.get("lon")):
         dist = haversine_nm(RECEIVER_LAT, RECEIVER_LON, rec["lat"], rec["lon"])
     near = dist is not None and dist <= ALERT_RADIUS_NM
-    if near and isinstance(rec.get("dbFlags"), int) and rec["dbFlags"] & 1:
+    if near and _finite_number(rec.get("dbFlags")) and int(rec["dbFlags"]) & 1:
         out.append(("military",
                     "Military %s (%s) %.0f nm away" % (label, rec.get("t", "?"), dist)))
     if near and (rec["hex"].upper() in ALERT_WATCHLIST
@@ -404,13 +485,22 @@ class History:
         now = time.time() if now is None else now
         rows = []
         for rec in records:
+            # One malformed record must not fail the whole batch
+            # (a dict `flight` used to raise on every recorder pass).
+            if not isinstance(rec.get("hex"), str) \
+                    or not _valid_lat_lon(rec.get("lat"), rec.get("lon")) \
+                    or not _finite_number(rec.get("_pos_time")):
+                continue
             if now - self._last.get(rec["hex"], 0) < HISTORY_INTERVAL_S:
                 continue
             self._last[rec["hex"]] = now
             alt = rec.get("alt_baro")
+            flight = rec.get("flight")
             rows.append((rec["_pos_time"], rec["hex"], rec["lat"],
-                         rec["lon"], alt if isinstance(alt, (int, float)) else None,
-                         rec.get("flight", ""), rec["_source"]))
+                         rec["lon"], alt if _finite_number(alt) else None,
+                         flight if isinstance(flight, str) else "",
+                         rec.get("_source") if isinstance(
+                             rec.get("_source"), str) else ""))
         if rows:
             with self._lock:
                 self._conn.executemany(
@@ -423,6 +513,7 @@ class History:
             return 0
         now = time.time() if now is None else now
         cutoff = now - HISTORY_RETENTION_DAYS * 86400
+        self._last = {h: ts for h, ts in self._last.items() if ts >= cutoff}
         with self._lock:
             cur = self._conn.execute(
                 "DELETE FROM positions WHERE ts < ?", (cutoff,))
@@ -545,8 +636,9 @@ def parse_sbs(line):
         v = parts[idx].strip()
         if v:
             try:
-                fields[key] = cast(v)
-            except ValueError:
+                if math.isfinite(float(v)):  # rejects nan/inf fields
+                    fields[key] = cast(v)
+            except (ValueError, OverflowError):
                 pass
 
     if parts[10].strip():
@@ -704,6 +796,12 @@ _IMAGE_EXT = {"image/jpeg": "jpg", "image/png": "png",
 
 def download_image(url, timeout=15, max_bytes=PHOTO_MAX_BYTES):
     """Download one thumbnail; returns (bytes, content_type, ext)."""
+    # Thumbnail URLs come from an upstream API response; only ever
+    # fetch http(s) so a bogus file:// (or other-scheme) URL cannot
+    # read local files into the photo cache.
+    if not isinstance(url, str) or urllib.parse.urlparse(
+            url).scheme.lower() not in ("http", "https"):
+        raise ValueError("unsupported thumbnail URL scheme")
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
@@ -1289,7 +1387,7 @@ def parse_bbox(qs):
     if "bbox" not in qs:
         return None
     parts = [float(x) for x in qs["bbox"][0].split(",")]
-    if len(parts) != 4:
+    if len(parts) != 4 or not all(math.isfinite(p) for p in parts):
         raise ValueError("bbox")
     return parts
 
@@ -1364,6 +1462,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/heatmap":
             frm, to = self.time_range(qs)
             cell = float(qs.get("cell", ["0.5"])[0])
+            if not math.isfinite(cell) or cell <= 0:
+                raise ValueError("cell")
             if history is None or not history.enabled:
                 self.send_json({"cell": cell, "cells": [],
                                 "error": "history disabled"})
@@ -1399,7 +1499,8 @@ class Handler(BaseHTTPRequestHandler):
             def get_route():
                 try:
                     return parse_route(fetch_json(
-                        "https://api.adsbdb.com/v0/callsign/" + callsign))
+                        "https://api.adsbdb.com/v0/callsign/"
+                        + urllib.parse.quote(callsign, safe="")))
                 except urllib.error.HTTPError as e:
                     if e.code == 404:
                         return None
@@ -1415,7 +1516,8 @@ class Handler(BaseHTTPRequestHandler):
             def get_info():
                 try:
                     return parse_aircraft_info(fetch_json(
-                        "https://api.adsbdb.com/v0/aircraft/" + hex_id))
+                        "https://api.adsbdb.com/v0/aircraft/"
+                        + urllib.parse.quote(hex_id, safe="")))
                 except urllib.error.HTTPError as e:
                     if e.code == 404:
                         return None
@@ -1459,6 +1561,8 @@ class Handler(BaseHTTPRequestHandler):
         now = time.time()
         frm = float(qs["from"][0]) if "from" in qs else now - 3600
         to = float(qs["to"][0]) if "to" in qs else now
+        if not (math.isfinite(frm) and math.isfinite(to)):
+            raise ValueError("time range")
         return frm, to
 
     def handle_history(self, qs):

@@ -24,7 +24,7 @@ class NormalizeTest(unittest.TestCase):
     def test_v2_payload_ms_timestamp(self):
         payload = {"now": 1000000000000, "ac": [  # ms epoch, v2 style
             {"hex": "abc123", "lat": 1.0, "lon": 2.0, "seen_pos": 5}]}
-        rows = list(app.normalize(payload, "adsbfi", 0))
+        rows = list(app.normalize(payload, "adsbfi", 1000000000.0))
         self.assertEqual(rows[0][1]["_pos_time"], 999999995.0)
 
 
@@ -647,3 +647,177 @@ class PhotoImageHttpTest(unittest.TestCase):
         self.assertEqual(manifest["types"]["B738"], "fallback")
         self.assertIn("B738", manifest["typecodes"])
         self.assertIn("fallback", manifest["categories"])
+
+
+    def test_bad_query_params_rejected(self):
+        # nan/inf/zero used to slip through float() and produce
+        # invalid JSON ({"cell": NaN}) or a 502 from the heatmap.
+        for path in ("/api/heatmap?cell=0", "/api/heatmap?cell=nan",
+                     "/api/heatmap?cell=-1",
+                     "/api/aircraft?bbox=nan,nan,nan,nan",
+                     "/api/history?from=nan&to=inf"):
+            status, _, _ = self._get(path)
+            self.assertEqual(status, 400, path)
+
+    def test_route_callsign_is_url_quoted_upstream(self):
+        seen = []
+        orig = app.fetch_json
+        app.fetch_json = lambda url, headers=None, timeout=20: (
+            seen.append(url) or {"response": {}})
+        app._cache.pop("route:UAL123?ADMIN=1", None)
+        try:
+            status, _, _ = self._get("/api/route/UAL123%3fadmin%3d1")
+        finally:
+            app.fetch_json = orig
+        self.assertEqual(status, 404)
+        self.assertEqual(
+            seen, ["https://api.adsbdb.com/v0/callsign/UAL123%3FADMIN%3D1"])
+
+
+class MalformedUpstreamTest(unittest.TestCase):
+    """Regression guards for the 2026-12-15 malformed-upstream audit:
+    one bad record from any source must not brick the snapshot JSON,
+    crash alert evaluation, fail every history batch, or outrank
+    fresher local positions with a future timestamp."""
+
+    def setUp(self):
+        app.aircraft.clear(); app.trails.clear()
+        app.pending_fields.clear(); app._alert_last.clear()
+        app.recent_alerts.clear()
+
+    def test_bad_positions_rejected_bad_fields_dropped(self):
+        import json, math
+        now = time.time()
+        payload = {"now": now, "aircraft": [
+            {"hex": "aaaaaa", "lat": float("nan"), "lon": 0.0},
+            {"hex": "bbbbbb", "lat": 999.0, "lon": 999.0},
+            {"hex": "cccccc", "lat": True, "lon": 2.0},
+            {"hex": 123456, "lat": 1.0, "lon": 2.0},
+            {"hex": "abc123", "lat": 40.0, "lon": -74.0,
+             "flight": {"x": 1}, "t": ["B738"],
+             "alt_baro": float("inf"), "track": float("nan"),
+             "gs": -5, "squawk": 7700, "dbFlags": 1.0},
+        ]}
+        rows = list(app.normalize(payload, "adsbfi", now))
+        self.assertEqual([h for h, _ in rows], ["abc123"])
+        rec = rows[0][1]
+        for dropped in ("flight", "t", "alt_baro", "track", "gs"):
+            self.assertNotIn(dropped, rec)
+        self.assertEqual(rec["squawk"], "7700")
+        self.assertEqual(rec["dbFlags"], 1)
+        app.merge(rows)
+        # snapshot must be strict JSON (browser JSON.parse rejects NaN)
+        json.dumps(app.snapshot(), allow_nan=False)
+        self.assertTrue(math.isfinite(rec["_pos_time"]))
+
+    def test_future_and_stale_timestamps(self):
+        # envelope an hour ahead: clamped to receipt, so a fresher
+        # local position a few seconds later still wins
+        rows = list(app.normalize(
+            {"now": 4600.0, "aircraft": [
+                {"hex": "abc123", "lat": 1.0, "lon": 2.0}]},
+            "adsbfi", 1000.0))
+        self.assertEqual(rows[0][1]["_pos_time"], 1000.0)
+        app.merge(rows)
+        app.merge(list(app.normalize(
+            {"now": 1005.0, "aircraft": [
+                {"hex": "abc123", "lat": 9.0, "lon": 9.0}]},
+            "local", 1005.0)))
+        self.assertEqual(app.aircraft["abc123"]["lat"], 9.0)
+        # already-expired position: dropped, no stale alert/trail
+        stale = list(app.normalize(
+            {"now": 1000.0, "aircraft": [
+                {"hex": "def456", "lat": 1.0, "lon": 2.0,
+                 "seen_pos": app.EXPIRE_S + 60, "squawk": "7700"}]},
+            "adsbfi", 1000.0))
+        self.assertEqual(stale, [])
+
+    def test_sbs_nonfinite_fields_do_not_crash(self):
+        line = ("MSG,3,1,1,ABC123,1,d,t,d,t,,inf,250,90,nan,inf,0,"
+                "1200,0,0,0,0")
+        hex_id, fields = app.parse_sbs(line)
+        self.assertEqual(hex_id, "abc123")
+        for absent in ("alt_baro", "lat", "lon"):
+            self.assertNotIn(absent, fields)
+        # partial with an invalid position is stored as a partial,
+        # then expires instead of leaking in pending_fields forever
+        app.merge_partial("abc123", {"lat": float("nan"), "lon": 0.0,
+                                     "flight": "UAL123"}, "adsbhub", 100)
+        self.assertNotIn("abc123", app.aircraft)
+        self.assertIn("abc123", app.pending_fields)
+        app.expire(now=100 + app.EXPIRE_S + 1)
+        self.assertEqual(app.pending_fields, {})
+
+    def test_alert_cooldown_entries_expire(self):
+        app._alert_last[("abc123", "emergency-7700")] = 1000.0
+        app.expire(now=1000.0 + app.ALERT_COOLDOWN_S)
+        self.assertEqual(app._alert_last, {})
+
+    def test_dict_flight_cannot_crash_alerts_or_history(self):
+        import os, tempfile
+        rec = {"hex": "abc123", "flight": {"x": 1}, "r": ["N1"],
+               "lat": 40.0, "lon": -74.0, "squawk": "7700",
+               "_source": "local", "_pos_time": 1000.0}
+        fired = app.evaluate_alerts(rec, now=1000)
+        self.assertEqual([a["rule"] for a in fired], ["emergency-7700"])
+        hist = app.History(os.path.join(tempfile.mkdtemp(), "h.db"), True)
+        self.assertEqual(hist.record([rec], now=1000), 1)
+        self.assertEqual(hist.query(frm=0, to=2000)[0]["flight"], "")
+
+    def test_parse_bbox_rejects_nonfinite(self):
+        with self.assertRaises(ValueError):
+            app.parse_bbox({"bbox": ["nan,0,1,2"]})
+        self.assertEqual(app.parse_bbox({"bbox": ["-10,170,10,-170"]}),
+                         [-10.0, 170.0, 10.0, -170.0])
+
+    def test_download_image_rejects_non_http_schemes(self):
+        for url in ("file:///etc/passwd", "ftp://x/y.jpg", None, 42):
+            with self.assertRaises(ValueError):
+                app.download_image(url)
+
+
+class FrontendPersistenceTest(unittest.TestCase):
+    """Regression guards for the settings/localStorage code in index.html.
+
+    Static checks only (the suite has no DOM); behaviour was verified
+    separately in jsdom with real Leaflet. Each assertion pins a bug
+    found in the 2026-12-15 audit of commit 837f2d18.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.html = (Path(__file__).parent.parent / "globalmap"
+                    / "index.html").read_text()
+
+    def test_icon_key_includes_size_so_slider_resizes_existing_markers(self):
+        # Without the size in iconKeyFor, refreshIcons() saw an unchanged
+        # key and the icon-size slider did nothing to existing markers.
+        start = self.html.index("function iconKeyFor")
+        body = self.html[start:self.html.index("function refreshIcons", start)]
+        self.assertIn("iconSizeFor(name, ac)", body)
+
+    def test_restore_state_validates_saved_view_and_icon_scale(self):
+        # A partial/corrupt saved view (missing lon, string zoom) used to
+        # throw inside restoreState() before init(), bricking the page;
+        # an out-of-range iconScale produced 2800px icons.
+        start = self.html.index("function restoreState")
+        body = self.html[start:self.html.index("const heatLayer", start)]
+        self.assertIn("Math.abs(v.lat) <= 90", body)
+        self.assertIn("Math.abs(v.lon) <= 180", body)
+        self.assertIn("Math.min(2.5, Math.max(0.5, state.iconScale))", body)
+        self.assertIn("catch (e)", body)
+
+    def test_only_user_moves_save_the_view(self):
+        # Follow-mode pans / receiver centering / view restore set
+        # suppressMove and must not overwrite the saved view.
+        self.assertIn(
+            'map.on("moveend", () => { if (!suppressMove) saveState(); });',
+            self.html)
+
+    def test_feature_off_layers_do_not_fetch_or_draw(self):
+        # Restored-on METAR/heatmap with the feature disabled used to
+        # fetch and draw anyway, with the checkbox disabled.
+        self.assertIn('!$("lMetar").checked || !config.features.metar',
+                      self.html)
+        self.assertIn('!$("lHeatmap").checked || !config.features.history',
+                      self.html)
