@@ -78,6 +78,15 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(snap["aircraft"][0]["source"], "local")
         self.assertNotIn("_pos_time", snap["aircraft"][0])
 
+    def test_trails_snapshot_hex_filter(self):
+        app.trails.clear()
+        app.trails["abc123"] = [[1.0, 2.0, 100], [1.1, 2.1, 110]]
+        app.trails["def456"] = [[3.0, 4.0, 100], [3.1, 4.1, 110]]
+        out = app.trails_snapshot(hex_id="ABC123")
+        self.assertEqual(list(out["trails"]), ["abc123"])
+        self.assertEqual(len(app.trails_snapshot()["trails"]), 2)
+        app.trails.clear()
+
 
 if __name__ == "__main__":
     unittest.main()

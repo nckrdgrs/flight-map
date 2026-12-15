@@ -244,6 +244,7 @@ const heatLayer = L.layerGroup().addTo(map);
 const terminatorLayer = L.layerGroup().addTo(map);
 const ringLayer = L.layerGroup().addTo(map);
 const trailLayer = L.layerGroup().addTo(map);
+const selectedTrailLayer = L.layerGroup().addTo(map);
 const metarLayer = L.layerGroup().addTo(map);
 const aircraftLayer = L.layerGroup().addTo(map);
 const playbackLayer = L.layerGroup().addTo(map);
@@ -642,15 +643,44 @@ async function fillPopup(ac, root) {
     } catch (e) { if (sect("airframes")) sect("airframes").remove(); }
   } else if (sect("airframes")) sect("airframes").remove();
 }
+let selectedHex = null;   // aircraft whose trail is shown on click
+async function refreshSelectedTrail() {
+  if (!selectedHex) return;
+  try {
+    const data = await getJSON("/api/trails?hex=" +
+                               encodeURIComponent(selectedHex));
+    const pts = ((data.trails || {})[selectedHex] || [])
+      .filter(p => typeof p[0] === "number" && typeof p[1] === "number")
+      .map(p => [p[0], p[1]]);
+    const e = entries.get(selectedHex);
+    if (e && typeof e.ac.lat === "number") pts.push([e.ac.lat, e.ac.lon]);
+    selectedTrailLayer.clearLayers();
+    if (pts.length >= 2)
+      L.polyline(pts, {color: "#ff9100", weight: 3, opacity: 0.9,
+                       interactive: false}).addTo(selectedTrailLayer);
+  } catch (err) { /* keep old selected trail on error */ }
+}
+function showSelectedTrail(hex) {
+  selectedHex = hex;
+  refreshSelectedTrail();
+}
+function clearSelectedTrail(hex) {
+  if (hex && selectedHex !== hex) return;
+  selectedHex = null;
+  selectedTrailLayer.clearLayers();
+}
+setInterval(refreshSelectedTrail, 15000);
 function bindAircraftPopup(entry) {
   entry.marker.bindPopup(() => popupHtml(entry.ac), {maxWidth: 320});
   entry.marker.on("popupopen", ev => {
+    showSelectedTrail(entry.ac.hex);   // trail on click, Trails toggle or not
     const root = ev.popup.getElement();
     if (!root) return;
     const btn = root.querySelector("[data-follow]");
     if (btn) btn.addEventListener("click", () => setFollow(entry.ac.hex));
     fillPopup(entry.ac, root);
   });
+  entry.marker.on("popupclose", () => clearSelectedTrail(entry.ac.hex));
 }
 
 /* ---------- live aircraft poll ---------- */

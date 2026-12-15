@@ -1206,9 +1206,12 @@ def snapshot(bbox=None, limit=3000):
             "sources": status, "aircraft": out}
 
 
-def trails_snapshot(bbox=None, limit=500):
+def trails_snapshot(bbox=None, limit=500, hex_id=None):
     with lock:
         items = [(h, list(pts)) for h, pts in trails.items() if len(pts) > 1]
+    if hex_id:
+        hex_id = str(hex_id).strip().lower()
+        items = [(h, pts) for h, pts in items if h.lower() == hex_id]
     out = {}
     for hex_id, pts in items:
         if bbox and not in_bbox(pts[-1][0], pts[-1][1], bbox):
@@ -1352,7 +1355,8 @@ class Handler(BaseHTTPRequestHandler):
                 limit = 3000
             self.send_json(snapshot(bbox, limit))
         elif path == "/api/trails":
-            self.send_json(trails_snapshot(parse_bbox(qs)))
+            self.send_json(trails_snapshot(
+                parse_bbox(qs), hex_id=qs.get("hex", [None])[0]))
         elif path == "/api/metar":
             self.handle_metar(qs)
         elif path == "/api/history":

@@ -121,7 +121,9 @@ Then open:
 
 The global map (`:8081`) includes:
 
-- **Map UI:** aircraft trails, filters (e.g. by source/type/altitude),
+- **Map UI:** aircraft trails (the Trails layer shows all; clicking
+  an aircraft always shows its own trail in orange, independent of
+  that toggle, until the popup closes), filters (e.g. by source/type/altitude),
   search, follow-an-aircraft, nearest-aircraft readout, range rings
   around your antenna, a day/night terminator overlay, and a METAR
   weather overlay.
