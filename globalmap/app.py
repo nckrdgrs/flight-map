@@ -469,6 +469,7 @@ class History:
         self.path = path
         self._lock = threading.Lock()
         self._last = {}
+        self._last_squawk = {}
         self._rows_cache = (0, 0.0)
         self._conn = None
         if not enabled:
@@ -537,7 +538,22 @@ class History:
                 if not HISTORY_OTHER_ENABLE:
                     continue
                 interval = HISTORY_OTHER_INTERVAL_S
-            if now - self._last.get(rec["hex"], 0) < interval:
+            squawk = rec.get("squawk") if isinstance(
+                rec.get("squawk"), str) else ""
+            emergency = squawk in EMERGENCY_SQUAWKS
+            # An emergency squawk must reach history promptly or the
+            # emergency heatmap misses short events entirely: a civil
+            # aircraft recorded seconds before squawking 7700 would
+            # otherwise wait out the full other-aircraft interval.
+            # Record the transition immediately, then at the faster
+            # of the two class intervals while it lasts.
+            transition = emergency and \
+                self._last_squawk.get(rec["hex"]) not in EMERGENCY_SQUAWKS
+            self._last_squawk[rec["hex"]] = squawk
+            if emergency:
+                interval = min(interval, HISTORY_MILITARY_INTERVAL_S)
+            if not transition and \
+                    now - self._last.get(rec["hex"], 0) < interval:
                 continue
             self._last[rec["hex"]] = now
             alt = rec.get("alt_baro")
@@ -547,9 +563,7 @@ class History:
                          flight if isinstance(flight, str) else "",
                          rec.get("_source") if isinstance(
                              rec.get("_source"), str) else "",
-                         1 if military else 0,
-                         rec.get("squawk") if isinstance(
-                             rec.get("squawk"), str) else ""))
+                         1 if military else 0, squawk))
         if rows:
             with self._lock:
                 self._conn.executemany(
@@ -565,6 +579,8 @@ class History:
                               HISTORY_OTHER_RETENTION_DAYS) * 86400
         self._last = {h: ts for h, ts in self._last.items()
                       if ts >= keep_from}
+        self._last_squawk = {h: s for h, s in self._last_squawk.items()
+                             if h in self._last}
         deleted = 0
         with self._lock:
             for military, days in (
@@ -621,7 +637,8 @@ class History:
         if kind not in ("all", "military", "emergency"):
             raise ValueError("kind")
         if not self.enabled:
-            return {"cell": cell, "kind": kind, "cells": []}
+            return {"cell": cell, "kind": kind, "cells": [],
+                    "truncated": False}
         clauses, args = [], []
         if kind == "military":
             clauses.append("military = 1")
@@ -647,15 +664,20 @@ class History:
         sql_args = [cell, cell] + args
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
-        sql += " GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20000"
+        # One row past the cap so truncation is reported, not silent:
+        # at fine detail over a wide view the hottest 20,000 cells
+        # alone would look like the whole picture.
+        sql += " GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20001"
         with self._lock:
             rows = self._conn.execute(sql, sql_args).fetchall()
+        truncated = len(rows) > 20000
         cells = []
-        for la, lo, count in rows:
+        for la, lo, count in rows[:20000]:
             cells.append({"lat": la * cell, "lon": lo * cell,
                           "count": count})
-        return {"cell": cell, "kind": kind, "cells": sorted(
-            cells, key=lambda c: (c["lat"], c["lon"]))}
+        return {"cell": cell, "kind": kind, "truncated": truncated,
+                "cells": sorted(cells,
+                                key=lambda c: (c["lat"], c["lon"]))}
 
     def rows(self):
         if not self.enabled:
@@ -1591,6 +1613,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("kind")
             if history is None or not history.enabled:
                 self.send_json({"cell": cell, "kind": kind, "cells": [],
+                                "truncated": False,
                                 "error": "history disabled"})
             else:
                 self.send_json(history.heatmap(parse_bbox(qs), frm, to,

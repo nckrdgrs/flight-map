@@ -249,6 +249,38 @@ class HistoryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.hist.heatmap(kind="bogus")
 
+    def test_emergency_squawk_records_immediately_and_faster(self):
+        civ = dict(self.rec(hex_id="abc777"), squawk="1200")
+        emg = dict(civ, squawk="7700")
+        self.assertEqual(self.hist.record([civ], now=1000), 1)
+        # 5 s later the squawk flips: recorded at once, not after the
+        # 60 s civil interval, or short emergencies never reach the
+        # emergency heatmap.
+        self.assertEqual(self.hist.record(
+            [dict(emg, _pos_time=1005)], now=1005), 1)
+        # Still emergency 5 s on: throttled, but at the 10 s military
+        # interval, so 15 s after the transition it records again.
+        self.assertEqual(self.hist.record(
+            [dict(emg, _pos_time=1010)], now=1010), 0)
+        self.assertEqual(self.hist.record(
+            [dict(emg, _pos_time=1016)], now=1016), 1)
+        total = sum(c["count"] for c in self.hist.heatmap(
+            frm=0, to=2000, cell=1.0, kind="emergency")["cells"])
+        self.assertEqual(total, 2)
+
+    def test_heatmap_reports_truncation(self):
+        rows = [(1000.0, "abc123", float(i), -74.0, 10000, "",
+                 "local", 0, "") for i in range(20001)]
+        with self.hist._lock:
+            self.hist._conn.executemany(
+                "INSERT INTO positions VALUES (?,?,?,?,?,?,?,?,?)", rows)
+            self.hist._conn.commit()
+        heat = self.hist.heatmap(frm=0, to=2000, cell=1.0)
+        self.assertTrue(heat["truncated"])
+        self.assertEqual(len(heat["cells"]), 20000)
+        coarse = self.hist.heatmap(frm=0, to=2000, cell=100000.0)
+        self.assertFalse(coarse["truncated"])
+
     def test_snapshot_limit_keeps_military_and_emergency(self):
         import time as _t
         now = _t.time()
@@ -883,6 +915,16 @@ class FrontendPersistenceTest(unittest.TestCase):
         self.assertIn(
             'map.on("moveend", () => { if (!suppressMove) saveState(); });',
             self.html)
+
+    def test_heatmap_canvas_renderer_race_guard_and_truncation_note(self):
+        # Fine detail returns up to 20,000 cells: SVG rectangles made
+        # pan/zoom janky, a slow earlier response could overwrite a
+        # newer filter/view, and truncation was silent.
+        self.assertIn("const heatRenderer = L.canvas", self.html)
+        self.assertIn("renderer: heatRenderer", self.html)
+        self.assertIn("if (seq !== heatSeq", self.html)
+        self.assertIn('id="heatNote"', self.html)
+        self.assertIn("data.truncated", self.html)
 
     def test_feature_off_layers_do_not_fetch_or_draw(self):
         # Restored-on METAR/heatmap with the feature disabled used to

@@ -163,6 +163,7 @@
           <option value="coarse">Coarse</option>
         </select>
       </label>
+      <div class="muted" id="heatNote"></div>
     </details>
 
     <details id="settingsSection">
@@ -394,6 +395,9 @@ function restoreState() {
 }
 
 const heatLayer = L.layerGroup().addTo(map);
+/* Canvas, not SVG: fine detail can return 20,000 cells, and that many
+   SVG rectangles make pan/zoom janky. */
+const heatRenderer = L.canvas({padding: 0.5});
 const terminatorLayer = L.layerGroup().addTo(map);
 const ringLayer = L.layerGroup().addTo(map);
 const trailLayer = L.layerGroup().addTo(map);
@@ -1059,8 +1063,11 @@ $("lMetar").addEventListener("change", () => {
 });
 
 /* ---------- heatmap ---------- */
+let heatSeq = 0;
 async function refreshHeatmap() {
   if (!$("lHeatmap").checked || !config.features.history) return;
+  /* A slow earlier response must not overwrite a newer view/filter. */
+  const seq = ++heatSeq;
   const now = Math.floor(Date.now() / 1000);
   const from = playback.active ? playback.from : now - 86400;
   const to = playback.active ? playback.to : now;
@@ -1076,7 +1083,12 @@ async function refreshHeatmap() {
     const data = await getJSON("/api/heatmap?bbox=" + bboxParam() +
       "&from=" + from + "&to=" + to + "&cell=" + cellSize +
       "&kind=" + encodeURIComponent(kind));
+    if (seq !== heatSeq || !$("lHeatmap").checked) return;
     heatLayer.clearLayers();
+    $("heatNote").textContent = data.truncated
+      ? "Showing the hottest 20,000 cells — zoom in or pick a " +
+        "coarser detail for full coverage."
+      : "";
     const cell = typeof data.cell === "number" ? data.cell : 0.5;
     const cells = data.cells || [];
     const max = cells.reduce((m, c) => Math.max(m, c.count || 0), 1);
@@ -1085,13 +1097,15 @@ async function refreshHeatmap() {
       const ratio = Math.log1p(c.count || 0) / Math.log1p(max);
       /* lat/lon taken as the cell's south-west corner */
       L.rectangle([[c.lat, c.lon], [c.lat + cell, c.lon + cell]], {
+        renderer: heatRenderer,
         stroke: false, fillColor: "#ff5722", fillOpacity: 0.12 + 0.63 * ratio
       }).bindTooltip((c.count || 0) + " reports").addTo(heatLayer);
     }
   } catch (e) { /* keep old layer on error */ }
 }
 $("lHeatmap").addEventListener("change", () => {
-  if ($("lHeatmap").checked) refreshHeatmap(); else heatLayer.clearLayers();
+  if ($("lHeatmap").checked) refreshHeatmap();
+  else { heatSeq++; heatLayer.clearLayers(); $("heatNote").textContent = ""; }
 });
 ["heatKind", "heatDetail"].forEach(id => {
   const el = $(id);

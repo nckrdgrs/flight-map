@@ -209,7 +209,13 @@ Each class can be disabled with `HISTORY_MILITARY_ENABLE=false` /
 heatmap (cell size adapts to zoom, or pick Fine/Medium/Coarse;
 filterable to all / military / emergency aircraft — emergency
 uses the squawk recorded with each position, so it only covers
-data recorded after that column was added). The database runs in WAL mode with SQL-side heatmap
+data recorded after that column was added; an aircraft that starts
+squawking an emergency code is recorded immediately and then at the
+faster military interval while it lasts, so short emergencies are
+not lost to the civil sampling interval). At fine detail over a
+wide view the heatmap shows the hottest 20,000 cells and says so
+under the Layers controls — zoom in or pick a coarser detail for
+full coverage. The database runs in WAL mode with SQL-side heatmap
 aggregation, so recording no longer stalls map polls.
 
 The container runs as `nobody` (uid/gid 65534), so the host
