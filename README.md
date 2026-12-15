@@ -231,34 +231,29 @@ to always hot-link.
 
 ## Custom plane icons
 
-Aircraft markers use top-down SVG silhouettes by ICAO type
-designator, shipped in `globalmap/icons/`: `widebody`,
-`narrowbody`, `regional`, `turboprop`, `bizjet`, `ga`,
-`helicopter`, `military`, `glider`, `default`, and `fallback`
-(a question mark, for aircraft with no type/category icon match;
-military-flagged aircraft with an unknown type get `military`).
-Drop your own `fallback.svg` in the icons folder to override it.
-The panel's **Legend** section shows every icon in use (builtin
-categories plus any custom/pack icons present) with what it means,
-and the altitude/military/emergency colour key.
-Widebodies draw larger, GA/helicopters smaller; altitude colour,
-the local-receiver ring, military magenta, and emergency pulse
-still apply on top.
+One icon per aircraft type. An aircraft with ICAO type designator
+`B738` uses `b738.svg` from your icons folder; if that file does
+not exist it uses `fallback.svg` (a circled question mark, shipped
+in `globalmap/icons/`; drop your own `fallback.svg` in the icons
+folder to override it). There are no category/family icons — every
+type either has its own `<typecode>.svg` (lowercase) or gets the
+fallback. ~276 typecodes are known to the map; files for codes
+outside that list work too. Icon size still varies by aircraft
+class (widebodies larger, GA/helicopters smaller), and altitude
+colour, the local-receiver ring, military magenta, and emergency
+pulse still apply on top.
 
-To use your own artwork, drop SVG files into
-`data/globalmap/icons/` (create the folder if needed, no restart
-required). That folder is its own read-only mount in compose
-(`/data/icons`), so it can live anywhere: set `ICONS_DIR` in
-`.env` to relocate it — e.g. point it straight at an icon pack
-folder you already have. Default is
+The icons folder is `data/globalmap/icons/` by default (create it
+if needed, no restart required — reload the map page). It is its
+own read-only mount in compose (`/data/icons`), so it can live
+anywhere: set `ICONS_DIR` in `.env` to relocate it. Default is
 `$FLIGHT_MAP_STORE/data/globalmap/icons`.
 
-- `widebody.svg` (any category name) overrides that category.
-- `b738.svg` (a type designator, lowercase) overrides one type and
-  wins over its category.
-- `data/globalmap/icons/icons.json` can map types to arbitrary
-  file names, e.g. `{"B738": "my-737", "A359": "a350"}` (flat
-  mapping, or `{"types": {...}}`); this wins over both.
+The **Legend** menu on the right side of the map lists every known
+typecode grouped by class, showing its custom icon or
+"(fallback)", how many typecodes have custom icons, and the
+altitude/military/emergency colour key. It has a filter box —
+type `B73` to see the 737 family, for example.
 
 Convention: `viewBox="0 0 24 24"`, nose pointing up (the map
 rotates by track), and `fill="currentColor"` on the silhouette —
@@ -266,28 +261,25 @@ the map sets CSS `color` on the marker to the altitude/military/
 emergency colour. A literal `{{color}}` token in the SVG is also
 substituted with that colour if you prefer. Only use SVGs you
 trust: they are inlined into the page (script tags are stripped).
-The mapping and file list are served at `/api/icons`; individual
+The typecode/icon mapping is served at `/api/icons`; individual
 files at `/icons/<name>.svg`. Custom icons are git-ignored along
-with the rest of `data/globalmap/`. (Relocate with `ICONS_DIR` in `.env` — see above.)
+with the rest of `data/globalmap/`.
 
-Third-party icon packs whose files are named by family or make —
-e.g. the free [ADS-B Radar](https://www.adsb-radar.com/help/icons.html)
-set (`a320.svg`, `b737.svg`, `b747.svg`, `cessna.svg`,
-`fighter.svg`, ...) — work as-is: just copy the whole pack into
-`data/globalmap/icons/` and the map maps each family file to its
-type designators automatically (`a320` covers A318–A321 + neo,
-`b737` covers B731–B739 + MAX, `cessna` the Cessna GA types,
-`fighter` military jets, and so on). The pack's emitter-category
-files (`a0`–`a7`, `b0`–`b4`, `c0`) are used as a fallback matched
-against the aircraft's ADS-B category when its type is unknown.
+Third-party packs named by family or make — e.g. the free
+[ADS-B Radar](https://www.adsb-radar.com/help/icons.html) set
+(`a320.svg`, `b737.svg`, `cessna.svg`, ...) — only match the
+typecode that equals the filename (`a320.svg` serves type A320
+only, not A321/A20N; `b737.svg` serves B737, not B738). To cover a
+family, copy/rename the file per typecode, e.g.
+`for t in b733 b734 b735 b736 b737 b738 b739 b38m; do cp b737.svg $t.svg; done`.
 Helper: `sh scripts/install-icon-pack.sh <pack-dir>` copies a pack
-into the right place (honouring `ICONS_DIR`, else
-`FLIGHT_MAP_STORE`). The ADS-B
-Radar pack is free for personal/commercial use with a backlink;
-when pack icons are present the map adds that credit to its
-attribution line automatically. Note pack SVGs may use fixed fills
-instead of `currentColor` — then altitude colouring won't apply to
-them; edit the fill to `currentColor` if you want it back.
+into the icons folder (honouring `ICONS_DIR`, else
+`FLIGHT_MAP_STORE`). The ADS-B Radar pack is free for
+personal/commercial use with a backlink; when pack files are
+present the map adds that credit to its attribution line
+automatically. Note pack SVGs may use fixed fills instead of
+`currentColor` — then altitude colouring won't apply to them;
+edit the fill to `currentColor` if you want it back.
 
 ## Optional profiles
 

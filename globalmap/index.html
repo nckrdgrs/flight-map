@@ -53,6 +53,26 @@
   .legend-swatch { width: 14px; height: 14px; flex: 0 0 14px; margin: 0 7px;
                    border-radius: 3px; border: 1px solid #111; }
   .legend-head { font-weight: 600; margin: 8px 0 2px; }
+  #legendPanel {
+    position: absolute; z-index: 1000; top: 52px; right: 10px; width: 280px;
+    max-width: 86vw; max-height: calc(100% - 62px); overflow-y: auto;
+    background: rgba(18,22,28,.93); color: #e8eaed; border-radius: 8px;
+    box-shadow: 0 2px 10px rgba(0,0,0,.45);
+  }
+  #legendPanel.collapsed { width: auto; overflow: visible; }
+  #legendPanel.collapsed #legendBody { display: none; }
+  #legendHead { display: flex; align-items: center; gap: 8px; padding: 8px 10px; }
+  #legendHead b { flex: 1; font-size: 14px; }
+  #legendBody { padding: 0 10px 10px; }
+  #legendPanel button {
+    background: #2b6cb0; color: #fff; border: 0; border-radius: 4px;
+    padding: 5px 10px; cursor: pointer;
+  }
+  #legendSearch {
+    width: calc(100% - 14px); background: #232a33; color: #eee;
+    border: 1px solid #3a434f; border-radius: 4px; padding: 4px 6px;
+  }
+  @media (max-width: 700px) { #legendPanel { top: 10px; } }
   .muted { color: #9aa4b0; font-size: 12px; }
   .list { margin: 4px 0; padding: 0; list-style: none; }
   .list li { padding: 3px 4px; border-radius: 4px; cursor: pointer; }
@@ -145,11 +165,6 @@
       <span class="muted" id="pbTime">live</span>
     </details>
 
-    <details id="legendSection">
-      <summary>Legend</summary>
-      <div id="legendBox" class="muted">loading…</div>
-    </details>
-
     <details open>
       <summary>Nearest to receiver</summary>
       <ul class="list" id="nearestList"><li class="muted">loading…</li></ul>
@@ -164,6 +179,14 @@
       <summary>Recent alerts</summary>
       <ul class="list" id="alertsList"><li class="muted">loading…</li></ul>
     </details>
+  </div>
+</div>
+
+<div id="legendPanel" class="collapsed">
+  <div id="legendHead"><b>Legend</b><button id="legendToggle" type="button" aria-label="Toggle legend">☰</button></div>
+  <div id="legendBody">
+    <input type="text" id="legendSearch" placeholder="filter typecode, e.g. B738">
+    <div id="legendBox" class="muted">loading…</div>
   </div>
 </div>
 
@@ -285,25 +308,17 @@ const FALLBACK_GLYPH = '<svg viewBox="0 0 24 24"><path fill="currentColor" ' +
   'L15 20 L18.5 22 L18.5 24 L12 22.6 L5.5 24 L5.5 22 L9 20 L9 14.5 L2 16.5 ' +
   'L2 14 L9 10 Z"/></svg>';
 function iconNameFor(ac) {
+  /* Per-typecode icons only: <typecode>.svg from the icons dir if
+     present, else fallback.svg. No category/family icons. */
   const type = String(ac.t || "").trim().toUpperCase();
   const m = iconManifest;
-  if (m) {
-    if (type && m.custom_types && m.custom_types[type]) return m.custom_types[type];
-    if (type && (m.custom || []).includes(type.toLowerCase())) return type.toLowerCase();
-    if (type && m.types && m.types[type]) return m.types[type];
-    if (type && m.prefixes) {
-      for (const pair of m.prefixes) if (type.startsWith(pair[0])) return pair[1];
-    }
-    /* icon-pack emitter-category files: a3.svg, b1.svg, ... */
-    const cat = String(ac.category || "").trim().toLowerCase();
-    if (cat && (m.custom || []).includes(cat)) return cat;
-  }
-  if (isMilitary(ac)) return "military";
-  return "fallback";  /* no type/category icon matched: question mark */
+  if (type && m && (m.custom || []).includes(type.toLowerCase()))
+    return type.toLowerCase();
+  return "fallback";
 }
 function iconSizeFor(name, ac) {
   const sizes = (iconManifest && iconManifest.sizes) || {};
-  return sizes[name] || sizes.default || 28;
+  return sizes[name] || sizes.fallback || 24;
 }
 function ensureIcon(name) {
   if (iconSvgCache.has(name) || iconPending.has(name)) return;
@@ -363,15 +378,35 @@ function renderLegend() {
   const box = $("legendBox");
   if (!box || !iconManifest) return;
   const m = iconManifest;
-  let html = '<div class="legend-head">Aircraft icons</div>';
-  for (const name of m.categories || [])
-    html += legendRow(name, LEGEND_LABELS[name] || name);
-  const extra = (m.custom || []).filter(n => !(m.categories || []).includes(n));
-  if (extra.length) {
-    html += '<div class="legend-head">Custom / icon-pack icons</div>';
-    for (const name of extra)
-      html += legendRow(name, LEGEND_LABELS[name] || name.toUpperCase());
+  const q = String(($("legendSearch") || {}).value || "").trim().toUpperCase();
+  const custom = new Set(m.custom || []);
+  const have = (m.typecodes || []).filter(t => custom.has(t.toLowerCase()));
+  let html = '<div class="legend-head">Aircraft icons</div>' +
+    '<div class="muted">One icon per typecode: &lt;typecode&gt;.svg from ' +
+    "your icons folder. Types without one use the fallback question " +
+    "mark. " + have.length + " of " + (m.typecodes || []).length +
+    " known typecodes have a custom icon.</div>";
+  html += legendRow("fallback", "fallback — no custom icon for type");
+  const order = ["widebody", "narrowbody", "regional", "turboprop",
+                 "bizjet", "ga", "helicopter", "military", "glider"];
+  const byClass = {};
+  for (const t of m.typecodes || []) {
+    if (q && !t.includes(q)) continue;
+    const cls = (m.classes || {})[t] || "other";
+    (byClass[cls] = byClass[cls] || []).push(t);
   }
+  for (const cls of order.concat(["other"])) {
+    const codes = byClass[cls];
+    if (!codes || !codes.length) continue;
+    html += '<div class="legend-head">' +
+      esc(LEGEND_LABELS[cls] || cls) + "</div>";
+    for (const t of codes) {
+      const name = custom.has(t.toLowerCase()) ? t.toLowerCase() : "fallback";
+      html += legendRow(name, t + (name === "fallback" ? " (fallback)" : ""));
+    }
+  }
+  if (q && !Object.keys(byClass).length)
+    html += '<div class="muted">no typecode matches</div>';
   html += '<div class="legend-head">Colours</div>';
   const colours = [
     ["#2ecc71", "Below 10,000 ft"], ["#29b6f6", "10,000–25,000 ft"],
@@ -382,8 +417,8 @@ function renderLegend() {
   for (const [c, label] of colours)
     html += '<div class="legend-row"><span class="legend-swatch" style="background:' +
       c + '"></span><span>' + esc(label) + "</span></div>";
-  html += '<div class="muted">Ring around an icon = heard by your own receiver. ' +
-    "Icons rotate to track; size grows with aircraft class.</div>";
+  html += '<div class="muted">Ring around an icon = heard by your own ' +
+    "receiver. Icons rotate to track.</div>";
   box.innerHTML = html;
 }
 async function loadIcons() {
@@ -391,7 +426,7 @@ async function loadIcons() {
     iconManifest = await getJSON("/api/icons");
     for (const name of iconManifest.categories || []) ensureIcon(name);
     for (const name of iconManifest.custom || []) ensureIcon(name);
-    for (const name of Object.values(iconManifest.custom_types || {})) ensureIcon(name);
+    ensureIcon("fallback");
     renderLegend();
     if (iconManifest.attribution && map.attributionControl)
       map.attributionControl.addAttribution(esc(iconManifest.attribution));
@@ -1005,6 +1040,8 @@ $("pbPlay").addEventListener("click", () => {
 
 /* ---------- panel collapse ---------- */
 $("panelToggle").addEventListener("click", () => $("panel").classList.toggle("collapsed"));
+$("legendToggle").addEventListener("click", () => $("legendPanel").classList.toggle("collapsed"));
+$("legendSearch").addEventListener("input", renderLegend);
 if (window.innerWidth < 700) $("panel").classList.add("collapsed");
 
 /* ---------- map movement ---------- */

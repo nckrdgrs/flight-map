@@ -331,7 +331,7 @@ class IconTest(unittest.TestCase):
                         .endswith(os.path.join("icons", "ga.svg")))
         manifest = app.icons_manifest(custom_dir=custom)
         self.assertEqual(manifest["custom"], ["b738", "widebody"])
-        self.assertEqual(manifest["types"]["B738"], "narrowbody")
+        self.assertEqual(manifest["types"]["B738"], "b738")
 
     def test_traversal_and_bad_names_rejected(self):
         for bad in ("../app", "..%2fapp", "/etc/passwd", "a/b", "a\\b",
@@ -339,48 +339,24 @@ class IconTest(unittest.TestCase):
             self.assertIsNone(app.resolve_icon(bad, custom_dir="/tmp"), bad)
         self.assertIsNone(app.resolve_icon("nosuchicon", custom_dir="/tmp"))
 
-    def test_manifest_icons_json_merge(self):
-        import tempfile, os, json
+    def test_manifest_per_typecode_or_fallback(self):
+        import tempfile, os
         custom = tempfile.mkdtemp()
-        with open(os.path.join(custom, "my737.svg"), "w") as fh:
-            fh.write("<svg/>")
-        with open(os.path.join(custom, "icons.json"), "w") as fh:
-            json.dump({"B738": "my737", "bad": "../evil",
-                       "A359": "a350-custom"}, fh)
-        manifest = app.icons_manifest(custom_dir=custom)
-        self.assertEqual(manifest["custom_types"],
-                         {"B738": "my737", "A359": "a350-custom"})
-        self.assertEqual(manifest["types"]["B738"], "my737")
-        self.assertEqual(manifest["types"]["B739"], "narrowbody")
-        self.assertIn("widebody", manifest["categories"])
-        # {"types": {...}} wrapper also accepted
-        with open(os.path.join(custom, "icons.json"), "w") as fh:
-            json.dump({"types": {"C172": "cessna"}}, fh)
-        self.assertEqual(app.icons_manifest(custom_dir=custom)
-                         ["custom_types"], {"C172": "cessna"})
-
-    def test_manifest_icon_pack_aliases(self):
-        import tempfile, os, json
-        custom = tempfile.mkdtemp()
-        for name in ("a320", "b737", "cessna", "a3", "fighter"):
+        for name in ("b738", "a320", "zz99"):
             with open(os.path.join(custom, name + ".svg"), "w") as fh:
                 fh.write("<svg/>")
         manifest = app.icons_manifest(custom_dir=custom)
-        # family files map to their designators
+        # exact <typecode>.svg wins; everything else is fallback
+        self.assertEqual(manifest["types"]["B738"], "b738")
         self.assertEqual(manifest["types"]["A320"], "a320")
-        self.assertEqual(manifest["types"]["A21N"], "a320")
-        self.assertEqual(manifest["types"]["B738"], "b737")
-        self.assertEqual(manifest["types"]["C172"], "cessna")
-        self.assertEqual(manifest["types"]["F16"], "fighter")
-        self.assertIn("a3", manifest["custom"])  # category file listed
-        self.assertIn("ADS-B Radar", manifest["attribution"])
-        # icons.json still wins over pack aliases
-        with open(os.path.join(custom, "icons.json"), "w") as fh:
-            json.dump({"B738": "my737"}, fh)
-        manifest = app.icons_manifest(custom_dir=custom)
-        self.assertEqual(manifest["types"]["B738"], "my737")
-        self.assertEqual(manifest["types"]["B739"], "b737")
-
+        self.assertEqual(manifest["types"]["B739"], "fallback")
+        self.assertEqual(manifest["types"]["A21N"], "fallback")
+        self.assertEqual(manifest["types"]["C172"], "fallback")
+        # unlisted custom code is included; known list is ~276 codes
+        self.assertIn("ZZ99", manifest["typecodes"])
+        self.assertGreater(len(manifest["typecodes"]), 250)
+        self.assertEqual(manifest["classes"]["B738"], "narrowbody")
+        self.assertIn("fallback", manifest["categories"])
 
 class PhotoCacheTest(unittest.TestCase):
     def setUp(self):
@@ -597,5 +573,6 @@ class PhotoImageHttpTest(unittest.TestCase):
         status, _, body = self._get("/api/icons")
         self.assertEqual(status, 200)
         manifest = json.loads(body)
-        self.assertEqual(manifest["types"]["B738"], "narrowbody")
-        self.assertIn("helicopter", manifest["categories"])
+        self.assertEqual(manifest["types"]["B738"], "fallback")
+        self.assertIn("B738", manifest["typecodes"])
+        self.assertIn("fallback", manifest["categories"])

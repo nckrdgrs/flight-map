@@ -1155,29 +1155,31 @@ def _custom_type_map(custom_dir):
 
 
 def icons_manifest(custom_dir=None):
+    """Per-typecode icon manifest.
+
+    Icon rule: an aircraft uses <typecode>.svg (lowercase) from the
+    custom icons dir if present, else fallback.svg. No category or
+    family icons. `typecodes` lists every known designator (for the
+    legend); custom files for unlisted codes work too and are added.
+    """
     custom_dir = custom_icons_dir() if custom_dir is None else custom_dir
     custom = _custom_icon_names(custom_dir)
-    # Icon-pack family files present in the custom dir map to their
-    # type designators; icons.json (custom_types) overrides them.
-    pack_types = {}
-    for name, type_list in ICON_PACK_ALIASES.items():
-        if name in custom:
-            for t in type_list.split():
-                pack_types[t] = name
-    custom_types = _custom_type_map(custom_dir)
-    types = dict(TYPE_CATEGORY)
-    types.update(pack_types)
-    types.update(custom_types)
-    sizes = dict(ICON_SIZES)
-    for name, size in ICON_PACK_SIZES.items():
-        if name in custom:
-            sizes[name] = size
+    custom_set = set(custom)
+    typecodes = sorted(set(TYPE_CATEGORY) |
+                       {n.upper() for n in custom
+                        if n not in ICON_CATEGORIES})
+    types = {t: (t.lower() if t.lower() in custom_set else "fallback")
+             for t in typecodes}
+    sizes = {"fallback": ICON_SIZES["fallback"]}
+    for t in typecodes:
+        cat = TYPE_CATEGORY.get(t)
+        if cat:
+            sizes[t.lower()] = ICON_SIZES.get(cat, 28)
     pack = [n for n in custom
             if n in ICON_PACK_ALIASES or n in ICON_CATEGORY_FILES]
     return {"categories": ICON_CATEGORIES, "sizes": sizes,
-            "types": types, "custom_types": custom_types,
-            "pack_types": pack_types,
-            "prefixes": [[p, c] for p, c in TYPE_PREFIXES],
+            "typecodes": typecodes, "types": types,
+            "classes": dict(TYPE_CATEGORY),
             "custom": custom,
             # ADS-B Radar pack licence: free with a backlink.
             "attribution": ("Icons: ADS-B Radar (adsb-radar.com)"
