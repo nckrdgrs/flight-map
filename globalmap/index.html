@@ -150,6 +150,25 @@
       <label><input type="checkbox" id="lHeatmap"> Heatmap (history)</label>
     </details>
 
+    <details id="settingsSection">
+      <summary>Settings</summary>
+      <label>Basemap
+        <select id="sBasemap">
+          <option value="osm" selected>OpenStreetMap</option>
+          <option value="dark">Dark</option>
+          <option value="light">Light</option>
+          <option value="satellite">Satellite</option>
+          <option value="topo">Topographic</option>
+        </select>
+      </label>
+      <label>Aircraft icon size <span id="sIconSizeVal">100%</span>
+        <input type="range" id="sIconSize" min="50" max="250" step="5" value="100">
+      </label>
+      <div class="muted">Filters, layers, settings and map position are
+        saved in this browser and restored on reload.</div>
+      <button id="sReset" type="button">Reset saved settings</button>
+    </details>
+
     <details id="playbackSection">
       <summary>Playback (history)</summary>
       <label><input type="checkbox" id="pbToggle"> Playback mode (pauses live)</label>
@@ -233,12 +252,102 @@ function normLon(lon) { return ((lon + 540) % 360) - 180; }
 const map = L.map("map", {zoomControl: false}).setView([30, 0], 3);
 L.control.zoom({position: "bottomleft"}).addTo(map);
 L.control.scale({position: "bottomleft"}).addTo(map);
-L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-  maxZoom: 18,
-  attribution: "&copy; OpenStreetMap contributors | " +
-    "Flight data: local receiver, adsb.fi, " +
-    "FlyItalyADSB (flyitalyadsb.com), CC BY-SA 4.0"
-}).addTo(map);
+const FLIGHT_ATTRIBUTION =
+  "Flight data: local receiver, adsb.fi, " +
+  "FlyItalyADSB (flyitalyadsb.com), CC BY-SA 4.0";
+const BASEMAPS = {
+  osm: {url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+        options: {maxZoom: 19,
+                  attribution: "&copy; OpenStreetMap contributors | " +
+                               FLIGHT_ATTRIBUTION}},
+  dark: {url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
+         options: {maxZoom: 20, subdomains: "abcd",
+                   attribution: "&copy; OpenStreetMap contributors " +
+                     "&copy; CARTO | " + FLIGHT_ATTRIBUTION}},
+  light: {url: "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png",
+          options: {maxZoom: 20, subdomains: "abcd",
+                    attribution: "&copy; OpenStreetMap contributors " +
+                      "&copy; CARTO | " + FLIGHT_ATTRIBUTION}},
+  satellite: {url: "https://server.arcgisonline.com/ArcGIS/rest/services/" +
+                   "World_Imagery/MapServer/tile/{z}/{y}/{x}",
+              options: {maxZoom: 18,
+                        attribution: "Esri, Maxar, Earthstar Geographics | " +
+                                     FLIGHT_ATTRIBUTION}},
+  topo: {url: "https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png",
+         options: {maxZoom: 17, subdomains: "abc",
+                   attribution: "&copy; OpenStreetMap contributors, " +
+                     "SRTM | &copy; OpenTopoMap (CC-BY-SA) | " +
+                     FLIGHT_ATTRIBUTION}}
+};
+let baseLayer = null;
+function setBasemap(name) {
+  const def = BASEMAPS[name] || BASEMAPS.osm;
+  if (baseLayer) map.removeLayer(baseLayer);
+  baseLayer = L.tileLayer(def.url, def.options).addTo(map);
+  baseLayer.bringToBack();
+}
+setBasemap("osm");
+
+/* ---------- settings + persistence (localStorage) ---------- */
+const settings = {iconScale: 1, basemap: "osm"};
+const STATE_KEY = "flightmap-state-v1";
+let savedView = null;
+function saveState() {
+  try {
+    const c = map.getCenter();
+    const state = {
+      basemap: settings.basemap,
+      iconScale: settings.iconScale,
+      view: {lat: c.lat, lon: c.lng, zoom: map.getZoom()},
+      panelCollapsed: $("panel").classList.contains("collapsed"),
+      legendCollapsed: $("legendPanel").classList.contains("collapsed"),
+      controls: {},
+      sources: {}
+    };
+    for (const id of ["fMilitary", "fEmergency", "fGround", "fAltMin",
+                      "fAltMax", "lTrails", "lLabels", "lRings",
+                      "lTerminator", "lMetar", "lHeatmap", "pbWindow"]) {
+      const el = $(id);
+      if (el) state.controls[id] =
+        (el.type === "checkbox") ? el.checked : el.value;
+    }
+    for (const s of SOURCES)
+      if (sourceBoxes[s]) state.sources[s] = sourceBoxes[s].checked;
+    localStorage.setItem(STATE_KEY, JSON.stringify(state));
+  } catch (e) { /* storage unavailable: settings just won't persist */ }
+}
+function restoreState() {
+  let state = null;
+  try { state = JSON.parse(localStorage.getItem(STATE_KEY) || "null"); }
+  catch (e) { state = null; }
+  if (!state) return;
+  if (state.basemap && BASEMAPS[state.basemap]) {
+    settings.basemap = state.basemap;
+    $("sBasemap").value = state.basemap;
+    setBasemap(state.basemap);
+  }
+  if (typeof state.iconScale === "number" && state.iconScale > 0) {
+    settings.iconScale = state.iconScale;
+    $("sIconSize").value = Math.round(state.iconScale * 100);
+    $("sIconSizeVal").textContent = Math.round(state.iconScale * 100) + "%";
+  }
+  for (const [id, value] of Object.entries(state.controls || {})) {
+    const el = $(id);
+    if (!el) continue;
+    if (el.type === "checkbox") el.checked = !!value;
+    else el.value = value;
+  }
+  for (const [s, checked] of Object.entries(state.sources || {}))
+    if (sourceBoxes[s]) sourceBoxes[s].checked = !!checked;
+  if (typeof state.panelCollapsed === "boolean")
+    $("panel").classList.toggle("collapsed", state.panelCollapsed);
+  if (typeof state.legendCollapsed === "boolean")
+    $("legendPanel").classList.toggle("collapsed", state.legendCollapsed);
+  if (state.view && typeof state.view.lat === "number") {
+    savedView = state.view;
+    map.setView([state.view.lat, state.view.lon], state.view.zoom || 3);
+  }
+}
 
 const heatLayer = L.layerGroup().addTo(map);
 const terminatorLayer = L.layerGroup().addTo(map);
@@ -319,7 +428,8 @@ function iconNameFor(ac) {
 }
 function iconSizeFor(name, ac) {
   const sizes = (iconManifest && iconManifest.sizes) || {};
-  return sizes[name] || sizes.fallback || 24;
+  const base = sizes[name] || sizes.fallback || 24;
+  return Math.max(8, Math.round(base * settings.iconScale));
 }
 function ensureIcon(name) {
   if (iconSvgCache.has(name) || iconPending.has(name)) return;
@@ -1072,6 +1182,33 @@ $("pbPlay").addEventListener("click", () => {
 $("panelToggle").addEventListener("click", () => $("panel").classList.toggle("collapsed"));
 $("legendToggle").addEventListener("click", () => $("legendPanel").classList.toggle("collapsed"));
 $("legendSearch").addEventListener("input", renderLegend);
+
+/* ---------- settings controls + persistence wiring ---------- */
+$("sBasemap").addEventListener("change", () => {
+  settings.basemap = $("sBasemap").value;
+  setBasemap(settings.basemap);
+  saveState();
+});
+$("sIconSize").addEventListener("input", () => {
+  settings.iconScale = parseFloat($("sIconSize").value) / 100;
+  $("sIconSizeVal").textContent = $("sIconSize").value + "%";
+  refreshIcons();
+  if (playback.active) renderPlayback();
+  saveState();
+});
+$("sReset").addEventListener("click", () => {
+  try { localStorage.removeItem(STATE_KEY); } catch (e) {}
+  location.reload();
+});
+/* persist every filter/layer/setting change */
+for (const el of document.querySelectorAll(
+       "#panel input, #panel select, #legendPanel input")) {
+  el.addEventListener("change", saveState);
+  el.addEventListener("input", saveState);
+}
+$("panelToggle").addEventListener("click", saveState);
+$("legendToggle").addEventListener("click", saveState);
+map.on("moveend", saveState);
 if (window.innerWidth < 700) $("panel").classList.add("collapsed");
 
 /* ---------- map movement ---------- */
@@ -1106,16 +1243,19 @@ async function init() {
   } catch (e) { /* defaults: all features on, no receiver */ }
   if (typeof config.receiver.lat === "number" && typeof config.receiver.lon === "number") {
     receiver = {lat: config.receiver.lat, lon: config.receiver.lon};
-    map.setView([receiver.lat, receiver.lon], 8);
+    if (!savedView) map.setView([receiver.lat, receiver.lon], 8);
   }
   applyFeatures();
   drawReceiver();
+  drawTerminator();
+  refreshTrails(); refreshMetar(); refreshHeatmap();
   updateNearest();
   refreshStats();  setInterval(refreshStats, 10000);
   refreshAlerts(); setInterval(refreshAlerts, 15000);
   setInterval(refreshAircraft, 5000);
   refreshAircraft();
 }
+restoreState();
 init();
 </script>
 </body>

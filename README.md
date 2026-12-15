@@ -127,6 +127,12 @@ The global map (`:8081`) includes:
   search, follow-an-aircraft, nearest-aircraft readout, range rings
   around your antenna, a day/night terminator overlay, and a METAR
   weather overlay.
+- **Settings menu** (in the side panel): basemap style
+  (OpenStreetMap, Dark, Light, Satellite, Topographic) and aircraft
+  icon size (50–250%). Filters, layers, settings, panel/legend
+  open-closed state, and map position/zoom are saved in the
+  browser (`localStorage`) and restored on reload; "Reset saved
+  settings" clears them.
 - **Playback and heatmap** from the locally recorded history (see
   History below).
 - **Alerts** to a webhook for watched/interesting aircraft nearby
