@@ -123,8 +123,13 @@ services:
       AIRFRAMES_API_KEY: ${AIRFRAMES_API_KEY:-}
       # Local history (SQLite under /data) for playback/heatmap.
       HISTORY_ENABLE: ${HISTORY_ENABLE:-true}
-      HISTORY_INTERVAL_S: ${HISTORY_INTERVAL_S:-10}
-      HISTORY_RETENTION_DAYS: ${HISTORY_RETENTION_DAYS:-30}
+      # Military vs all other aircraft: separate sample/retention.
+      HISTORY_MILITARY_ENABLE: ${HISTORY_MILITARY_ENABLE:-true}
+      HISTORY_MILITARY_INTERVAL_S: ${HISTORY_MILITARY_INTERVAL_S:-10}
+      HISTORY_MILITARY_RETENTION_DAYS: ${HISTORY_MILITARY_RETENTION_DAYS:-90}
+      HISTORY_OTHER_ENABLE: ${HISTORY_OTHER_ENABLE:-true}
+      HISTORY_OTHER_INTERVAL_S: ${HISTORY_OTHER_INTERVAL_S:-60}
+      HISTORY_OTHER_RETENTION_DAYS: ${HISTORY_OTHER_RETENTION_DAYS:-7}
       # METAR weather overlay (aviationweather.gov).
       METAR_ENABLE: ${METAR_ENABLE:-true}
       # Local Planespotters thumbnail cache under /data/photos

@@ -104,8 +104,21 @@ ALERT_WATCHLIST = {w.strip().upper() for w in
 
 HISTORY_ENABLE = _env_bool("HISTORY_ENABLE", True)
 HISTORY_DB = os.environ.get("HISTORY_DB", "/data/history.db")
-HISTORY_INTERVAL_S = _env_float("HISTORY_INTERVAL_S", 10)
-HISTORY_RETENTION_DAYS = _env_float("HISTORY_RETENTION_DAYS", 30)
+# Military and all other aircraft are recorded/retained separately:
+# military at full rate for longer, everything else sparser/shorter.
+# Legacy HISTORY_INTERVAL_S / HISTORY_RETENTION_DAYS still work as the
+# "other" defaults when the specific flags are not set.
+HISTORY_MILITARY_ENABLE = _env_bool("HISTORY_MILITARY_ENABLE", True)
+HISTORY_MILITARY_INTERVAL_S = _env_float("HISTORY_MILITARY_INTERVAL_S", 10)
+HISTORY_MILITARY_RETENTION_DAYS = _env_float(
+    "HISTORY_MILITARY_RETENTION_DAYS", 90)
+HISTORY_OTHER_ENABLE = _env_bool("HISTORY_OTHER_ENABLE", True)
+HISTORY_OTHER_INTERVAL_S = _env_float(
+    "HISTORY_OTHER_INTERVAL_S", _env_float("HISTORY_INTERVAL_S", 60))
+HISTORY_OTHER_RETENTION_DAYS = _env_float(
+    "HISTORY_OTHER_RETENTION_DAYS", _env_float("HISTORY_RETENTION_DAYS", 7))
+HISTORY_INTERVAL_S = HISTORY_OTHER_INTERVAL_S
+HISTORY_RETENTION_DAYS = HISTORY_OTHER_RETENTION_DAYS
 
 METAR_ENABLE = _env_bool("METAR_ENABLE", True)
 
@@ -456,6 +469,7 @@ class History:
         self.path = path
         self._lock = threading.Lock()
         self._last = {}
+        self._rows_cache = (0, 0.0)
         self._conn = None
         if not enabled:
             self.error = "disabled"
@@ -464,15 +478,31 @@ class History:
             parent = os.path.dirname(os.path.abspath(path))
             os.makedirs(parent, exist_ok=True)
             self._conn = sqlite3.connect(path, check_same_thread=False)
+            # WAL + NORMAL sync: recorder commits no longer fsync-stall
+            # readers (map polls) and vice versa; bigger page cache and
+            # mmap keep history/heatmap queries off the disk hot path.
+            for pragma in ("journal_mode=WAL", "synchronous=NORMAL",
+                           "cache_size=-65536", "temp_store=MEMORY",
+                           "mmap_size=268435456", "busy_timeout=5000"):
+                self._conn.execute("PRAGMA " + pragma)
             self._conn.execute(
                 "CREATE TABLE IF NOT EXISTS positions ("
                 "ts REAL, hex TEXT, lat REAL, lon REAL, alt REAL,"
-                " flight TEXT, source TEXT)")
+                " flight TEXT, source TEXT, military INTEGER DEFAULT 0)")
+            cols = [r[1] for r in
+                    self._conn.execute("PRAGMA table_info(positions)")]
+            if "military" not in cols:  # pre-split database
+                self._conn.execute(
+                    "ALTER TABLE positions ADD COLUMN"
+                    " military INTEGER DEFAULT 0")
             self._conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_pos_ts ON positions(ts)")
             self._conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_pos_hex_ts"
                 " ON positions(hex, ts)")
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_pos_mil_ts"
+                " ON positions(military, ts)")
             self._conn.commit()
             self.enabled = True
         except Exception as exc:
@@ -491,7 +521,18 @@ class History:
                     or not _valid_lat_lon(rec.get("lat"), rec.get("lon")) \
                     or not _finite_number(rec.get("_pos_time")):
                 continue
-            if now - self._last.get(rec["hex"], 0) < HISTORY_INTERVAL_S:
+            military = bool(rec.get("dbFlags") and
+                            isinstance(rec.get("dbFlags"), (int, float))
+                            and int(rec["dbFlags"]) & 1)
+            if military:
+                if not HISTORY_MILITARY_ENABLE:
+                    continue
+                interval = HISTORY_MILITARY_INTERVAL_S
+            else:
+                if not HISTORY_OTHER_ENABLE:
+                    continue
+                interval = HISTORY_OTHER_INTERVAL_S
+            if now - self._last.get(rec["hex"], 0) < interval:
                 continue
             self._last[rec["hex"]] = now
             alt = rec.get("alt_baro")
@@ -500,11 +541,12 @@ class History:
                          rec["lon"], alt if _finite_number(alt) else None,
                          flight if isinstance(flight, str) else "",
                          rec.get("_source") if isinstance(
-                             rec.get("_source"), str) else ""))
+                             rec.get("_source"), str) else "",
+                         1 if military else 0))
         if rows:
             with self._lock:
                 self._conn.executemany(
-                    "INSERT INTO positions VALUES (?,?,?,?,?,?,?)", rows)
+                    "INSERT INTO positions VALUES (?,?,?,?,?,?,?,?)", rows)
                 self._conn.commit()
         return len(rows)
 
@@ -512,13 +554,30 @@ class History:
         if not self.enabled:
             return 0
         now = time.time() if now is None else now
-        cutoff = now - HISTORY_RETENTION_DAYS * 86400
-        self._last = {h: ts for h, ts in self._last.items() if ts >= cutoff}
+        keep_from = now - max(HISTORY_MILITARY_RETENTION_DAYS,
+                              HISTORY_OTHER_RETENTION_DAYS) * 86400
+        self._last = {h: ts for h, ts in self._last.items()
+                      if ts >= keep_from}
+        deleted = 0
         with self._lock:
-            cur = self._conn.execute(
-                "DELETE FROM positions WHERE ts < ?", (cutoff,))
-            self._conn.commit()
-            return cur.rowcount
+            for military, days in (
+                    (1, HISTORY_MILITARY_RETENTION_DAYS),
+                    (0, HISTORY_OTHER_RETENTION_DAYS)):
+                cutoff = now - days * 86400
+                # Chunked so a huge backlog never holds the lock (and
+                # stalls map polls) for one giant DELETE.
+                while True:
+                    cur = self._conn.execute(
+                        "DELETE FROM positions WHERE rowid IN"
+                        " (SELECT rowid FROM positions"
+                        "  WHERE military = ? AND ts < ? LIMIT 20000)",
+                        (military, cutoff))
+                    self._conn.commit()
+                    deleted += cur.rowcount
+                    if cur.rowcount < 20000:
+                        break
+            self._conn.execute("PRAGMA optimize")
+        return deleted
 
     def query(self, bbox=None, frm=None, to=None, hex_id=None, limit=5000):
         if not self.enabled:
@@ -539,7 +598,7 @@ class History:
             else:
                 clauses.append("(lon >= ? OR lon <= ?)")
                 args += [bbox[1], bbox[3]]
-        sql = "SELECT ts,hex,lat,lon,alt,flight,source FROM positions"
+        sql = ("SELECT ts,hex,lat,lon,alt,flight,source,military"       " FROM positions")
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY ts LIMIT ?"
@@ -547,25 +606,54 @@ class History:
         with self._lock:
             rows = self._conn.execute(sql, args).fetchall()
         return [{"ts": r[0], "hex": r[1], "lat": r[2], "lon": r[3],
-                 "alt": r[4], "flight": r[5], "source": r[6]} for r in rows]
+                 "alt": r[4], "flight": r[5], "source": r[6],
+                 "military": bool(r[7])} for r in rows]
 
     def heatmap(self, bbox=None, frm=None, to=None, cell=0.5):
-        pts = self.query(bbox=bbox, frm=frm, to=to, limit=200000)
-        counts = {}
-        for p in pts:
-            key = (math.floor(p["lat"] / cell) * cell,
-                   math.floor(p["lon"] / cell) * cell)
-            counts[key] = counts.get(key, 0) + 1
-        return {"cell": cell,
-                "cells": [{"lat": k[0], "lon": k[1], "count": v}
-                          for k, v in sorted(counts.items())]}
+        if not self.enabled:
+            return {"cell": cell, "cells": []}
+        clauses, args = [], []
+        if frm is not None:
+            clauses.append("ts >= ?"); args.append(frm)
+        if to is not None:
+            clauses.append("ts <= ?"); args.append(to)
+        if bbox:
+            clauses.append("lat BETWEEN ? AND ?")
+            args += [bbox[0], bbox[2]]
+            if bbox[1] <= bbox[3]:
+                clauses.append("lon BETWEEN ? AND ?")
+                args += [bbox[1], bbox[3]]
+            else:
+                clauses.append("(lon >= ? OR lon <= ?)")
+                args += [bbox[1], bbox[3]]
+        # Aggregate in SQLite: one row per cell back, not every point.
+        sql = ("SELECT CAST(floor(lat / ?) AS INTEGER),"
+               " CAST(floor(lon / ?) AS INTEGER),"
+               " COUNT(*) FROM positions")
+        sql_args = [cell, cell] + args
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " GROUP BY 1, 2"
+        with self._lock:
+            rows = self._conn.execute(sql, sql_args).fetchall()
+        cells = []
+        for la, lo, count in rows:
+            cells.append({"lat": la * cell, "lon": lo * cell,
+                          "count": count})
+        return {"cell": cell, "cells": sorted(
+            cells, key=lambda c: (c["lat"], c["lon"]))}
 
     def rows(self):
         if not self.enabled:
             return 0
+        count, at = self._rows_cache
+        if time.time() - at < 60:
+            return count
         with self._lock:
-            return self._conn.execute(
+            count = self._conn.execute(
                 "SELECT COUNT(*) FROM positions").fetchone()[0]
+        self._rows_cache = (count, time.time())
+        return count
 
 
 history = None  # created in main(); tests may assign their own

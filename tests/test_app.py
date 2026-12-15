@@ -214,6 +214,27 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(removed, 2)
         self.assertEqual(self.hist.rows(), 0)
 
+    def test_military_and_other_recorded_separately(self):
+        mil = dict(self.rec(hex_id="ae0001"), dbFlags=1)
+        civ = self.rec(hex_id="abc999")
+        self.assertEqual(self.hist.record([mil, civ], now=1000), 2)
+        # 30 s later: military (10 s interval) records, civil (60 s) not
+        self.assertEqual(self.hist.record(
+            [dict(mil, _pos_time=1030), dict(civ, _pos_time=1030)],
+            now=1030), 1)
+        pts = self.hist.query(frm=0, to=2000)
+        self.assertEqual([p["military"] for p in pts], [True, False, True])
+        # 30 days on: civil (7 d retention) pruned, military (90 d) kept
+        removed = self.hist.prune(now=1000 + 30 * 86400)
+        self.assertEqual(removed, 1)
+        self.assertEqual(len(self.hist.query(frm=0, to=2000)), 2)
+
+    def test_heatmap_negative_coordinates_floor(self):
+        self.hist.record([self.rec(lat=-0.2, lon=-0.2)], now=1000)
+        heat = self.hist.heatmap(frm=0, to=2000, cell=1.0)
+        self.assertEqual(heat["cells"],
+                         [{"lat": -1.0, "lon": -1.0, "count": 1}])
+
     def test_disabled_and_unwritable(self):
         self.assertFalse(app.History("/nonexistent-dir/x.db", False).enabled)
         bad = app.History("/proc/cannot/write.db", True)

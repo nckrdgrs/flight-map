@@ -197,9 +197,17 @@ restart globalmap (`docker compose up -d globalmap`).
 
 With `HISTORY_ENABLE=true` (the default), globalmap records
 positions to a SQLite database in `data/globalmap` (mounted at
-`/data` in the container), sampled every `HISTORY_INTERVAL_S`
-seconds (default 10) and pruned after `HISTORY_RETENTION_DAYS`
-(default 30). This powers playback and the heatmap.
+`/data` in the container). Military and all other aircraft are
+configured separately: military defaults to a sample every
+`HISTORY_MILITARY_INTERVAL_S` seconds (10) kept
+`HISTORY_MILITARY_RETENTION_DAYS` days (90); everything else
+defaults to `HISTORY_OTHER_INTERVAL_S` (60) kept
+`HISTORY_OTHER_RETENTION_DAYS` days (7), since the global union is
+mostly civil traffic and that is what made the database grow.
+Each class can be disabled with `HISTORY_MILITARY_ENABLE=false` /
+`HISTORY_OTHER_ENABLE=false`. This powers playback and the
+heatmap. The database runs in WAL mode with SQL-side heatmap
+aggregation, so recording no longer stalls map polls.
 
 The container runs as `nobody` (uid/gid 65534), so the host
 directory must be writable by 65534 or recording fails:

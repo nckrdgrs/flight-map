@@ -665,8 +665,19 @@ function animate(ts) {
     if (!e.visible) continue;
     const p = extrapolated(e, now);
     const cur = e.marker.getLatLng();
-    if (Math.abs(cur.lat - p[0]) > 1e-5 || Math.abs(cur.lng - p[1]) > 1e-5)
+    // Smooth toward the target instead of snapping: poll updates and
+    // source switches (fresh local vs 30 s snapshot) otherwise make
+    // markers jump. Snap only when far off (new/teleported track).
+    const dLat = p[0] - cur.lat;
+    let dLon = p[1] - cur.lng;
+    if (dLon > 180) dLon -= 360; else if (dLon < -180) dLon += 360;
+    if (Math.abs(dLat) > 0.5 || Math.abs(dLon) > 0.5) {
       e.marker.setLatLng(p);
+    } else if (Math.abs(dLat) > 1e-6 || Math.abs(dLon) > 1e-6) {
+      const alpha = 1 - Math.exp(-interval / 1200);  // ~1.2 s time const
+      e.marker.setLatLng([cur.lat + dLat * alpha,
+                          normLon(cur.lng + dLon * alpha)]);
+    }
   }
   if (followHex && ts - lastFollowPan > 1000) {
     const e = entries.get(followHex);
@@ -850,7 +861,7 @@ async function refreshAircraft() {
       e.baseTime = now - (typeof ac.age_s === "number" ? ac.age_s * 1000 : 0);
       const k = iconKeyFor(ac);
       if (k !== e.iconKey) { e.iconKey = k; e.marker.setIcon(iconFor(ac)); }
-      e.marker.setLatLng(extrapolated(e, now));
+      // No snap here: animate() eases the marker to the new position.
     }
     for (const [hex, e] of entries) {
       if (!seen.has(hex)) {
