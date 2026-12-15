@@ -238,6 +238,9 @@ designator, shipped in `globalmap/icons/`: `widebody`,
 (a question mark, for aircraft with no type/category icon match;
 military-flagged aircraft with an unknown type get `military`).
 Drop your own `fallback.svg` in the icons folder to override it.
+The panel's **Legend** section shows every icon in use (builtin
+categories plus any custom/pack icons present) with what it means,
+and the altitude/military/emergency colour key.
 Widebodies draw larger, GA/helicopters smaller; altitude colour,
 the local-receiver ring, military magenta, and emergency pulse
 still apply on top.
