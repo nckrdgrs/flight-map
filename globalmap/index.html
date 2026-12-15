@@ -148,6 +148,21 @@
       <label><input type="checkbox" id="lTerminator"> Day/night terminator</label>
       <label><input type="checkbox" id="lMetar"> METAR / airports</label>
       <label><input type="checkbox" id="lHeatmap"> Heatmap (history)</label>
+      <label>Heatmap shows
+        <select id="heatKind">
+          <option value="all" selected>All aircraft</option>
+          <option value="military">Military only</option>
+          <option value="emergency">Emergencies only</option>
+        </select>
+      </label>
+      <label>Heatmap detail
+        <select id="heatDetail">
+          <option value="auto" selected>Auto (finer as you zoom)</option>
+          <option value="fine">Fine</option>
+          <option value="medium">Medium</option>
+          <option value="coarse">Coarse</option>
+        </select>
+      </label>
     </details>
 
     <details id="settingsSection">
@@ -306,7 +321,8 @@ function saveState() {
     };
     for (const id of ["fMilitary", "fEmergency", "fGround", "fAltMin",
                       "fAltMax", "lTrails", "lLabels", "lRings",
-                      "lTerminator", "lMetar", "lHeatmap", "pbWindow"]) {
+                      "lTerminator", "lMetar", "lHeatmap", "heatKind",
+                      "heatDetail", "pbWindow"]) {
       const el = $(id);
       if (el) state.controls[id] =
         (el.type === "checkbox") ? el.checked : el.value;
@@ -1049,8 +1065,17 @@ async function refreshHeatmap() {
   const from = playback.active ? playback.from : now - 86400;
   const to = playback.active ? playback.to : now;
   try {
+    const detail = $("heatDetail") ? $("heatDetail").value : "auto";
+    const zoomCells = [[11,0.005],[10,0.01],[9,0.025],[8,0.05],
+                       [7,0.1],[6,0.25],[5,0.5],[0,1.0]];
+    const autoCell = zoomCells.find(([z]) => map.getZoom() >= z)[1];
+    const cellSize = detail === "fine" ? 0.01
+      : detail === "medium" ? 0.1
+      : detail === "coarse" ? 0.5 : autoCell;
+    const kind = $("heatKind") ? $("heatKind").value : "all";
     const data = await getJSON("/api/heatmap?bbox=" + bboxParam() +
-      "&from=" + from + "&to=" + to + "&cell=0.5");
+      "&from=" + from + "&to=" + to + "&cell=" + cellSize +
+      "&kind=" + encodeURIComponent(kind));
     heatLayer.clearLayers();
     const cell = typeof data.cell === "number" ? data.cell : 0.5;
     const cells = data.cells || [];
@@ -1067,6 +1092,13 @@ async function refreshHeatmap() {
 }
 $("lHeatmap").addEventListener("change", () => {
   if ($("lHeatmap").checked) refreshHeatmap(); else heatLayer.clearLayers();
+});
+["heatKind", "heatDetail"].forEach(id => {
+  const el = $(id);
+  if (el) el.addEventListener("change", () => {
+    saveState();
+    if ($("lHeatmap").checked) refreshHeatmap();
+  });
 });
 
 /* ---------- stats & alerts ---------- */

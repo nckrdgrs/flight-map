@@ -488,13 +488,18 @@ class History:
             self._conn.execute(
                 "CREATE TABLE IF NOT EXISTS positions ("
                 "ts REAL, hex TEXT, lat REAL, lon REAL, alt REAL,"
-                " flight TEXT, source TEXT, military INTEGER DEFAULT 0)")
+                " flight TEXT, source TEXT, military INTEGER DEFAULT 0,"
+                " squawk TEXT DEFAULT '')")
             cols = [r[1] for r in
                     self._conn.execute("PRAGMA table_info(positions)")]
             if "military" not in cols:  # pre-split database
                 self._conn.execute(
                     "ALTER TABLE positions ADD COLUMN"
                     " military INTEGER DEFAULT 0")
+            if "squawk" not in cols:  # pre-heatmap-filter database
+                self._conn.execute(
+                    "ALTER TABLE positions ADD COLUMN"
+                    " squawk TEXT DEFAULT ''")
             self._conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_pos_ts ON positions(ts)")
             self._conn.execute(
@@ -542,11 +547,13 @@ class History:
                          flight if isinstance(flight, str) else "",
                          rec.get("_source") if isinstance(
                              rec.get("_source"), str) else "",
-                         1 if military else 0))
+                         1 if military else 0,
+                         rec.get("squawk") if isinstance(
+                             rec.get("squawk"), str) else ""))
         if rows:
             with self._lock:
                 self._conn.executemany(
-                    "INSERT INTO positions VALUES (?,?,?,?,?,?,?,?)", rows)
+                    "INSERT INTO positions VALUES (?,?,?,?,?,?,?,?,?)", rows)
                 self._conn.commit()
         return len(rows)
 
@@ -609,10 +616,17 @@ class History:
                  "alt": r[4], "flight": r[5], "source": r[6],
                  "military": bool(r[7])} for r in rows]
 
-    def heatmap(self, bbox=None, frm=None, to=None, cell=0.5):
+    def heatmap(self, bbox=None, frm=None, to=None, cell=0.5,
+                kind="all"):
+        if kind not in ("all", "military", "emergency"):
+            raise ValueError("kind")
         if not self.enabled:
-            return {"cell": cell, "cells": []}
+            return {"cell": cell, "kind": kind, "cells": []}
         clauses, args = [], []
+        if kind == "military":
+            clauses.append("military = 1")
+        elif kind == "emergency":
+            clauses.append("squawk IN ('7500','7600','7700')")
         if frm is not None:
             clauses.append("ts >= ?"); args.append(frm)
         if to is not None:
@@ -633,14 +647,14 @@ class History:
         sql_args = [cell, cell] + args
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
-        sql += " GROUP BY 1, 2"
+        sql += " GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20000"
         with self._lock:
             rows = self._conn.execute(sql, sql_args).fetchall()
         cells = []
         for la, lo, count in rows:
             cells.append({"lat": la * cell, "lon": lo * cell,
                           "count": count})
-        return {"cell": cell, "cells": sorted(
+        return {"cell": cell, "kind": kind, "cells": sorted(
             cells, key=lambda c: (c["lat"], c["lon"]))}
 
     def rows(self):
@@ -1572,11 +1586,15 @@ class Handler(BaseHTTPRequestHandler):
             cell = float(qs.get("cell", ["0.5"])[0])
             if not math.isfinite(cell) or cell <= 0:
                 raise ValueError("cell")
+            kind = qs.get("kind", ["all"])[0]
+            if kind not in ("all", "military", "emergency"):
+                raise ValueError("kind")
             if history is None or not history.enabled:
-                self.send_json({"cell": cell, "cells": [],
+                self.send_json({"cell": cell, "kind": kind, "cells": [],
                                 "error": "history disabled"})
             else:
-                self.send_json(history.heatmap(parse_bbox(qs), frm, to, cell))
+                self.send_json(history.heatmap(parse_bbox(qs), frm, to,
+                                              cell, kind))
         elif path.startswith("/api/history/"):
             frm, to = self.time_range(qs)
             hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1])

@@ -206,7 +206,10 @@ defaults to `HISTORY_OTHER_INTERVAL_S` (60) kept
 mostly civil traffic and that is what made the database grow.
 Each class can be disabled with `HISTORY_MILITARY_ENABLE=false` /
 `HISTORY_OTHER_ENABLE=false`. This powers playback and the
-heatmap. The database runs in WAL mode with SQL-side heatmap
+heatmap (cell size adapts to zoom, or pick Fine/Medium/Coarse;
+filterable to all / military / emergency aircraft — emergency
+uses the squawk recorded with each position, so it only covers
+data recorded after that column was added). The database runs in WAL mode with SQL-side heatmap
 aggregation, so recording no longer stalls map polls.
 
 The container runs as `nobody` (uid/gid 65534), so the host

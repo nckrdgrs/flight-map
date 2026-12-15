@@ -235,6 +235,20 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(heat["cells"],
                          [{"lat": -1.0, "lon": -1.0, "count": 1}])
 
+    def test_heatmap_kind_filter(self):
+        mil = dict(self.rec(hex_id="ae0001", lat=41.0), dbFlags=1)
+        emg = dict(self.rec(hex_id="abc777", lat=42.0), squawk="7700")
+        civ = self.rec(hex_id="abc999", lat=43.0)
+        self.assertEqual(self.hist.record([mil, emg, civ], now=1000), 3)
+        total = lambda kind: sum(
+            c["count"] for c in
+            self.hist.heatmap(frm=0, to=2000, cell=1.0,
+                              kind=kind)["cells"])
+        self.assertEqual((total("all"), total("military"),
+                          total("emergency")), (3, 1, 1))
+        with self.assertRaises(ValueError):
+            self.hist.heatmap(kind="bogus")
+
     def test_snapshot_limit_keeps_military_and_emergency(self):
         import time as _t
         now = _t.time()
