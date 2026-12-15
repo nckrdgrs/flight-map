@@ -271,17 +271,29 @@ Third-party packs named by family or make — e.g. the free
 [ADS-B Radar](https://www.adsb-radar.com/help/icons.html) set
 (`a320.svg`, `b737.svg`, `cessna.svg`, ...) — only match the
 typecode that equals the filename (`a320.svg` serves type A320
-only, not A321/A20N; `b737.svg` serves B737, not B738). To cover a
-family, copy/rename the file per typecode, e.g.
-`for t in b733 b734 b735 b736 b737 b738 b739 b38m; do cp b737.svg $t.svg; done`.
-Helper: `sh scripts/install-icon-pack.sh <pack-dir>` copies a pack
-into the icons folder (honouring `ICONS_DIR`, else
-`FLIGHT_MAP_STORE`). The ADS-B Radar pack is free for
-personal/commercial use with a backlink; when pack files are
-present the map adds that credit to its attribution line
-automatically. Note pack SVGs may use fixed fills instead of
-`currentColor` — then altitude colouring won't apply to them;
-edit the fill to `currentColor` if you want it back.
+only, not A321/A20N; `b737.svg` serves B737, not B738), and pack
+SVGs usually use a fixed black fill instead of `currentColor`, so
+altitude colouring would not apply. Install a pack with the helper
+instead of copying it by hand:
+
+```sh
+sh scripts/install-icon-pack.sh <pack-dir>
+```
+
+It copies the pack into the icons folder (honouring `ICONS_DIR`,
+else `FLIGHT_MAP_STORE`; an explicit destination can be given as a
+second argument), expands each known family file into per-typecode
+files (`b737.svg` → `b731.svg` … `b738.svg`, `b38m.svg`, …;
+`a320.svg` → `a318.svg` … `a21n.svg`; `cessna.svg` → `c150.svg` …
+`c210.svg`; 25 families, 126 typecodes in all), and converts black
+fills/strokes (`#000000`, `#000`, `black`, `rgb(0,0,0)`, attribute
+or `style=` form) to `currentColor`. Other colours are kept as-is
+and reported. An exact typecode file in the pack always beats a
+family expansion, and existing files in the icons folder are never
+overwritten unless you pass `--force` (use that after updating the
+pack itself). The ADS-B Radar pack is free for personal/commercial
+use with a backlink; when pack files are present the map adds that
+credit to its attribution line automatically.
 
 ## Optional profiles
 

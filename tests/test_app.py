@@ -367,6 +367,68 @@ class IconTest(unittest.TestCase):
         self.assertEqual(manifest["classes"]["B738"], "narrowbody")
         self.assertIn("fallback", manifest["categories"])
 
+class InstallIconPackTest(unittest.TestCase):
+    """scripts/install-icon-pack.sh expands family pack files to
+    per-typecode files and converts black fills to currentColor."""
+
+    def run_installer(self, pack, dest, *extra):
+        import subprocess
+        script = (Path(__file__).parent.parent / "scripts"
+                  / "install-icon-pack.sh")
+        result = subprocess.run(
+            ["sh", str(script), *extra, str(pack), str(dest)],
+            capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_family_expansion_matches_app_alias_map(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            pack, dest = Path(tmp) / "pack", Path(tmp) / "dest"
+            pack.mkdir(); dest.mkdir()
+            for family in app.ICON_PACK_ALIASES:
+                (pack / (family + ".svg")).write_text(
+                    '<svg><g fill="#000000"><path d="M0 0"/></g></svg>')
+            self.run_installer(pack, dest)
+            # every typecode the app maps a family to got its own
+            # converted <typecode>.svg; family originals are kept
+            for family, types in app.ICON_PACK_ALIASES.items():
+                self.assertTrue((dest / (family + ".svg")).exists(), family)
+                for t in types.split():
+                    path = dest / (t.lower() + ".svg")
+                    self.assertTrue(path.exists(), t)
+                    self.assertIn("currentColor", path.read_text(), t)
+                    self.assertNotIn("#000000", path.read_text(), t)
+            manifest = app.icons_manifest(custom_dir=str(dest))
+            self.assertEqual(manifest["types"]["B738"], "b738")
+            self.assertEqual(manifest["types"]["A21N"], "a21n")
+            self.assertEqual(manifest["types"]["C172"], "c172")
+            self.assertIsNotNone(manifest["attribution"])
+
+    def test_exact_file_and_existing_dest_win(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            pack, dest = Path(tmp) / "pack", Path(tmp) / "dest"
+            pack.mkdir(); dest.mkdir()
+            (pack / "b737.svg").write_text(
+                '<svg><path fill="#000" style="stroke:black"/></svg>')
+            (pack / "b738.svg").write_text(
+                '<svg><path fill="#ff0000"/></svg>')
+            (dest / "b739.svg").write_text("mine")
+            self.run_installer(pack, dest)
+            # exact pack file beats the family expansion, and a
+            # pre-existing dest file is left alone
+            self.assertIn("#ff0000", (dest / "b738.svg").read_text())
+            self.assertEqual((dest / "b739.svg").read_text(), "mine")
+            expanded = (dest / "b38m.svg").read_text()
+            self.assertIn('fill="currentColor"', expanded)
+            self.assertIn("stroke:currentColor", expanded)
+            # --force overwrites dest files but the exact pack file
+            # still beats the family expansion
+            self.run_installer(pack, dest, "--force")
+            self.assertIn("#ff0000", (dest / "b738.svg").read_text())
+            self.assertIn("currentColor", (dest / "b739.svg").read_text())
+
 class PhotoCacheTest(unittest.TestCase):
     def setUp(self):
         import tempfile, os
