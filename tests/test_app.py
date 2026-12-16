@@ -927,6 +927,31 @@ class FrontendPersistenceTest(unittest.TestCase):
         self.assertIn('id="heatNote"', self.html)
         self.assertIn("data.truncated", self.html)
 
+    def test_ui_restructure_panels_and_detail(self):
+        # 2026-12-15 UI restructure: settings left (rearrangeable,
+        # order persisted), info/analysis right, aircraft detail is a
+        # right slide-over -- no Leaflet popup for aircraft.
+        html = self.html
+        left = html[html.index('id="panel"'):html.index('id="infoPanel"')]
+        right = html[html.index('id="infoPanel"'):html.index('id="detailPanel"')]
+        for cat in ("search", "filters", "layers", "watchlist", "views",
+                    "settings", "playback"):
+            self.assertIn('data-cat="%s"' % cat, left)
+        for sect in ("receiverSection", "analysisSection", "nearestSection",
+                     "statsSection", "alertsSection", "legendSection"):
+            self.assertIn('id="%s"' % sect, right)
+            self.assertNotIn('id="%s"' % sect, left)
+        self.assertIn("leftOrder: leftCategoryOrder()", html)
+        self.assertIn("applyLeftOrder(state.leftOrder)", html)
+        self.assertIn("statusMinimized", html)
+        self.assertIn('id="statusToggle"', html)
+        self.assertIn("function openAircraftDetail", html)
+        self.assertIn('entry.marker.on("click"', html)
+        self.assertNotIn("openPopup", html)
+        self.assertNotIn("bindAircraftPopup", html)
+        # old saved state migrates: legendCollapsed -> info panel
+        self.assertIn("state.legendCollapsed", html)
+
     def test_feature_off_layers_do_not_fetch_or_draw(self):
         # Restored-on METAR/heatmap with the feature disabled used to
         # fetch and draw anyway, with the checkbox disabled.

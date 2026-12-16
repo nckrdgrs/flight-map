@@ -123,16 +123,28 @@ The global map (`:8081`) includes:
 
 - **Map UI:** aircraft trails (the Trails layer shows all; clicking
   an aircraft always shows its own trail in orange, independent of
-  that toggle, until the popup closes), filters (e.g. by source/type/altitude),
-  search, follow-an-aircraft, nearest-aircraft readout, range rings
-  around your antenna, a day/night terminator overlay, and a METAR
-  weather overlay.
-- **Settings menu** (in the side panel): basemap style
-  (OpenStreetMap, Dark, Light, Satellite, Topographic) and aircraft
-  icon size (50–250%). Filters, layers, settings, panel/legend
-  open-closed state, and map position/zoom are saved in the
-  browser (`localStorage`) and restored on reload; "Reset saved
-  settings" clears them.
+  that toggle, until its detail panel closes), filters (e.g. by
+  source/type/altitude), search, follow-an-aircraft,
+  nearest-aircraft readout, range rings around your antenna, a
+  day/night terminator overlay, and a METAR weather overlay.
+- **Layout:** settings-type controls live in the **left** hamburger
+  menu (search, filters, layers incl. heatmap kind/detail, watchlist,
+  saved views/share/export/screenshot, settings incl. basemap and
+  icon size, playback). Analysis/stats/informational sections live
+  in the **right Info panel** (receiver/coverage/feed health/traffic
+  rhythm, analysis, nearest, stats, recent alerts, legend), which
+  collapses with its ☰ button for a full-width map. Clicking an
+  aircraft opens a **detail panel** that slides over the Info panel
+  on the right (details, photo, route, datalink, prediction,
+  altitude/speed profile, Follow; ✕ or Esc closes it and clears the
+  orange trail) — no popup covers the map. The status box at the
+  top right minimizes with its – button.
+- **Rearrangeable menu:** left-menu categories can be dragged by
+  their ⠿ handle or moved with their ↑ ↓ buttons; the order is
+  saved in the browser. Filters, layers, settings, panel/status
+  open-closed state, category order, and map position/zoom are
+  saved in the browser (`localStorage`) and restored on reload;
+  "Reset saved settings" clears them.
 - **Playback and heatmap** from the locally recorded history (see
   History below).
 - **Alerts** to a webhook for watched/interesting aircraft nearby
@@ -161,7 +173,7 @@ data the merger already collects; new recording (sightings, source
 samples, squawk/gs/type per position) auto-migrates the existing
 history DB and degrades gracefully if history is disabled.
 
-**Receiver section** (side panel):
+**Receiver section** (right Info panel):
 
 - **Coverage polar plot** — max range heard per 10° bearing sector
   from local-receiver history (`/api/coverage?days=30`), with a
@@ -201,7 +213,7 @@ history DB and degrades gracefully if history is disabled.
   recently that still fall back to the `?` icon, ranked by report
   count, so you know which `<typecode>.svg` files to add next.
 - **Altitude profile** — clicking an aircraft charts altitude and
-  ground speed over its recorded track in the popup.
+  ground speed over its recorded track in the detail panel.
 - **Prediction cone** (Layers) — 1/5/10-minute projected positions
   with widening uncertainty for the selected/followed aircraft,
   straight-line from current track/speed.
@@ -228,8 +240,9 @@ history DB and degrades gracefully if history is disabled.
   the UI. Note: the UI endpoints have no authentication, like the
   rest of this personal LAN map — do not expose globalmap to the
   internet.
-- **Mobile layout** — on narrow screens the panel becomes a
-  bottom sheet with larger tap targets.
+- **Mobile layout** — on narrow screens the left menu, right Info
+  panel, and aircraft detail panel become bottom sheets with larger
+  tap targets.
 
 **Data / robustness**:
 
@@ -332,20 +345,20 @@ are git-ignored; scheduled backups land in
 ## Photo cache
 
 With `PHOTO_CACHE_ENABLE=true` (the default), the first time you
-open an aircraft popup globalmap downloads the Planespotters
+open an aircraft detail panel globalmap downloads the Planespotters
 thumbnail once and stores it under `data/globalmap/photos/`
 (mounted at `/data/photos`), with a small JSON sidecar holding the
-photographer, photo-page link, and fetch time. Later popups serve
+photographer, photo-page link, and fetch time. Later views serve
 the local copy (`/api/photo/<hex>/image`, browser-cacheable with
 ETag) instead of pulling from Planespotters every time. This is a
 personal-use cache: the photographer credit and link stay in the
-popup, metadata is revalidated after `PHOTO_CACHE_TTL_H` hours
+detail panel, metadata is revalidated after `PHOTO_CACHE_TTL_H` hours
 (default 24, the Planespotters caching allowance) and the image is
 re-downloaded only if the photo changed, and "no photo" answers are
 cached for the same TTL so the API is not hammered. The cache is
 capped at `PHOTO_CACHE_MAX_MB` (default 512) with oldest-first
 eviction; count/size show in the Stats panel and `/api/stats`. If
-the download or the cache directory fails, the popup falls back to
+the download or the cache directory fails, the detail panel falls back to
 the remote Planespotters thumbnail as before. Same ownership rule
 as history: the directory must be writable by uid/gid 65534
 (`sudo chown -R 65534:65534 data/globalmap`). Clear it any time
@@ -372,7 +385,7 @@ own read-only mount in compose (`/data/icons`), so it can live
 anywhere: set `ICONS_DIR` in `.env` to relocate it. Default is
 `$FLIGHT_MAP_STORE/data/globalmap/icons`.
 
-The **Legend** menu on the right side of the map lists every known
+The **Legend** section in the right Info panel lists every known
 typecode grouped by class, showing its custom icon or
 "(fallback)", how many typecodes have custom icons, and the
 altitude/military/emergency colour key. It has a filter box —
