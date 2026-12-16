@@ -253,8 +253,14 @@ history DB and degrades gracefully if history is disabled.
   Image fallback chain in the detail panel: Planespotters photo →
   plane-alert image → Wikipedia lead image for the type/operator
   (`/api/wikipedia-image`, clearly labelled "not this airframe",
-  with article and image credit/licence links; results including
-  negatives are cached server-side under
+  with article and image credit/licence links. Search hits are
+  validated as actually being about an aircraft (categories /
+  short description / intro signals, batched in the same API
+  query; disambiguation, list, airline, airport, person and
+  company pages are rejected and the next candidate is tried;
+  logo/map/.svg images are rejected too), so an operator query
+  cannot surface an airline logo as a "type image". Results
+  including negatives are cached server-side under
   `data/globalmap/wikipedia-images/`, `WIKIPEDIA_IMAGE_ENABLE=false`
   disables it, no key needed).
   Data © SDR-Enthusiasts contributors, Open Database License

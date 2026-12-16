@@ -2018,6 +2018,124 @@ def parse_stats_rate(payload):
 # ---------------------------------------------------------------- wikipedia image fallback
 _WIKI_LOCK = threading.Lock()
 _WIKI_API = "https://en.wikipedia.org/w/api.php"
+# Bump when validation rules change: old cache files (which may hold
+# images from non-aircraft pages accepted under looser rules) are
+# keyed differently and simply orphaned, never served again.
+_WIKI_CACHE_VERSION = 2
+
+# A search hit is only used if the page is actually about an aircraft
+# (type or specific airframe). Default-deny: a positive aircraft
+# signal is required, from categories, the short description, or the
+# intro's first sentence. This keeps airline/airport/person/company
+# pages -- which search happily returns for operator/type queries --
+# from supplying a wrong "type/operator" image.
+_WIKI_AIRCRAFT_CAT_RE = re.compile(
+    r"\b(aircraft|airliners?|aeroplanes?|airplanes?|helicopters?|"
+    r"rotorcraft|gliders?|seaplanes?|flying boats?|biplanes?|"
+    r"monoplanes?|triplanes?|autogyros?|gyroplanes?|tiltrotors?|"
+    r"unmanned aerial vehicles?|unmanned aircraft|military drones?|"
+    r"airships?|hot air balloons?|balloons \(aircraft\)|"
+    r"individual aircraft|twinjets?|trijets?|quadjets?)\b", re.I)
+# Categories that contain an aircraft word but are about something
+# else (the operator, maker, engine, accident, ship, museum...).
+# Checked per-category: a type page in "Boeing aircraft" still
+# passes even if another of its categories matches here.
+_WIKI_NON_AIRCRAFT_CAT_RE = re.compile(
+    r"\b(airlines?|airports?|manufacturers?|operators?|engines?|"
+    r"accidents?|incidents?|components?|instruments?|designers?|"
+    r"museums?|carriers?|leasing|registration|maintenance|"
+    r"spotting|fiction|films?|art|models?|toys?|paper|weather|"
+    r"companies|fleets?|weapons?|armament|propellers?|avionics)\b",
+    re.I)
+_WIKI_AIRCRAFT_NOUN = (
+    r"(?:aircraft|airliner|helicopter|rotorcraft|glider|seaplane|"
+    r"flying boat|biplane|monoplane|triplane|autogyro|gyrocopter|"
+    r"tiltrotor|unmanned aerial vehicle|unmanned aircraft|drone|"
+    r"airship|hot[- ]air balloon|aeroplane|airplane)")
+_WIKI_DESC_RE = re.compile(r"\b" + _WIKI_AIRCRAFT_NOUN + r"\b", re.I)
+_WIKI_DESC_NEG_RE = re.compile(
+    # NB: bare "engine" is not negative -- "single-engine
+    # high-wing aircraft" is a classic aircraft description.
+    r"\b(airline|airport|manufacturer|company|corporation|"
+    r"aircraft carrier|aviator|pilot|museum|list|disambiguation|"
+    r"(?:aircraft|jet|piston) engine)\b",
+    re.I)
+_WIKI_INTRO_RE = re.compile(
+    r"\b(?:is|was)\s+(?:a|an|the)\b([^.]{0,120}?)\b" +
+    _WIKI_AIRCRAFT_NOUN + r"\b", re.I)
+_WIKI_IMAGE_BAD_RE = re.compile(
+    r"(logo|map|flag|coat[_ ]of[_ ]arms|icon|diagram|locator|"
+    r"location|route|network|emblem|seal|signature)", re.I)
+
+
+def _wiki_categories(page):
+    cats = page.get("categories") or []
+    out = []
+    if isinstance(cats, list):
+        for c in cats:
+            if isinstance(c, dict) and isinstance(c.get("title"), str):
+                title = c["title"]
+                out.append(title[len("Category:"):]
+                           if title.startswith("Category:") else title)
+    return out
+
+
+def wikipedia_page_is_aircraft(page):
+    """True only with positive evidence the page is about an
+    aircraft type or a specific airframe.
+
+    Signals, any one sufficient: an aircraft category (e.g.
+    "Boeing aircraft", "Jet airliners", "Helicopters",
+    "Unmanned aerial vehicles", "Individual aircraft"), a short
+    description naming an aircraft ("American narrow-body
+    airliner"), or an intro first sentence of the form "X is a
+    ... helicopter". Disambiguation/list pages never pass, and
+    pages with no aircraft signal (airlines, airports, people,
+    companies, places) are rejected by default."""
+    if not isinstance(page, dict):
+        return False
+    props = page.get("pageprops") or {}
+    if isinstance(props, dict) and "disambiguation" in props:
+        return False
+    title = page.get("title") or ""
+    if re.match(r"(?i)(list|index|outline) of\b", str(title)):
+        return False
+    for cat in _wiki_categories(page):
+        if _WIKI_AIRCRAFT_CAT_RE.search(cat) and \
+                not _WIKI_NON_AIRCRAFT_CAT_RE.search(cat):
+            return True
+    desc = page.get("description")
+    if isinstance(desc, str) and _WIKI_DESC_RE.search(desc) and \
+            not _WIKI_DESC_NEG_RE.search(desc):
+        return True
+    extract = page.get("extract")
+    if isinstance(extract, str) and extract:
+        first = extract.split(". ")[0][:400]
+        m = _WIKI_INTRO_RE.search(first)
+        # The words between "is a" and the aircraft noun must not
+        # name something else first ("is an airline that operates
+        # ... aircraft" is an airline page, not an aircraft page).
+        if m and not _WIKI_DESC_NEG_RE.search(m.group(1)):
+            # "...is an aircraft carrier/engine/manufacturer" --
+            # the noun is a modifier, not the subject.
+            following = first[m.end():m.end() + 24].lower()
+            if not re.match(r"\s+(carrier|engine|manufacturer|"
+                            r"operator|airline|airport|museum|"
+                            r"designer|mechanic|pilot)\b", following):
+                return True
+    return False
+
+
+def _wiki_image_name_ok(page):
+    """Loose image sanity: aircraft photos are jpg/png; reject
+    .svg (logos/maps/diagrams) and obviously non-photo filenames."""
+    name = page.get("pageimage")
+    if isinstance(name, str) and name:
+        if name.lower().endswith(".svg"):
+            return False
+        if _WIKI_IMAGE_BAD_RE.search(name):
+            return False
+    return True
 
 
 def _wiki_clean(value, limit=80):
@@ -2055,7 +2173,10 @@ def wikipedia_queries(registration="", type_name="", type_code="",
 
 
 def parse_wikipedia_image(payload, query=""):
-    """First search result with a lead thumbnail, defensively.
+    """First search result that is validated as an aircraft page
+    with a lead thumbnail, defensively. Candidates are tried in
+    search order (bounded by gsrlimit); a hit that fails aircraft
+    validation falls through to the next candidate.
 
     Only Wikimedia-hosted thumbnails and en.wikipedia article URLs
     are accepted; anything else in a (possibly hostile/mocked)
@@ -2079,6 +2200,10 @@ def parse_wikipedia_image(payload, query=""):
         parsed = urllib.parse.urlparse(src)
         if parsed.scheme != "https" or parsed.hostname not in ("upload.wikimedia.org", "thumb.wikimedia.org"):
             continue
+        if not wikipedia_page_is_aircraft(page):
+            continue
+        if not _wiki_image_name_ok(page):
+            continue
         article = page.get("fullurl")
         if not isinstance(article, str) or \
                 urllib.parse.urlparse(article).hostname != "en.wikipedia.org":
@@ -2099,9 +2224,17 @@ def _fetch_wikipedia_query(query):
     params = {
         "action": "query", "format": "json", "formatversion": "2",
         "generator": "search", "gsrsearch": query, "gsrnamespace": "0",
-        "gsrlimit": "5", "prop": "pageimages|info",
+        "gsrlimit": "5",
+        # Validation signals ride in the same batched query:
+        # categories + short description + intro + disambiguation
+        # flag, so checking up to 5 candidates costs one request.
+        "prop": "pageimages|info|categories|description|extracts"
+                "|pageprops",
         "piprop": "thumbnail|name", "pithumbsize": "640",
         "inprop": "url",
+        "cllimit": "50", "clshow": "!hidden",
+        "exintro": "1", "explaintext": "1", "exlimit": "max",
+        "ppprop": "disambiguation",
     }
     url = _WIKI_API + "?" + urllib.parse.urlencode(params)
     return parse_wikipedia_image(fetch_json(url, timeout=10), query)
@@ -2123,14 +2256,18 @@ def wikipedia_image(registration="", type_name="", type_code="",
         return None
     now = time.time() if now is None else now
     cache_dir = WIKIPEDIA_IMAGE_CACHE_DIR if cache_dir is None else cache_dir
-    key = hashlib.sha256("\n".join(q.lower() for q in queries)
-                         .encode("utf-8")).hexdigest()[:32]
+    key = hashlib.sha256(
+        ("v%d\n" % _WIKI_CACHE_VERSION
+         + "\n".join(q.lower() for q in queries))
+        .encode("utf-8")).hexdigest()[:32]
     path = os.path.join(cache_dir, key + ".json") if cache_dir else None
     with _WIKI_LOCK:
         if path:
             try:
                 with open(path, encoding="utf-8") as fh:
                     meta = json.load(fh)
+                if meta.get("version") != _WIKI_CACHE_VERSION:
+                    raise ValueError("stale cache version")
                 age = now - float(meta.get("fetched_at") or 0)
                 ttl = (max(1.0, WIKIPEDIA_IMAGE_TTL_DAYS) * 86400
                        if meta.get("result") else 7 * 86400)
@@ -2153,7 +2290,8 @@ def wikipedia_image(registration="", type_name="", type_code="",
                 os.makedirs(cache_dir, exist_ok=True)
                 tmp = path + ".tmp"
                 with open(tmp, "w", encoding="utf-8") as fh:
-                    json.dump({"fetched_at": now, "queries": queries,
+                    json.dump({"version": _WIKI_CACHE_VERSION,
+                               "fetched_at": now, "queries": queries,
                                "result": result}, fh)
                 os.replace(tmp, path)
             except Exception:

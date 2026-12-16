@@ -473,6 +473,9 @@ class MenuAndWikipediaTests(unittest.TestCase):
             {"index": 2, "title": "Evil",
              "thumbnail": {"source": "https://evil.example/x.jpg"}},
             {"index": 1, "title": "Boeing 737",
+             "description": "American narrow-body airliner",
+             "categories": [{"title": "Category:Boeing aircraft"},
+                            {"title": "Category:Jet airliners"}],
              "pageimage": "737.jpg",
              "thumbnail": {"source":
                            "https://upload.wikimedia.org/thumb/737.jpg"},
@@ -514,6 +517,108 @@ class MenuAndWikipediaTests(unittest.TestCase):
                 raise OSError("down")
             self.assertIsNone(app.wikipedia_image(
                 type_code="YYYY", fetcher=boom, cache_dir=td, now=5000))
+
+    def _wiki_page(self, index, title, **kw):
+        page = {"index": index, "title": title,
+                "pageimage": kw.pop("pageimage", "Plane.jpg"),
+                "thumbnail": {"source":
+                              "https://upload.wikimedia.org/x.jpg"},
+                "fullurl": "https://en.wikipedia.org/wiki/"
+                           + title.replace(" ", "_")}
+        page.update(kw)
+        return page
+
+    def test_wikipedia_aircraft_validation(self):
+        def parse(*pages):
+            return app.parse_wikipedia_image(
+                {"query": {"pages": list(pages)}}, "q")
+        # Airline / airport / person / company / disambiguation /
+        # list pages are rejected even with a thumbnail.
+        self.assertIsNone(parse(self._wiki_page(
+            1, "Acme Air", description="American airline",
+            categories=[{"title": "Category:Airlines of the United States"}],
+            extract="Acme Air is an American airline that operates "
+                    "Boeing aircraft.")))
+        self.assertIsNone(parse(self._wiki_page(
+            1, "Acme Airport", description="Airport in Ohio",
+            categories=[{"title": "Category:Airports in Ohio"}],
+            extract="Acme Airport is an airport serving aircraft.")))
+        self.assertIsNone(parse(self._wiki_page(
+            1, "Jane Pilot", description="American aviator",
+            categories=[{"title": "Category:American aviators"},
+                        {"title": "Category:Aircraft designers"}],
+            extract="Jane Pilot was an American aviator.")))
+        self.assertIsNone(parse(self._wiki_page(
+            1, "Boeing", description="American aircraft manufacturer",
+            categories=[{"title":
+                         "Category:Aircraft manufacturers of the United States"}],
+            extract="Boeing is an American aerospace manufacturer.")))
+        self.assertIsNone(parse(self._wiki_page(
+            1, "737 (disambiguation)",
+            pageprops={"disambiguation": ""},
+            categories=[{"title": "Category:Boeing aircraft"}])))
+        self.assertIsNone(parse(self._wiki_page(
+            1, "List of Boeing aircraft",
+            categories=[{"title": "Category:Boeing aircraft"}])))
+        self.assertIsNone(parse(self._wiki_page(
+            1, "USS Example", description="Aircraft carrier",
+            categories=[{"title": "Category:Aircraft carriers"}],
+            extract="USS Example is an aircraft carrier.")))
+        # Aircraft type / helicopter / UAV / specific airframe pass.
+        for title, kw in [
+                ("Boeing 737", {"categories":
+                                [{"title": "Category:Boeing aircraft"}]}),
+                ("Bell 407", {"description": "American helicopter"}),
+                ("MQ-9 Reaper", {"categories": [{"title":
+                    "Category:Unmanned aerial vehicles of the United States"}]}),
+                ("N12345", {"categories":
+                            [{"title": "Category:Individual aircraft"}]}),
+                ("Cessna 172", {"extract":
+                    "The Cessna 172 is an American four-seat, single-engine, "
+                    "high-wing, fixed-wing aircraft."})]:
+            got = parse(self._wiki_page(1, title, **kw))
+            self.assertIsNotNone(got, title)
+            self.assertEqual(got["title"], title)
+        # Logo/map/svg images rejected even on an aircraft page.
+        for img in ("Boeing_logo.svg", "Route_map.png", "Flag.png"):
+            self.assertIsNone(parse(self._wiki_page(
+                1, "Boeing 737", pageimage=img,
+                description="American narrow-body airliner")), img)
+        # Top hit fails validation -> next candidate is used.
+        got = parse(
+            self._wiki_page(1, "Acme Air",
+                            description="American airline"),
+            self._wiki_page(2, "Boeing 737",
+                            description="American narrow-body airliner"))
+        self.assertEqual(got["title"], "Boeing 737")
+        # All candidates rejected -> None (negative-cached upstream).
+        self.assertIsNone(parse(
+            self._wiki_page(1, "Acme Air",
+                            description="American airline"),
+            self._wiki_page(2, "Acme Airport",
+                            description="Airport in Ohio")))
+
+    def test_wikipedia_cache_version_invalidates_old(self):
+        with tempfile.TemporaryDirectory() as td:
+            result = {"image": "https://upload.wikimedia.org/x.jpg",
+                      "title": "Wrong Page", "article": "https://x",
+                      "file": None, "query": "q", "credit": "Wikipedia"}
+            # Seed a pre-validation (v1) cache entry under the old key.
+            import hashlib, json as _json, os as _os
+            queries = app.wikipedia_queries(type_code="B738")
+            old_key = hashlib.sha256(
+                "\n".join(q.lower() for q in queries)
+                .encode("utf-8")).hexdigest()[:32]
+            with open(_os.path.join(td, old_key + ".json"), "w") as fh:
+                _json.dump({"fetched_at": 1000, "queries": queries,
+                            "result": result}, fh)
+            calls = []
+            got = app.wikipedia_image(
+                type_code="B738",
+                fetcher=lambda q: calls.append(q) or None,
+                cache_dir=td, now=2000)
+            self.assertIsNone(got)          # old positive not served
+            self.assertTrue(calls)          # refetched instead
 
 
 if __name__ == "__main__":
