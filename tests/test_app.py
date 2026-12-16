@@ -934,7 +934,8 @@ class FrontendPersistenceTest(unittest.TestCase):
         html = self.html
         left = html[html.index('id="panel"'):html.index('id="infoPanel"')]
         right = html[html.index('id="infoPanel"'):html.index('id="detailPanel"')]
-        for cat in ("status", "search", "filters", "layers", "watchlist",
+        # Filters/Layers moved to their own rail menus 2026-12-16.
+        for cat in ("status", "search", "watchlist",
                     "views", "settings", "playback"):
             self.assertIn('data-cat="%s"' % cat, left)
         for sect in ("receiverSection", "analysisSection", "nearestSection",

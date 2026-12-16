@@ -25,6 +25,7 @@ receiver stats. Serves Leaflet map at / and JSON under /api/.
 """
 import csv
 import gzip
+import hashlib
 import io
 import json
 import math
@@ -229,6 +230,12 @@ PLANE_ALERT_CATEGORIES = {c.strip().lower() for c in
 PLANE_ALERT_ALERT_ENABLE = _env_bool("PLANE_ALERT_ALERT_ENABLE")
 PLANE_ALERT_CACHE_DIR = os.environ.get("PLANE_ALERT_CACHE_DIR",
                                        "/data/plane-alert")
+# Wikipedia lead-image fallback when Planespotters + plane-alert
+# images both miss. Type/operator article image, not the airframe.
+WIKIPEDIA_IMAGE_ENABLE = _env_bool("WIKIPEDIA_IMAGE_ENABLE", True)
+WIKIPEDIA_IMAGE_CACHE_DIR = os.environ.get(
+    "WIKIPEDIA_IMAGE_CACHE_DIR", "/data/wikipedia-images")
+WIKIPEDIA_IMAGE_TTL_DAYS = _env_float("WIKIPEDIA_IMAGE_TTL_DAYS", 30)
 
 START_TIME = time.time()
 
@@ -2007,6 +2014,153 @@ def parse_stats_rate(payload):
     return None
 
 
+
+# ---------------------------------------------------------------- wikipedia image fallback
+_WIKI_LOCK = threading.Lock()
+_WIKI_API = "https://en.wikipedia.org/w/api.php"
+
+
+def _wiki_clean(value, limit=80):
+    value = re.sub(r"\s+", " ", str(value or "")).strip()
+    value = re.sub(r"[^A-Za-z0-9 .,'&()/-]", "", value)
+    return value[:limit].strip()
+
+
+def wikipedia_queries(registration="", type_name="", type_code="",
+                      operator=""):
+    """Search queries, most specific first. Registration articles are
+    rare; type/operator lead images are the realistic fallback."""
+    reg = _wiki_clean(registration, 16)
+    tname = _wiki_clean(type_name)
+    tcode = _wiki_clean(type_code, 8).upper()
+    oper = _wiki_clean(operator)
+    queries = []
+    if reg:
+        queries.append('"%s" aircraft' % reg)
+    if tname:
+        queries.append(tname + " aircraft")
+    if oper and tcode:
+        queries.append("%s %s aircraft" % (oper, tcode))
+    if oper and tname and oper.lower() not in tname.lower():
+        queries.append("%s %s" % (oper, tname))
+    if tcode:
+        queries.append(tcode + " aircraft type")
+    if oper:
+        queries.append(oper + " airline aircraft")
+    out = []
+    for q in queries:
+        if q and q.lower() not in [x.lower() for x in out]:
+            out.append(q)
+    return out[:4]
+
+
+def parse_wikipedia_image(payload, query=""):
+    """First search result with a lead thumbnail, defensively.
+
+    Only Wikimedia-hosted thumbnails and en.wikipedia article URLs
+    are accepted; anything else in a (possibly hostile/mocked)
+    payload is ignored."""
+    pages = (((payload or {}).get("query") or {}).get("pages") or {})
+    if isinstance(pages, dict):
+        rows = list(pages.values())
+    elif isinstance(pages, list):
+        rows = pages
+    else:
+        rows = []
+    rows = [r for r in rows if isinstance(r, dict)]
+    rows.sort(key=lambda r: r.get("index", 9999)
+              if _finite_number(r.get("index")) else 9999)
+    for page in rows:
+        thumb = page.get("thumbnail") or {}
+        src = thumb.get("source") if isinstance(thumb, dict) else None
+        title = page.get("title")
+        if not isinstance(src, str) or not isinstance(title, str):
+            continue
+        parsed = urllib.parse.urlparse(src)
+        if parsed.scheme != "https" or parsed.hostname not in ("upload.wikimedia.org", "thumb.wikimedia.org"):
+            continue
+        article = page.get("fullurl")
+        if not isinstance(article, str) or \
+                urllib.parse.urlparse(article).hostname != "en.wikipedia.org":
+            article = "https://en.wikipedia.org/wiki/" + \
+                urllib.parse.quote(title.replace(" ", "_"), safe="")
+        image_name = page.get("pageimage")
+        file_url = None
+        if isinstance(image_name, str) and image_name:
+            file_url = "https://en.wikipedia.org/wiki/File:" + \
+                urllib.parse.quote(image_name.replace(" ", "_"), safe="")
+        return {"image": src, "title": title, "article": article,
+                "file": file_url, "query": query,
+                "credit": "Wikipedia / Wikimedia Commons"}
+    return None
+
+
+def _fetch_wikipedia_query(query):
+    params = {
+        "action": "query", "format": "json", "formatversion": "2",
+        "generator": "search", "gsrsearch": query, "gsrnamespace": "0",
+        "gsrlimit": "5", "prop": "pageimages|info",
+        "piprop": "thumbnail|name", "pithumbsize": "640",
+        "inprop": "url",
+    }
+    url = _WIKI_API + "?" + urllib.parse.urlencode(params)
+    return parse_wikipedia_image(fetch_json(url, timeout=10), query)
+
+
+def wikipedia_image(registration="", type_name="", type_code="",
+                    operator="", fetcher=None, cache_dir=None,
+                    now=None):
+    """Cached Wikipedia fallback image dict, or None.
+
+    Positive results cache for WIKIPEDIA_IMAGE_TTL_DAYS, negatives
+    for 7 days, in JSON files under the cache dir (like the photo
+    cache). Fetch failures degrade to None and are not cached."""
+    if not WIKIPEDIA_IMAGE_ENABLE:
+        return None
+    queries = wikipedia_queries(registration, type_name, type_code,
+                                operator)
+    if not queries:
+        return None
+    now = time.time() if now is None else now
+    cache_dir = WIKIPEDIA_IMAGE_CACHE_DIR if cache_dir is None else cache_dir
+    key = hashlib.sha256("\n".join(q.lower() for q in queries)
+                         .encode("utf-8")).hexdigest()[:32]
+    path = os.path.join(cache_dir, key + ".json") if cache_dir else None
+    with _WIKI_LOCK:
+        if path:
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    meta = json.load(fh)
+                age = now - float(meta.get("fetched_at") or 0)
+                ttl = (max(1.0, WIKIPEDIA_IMAGE_TTL_DAYS) * 86400
+                       if meta.get("result") else 7 * 86400)
+                if age < ttl:
+                    result = meta.get("result")
+                    return dict(result, cached=True) if result else None
+            except Exception:
+                pass
+        fetch = fetcher or _fetch_wikipedia_query
+        result = None
+        try:
+            for query in queries:
+                result = fetch(query)
+                if result:
+                    break
+        except Exception:
+            return None  # graceful; retry next detail open
+        if path:
+            try:
+                os.makedirs(cache_dir, exist_ok=True)
+                tmp = path + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    json.dump({"fetched_at": now, "queries": queries,
+                               "result": result}, fh)
+                os.replace(tmp, path)
+            except Exception:
+                pass
+        return dict(result, cached=False) if result else None
+
+
 # ---------------------------------------------------------------- photo cache
 HEX_RE = re.compile(r"^[0-9a-fA-F]{6}$")
 ICON_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
@@ -2841,6 +2995,7 @@ def config():
             "interesting": INTERESTING_ENABLE,
             "watchlist_ui": True,
             "plane_alert": PLANE_ALERT_ENABLE,
+            "wikipedia_image": WIKIPEDIA_IMAGE_ENABLE,
             "backup": HISTORY_BACKUP_ENABLE,
             "compaction": HISTORY_COMPACT_ENABLE,
         },
@@ -3050,6 +3205,16 @@ class Handler(BaseHTTPRequestHandler):
                     "photo:" + hex_id.upper(), 86400,
                     lambda: _fetch_photo_meta(hex_id))
                 result = dict(result, cached=False)
+                self.send_json(result)
+        elif path == "/api/wikipedia-image":
+            result = wikipedia_image(
+                registration=qs.get("registration", [""])[0],
+                type_name=qs.get("type_name", [""])[0],
+                type_code=qs.get("type_code", [""])[0],
+                operator=qs.get("operator", [""])[0])
+            if result is None:
+                self.send_json({"error": "no Wikipedia image found"}, 404)
+            else:
                 self.send_json(result)
         elif path.startswith("/api/route/"):
             callsign = urllib.parse.unquote(path.rsplit("/", 1)[1]).upper()

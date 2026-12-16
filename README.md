@@ -127,10 +127,14 @@ The global map (`:8081`) includes:
   source/type/altitude), search, follow-an-aircraft,
   nearest-aircraft readout, range rings around your antenna, a
   day/night terminator overlay, and a METAR weather overlay.
-- **Layout:** settings-type controls live in the **left** hamburger
-  menu (search, filters, layers incl. heatmap kind/detail, watchlist,
-  saved views/share/export/screenshot, settings incl. basemap and
-  icon size, playback). Analysis/stats/informational sections live
+- **Layout:** a left icon rail opens three menus: the hamburger
+  settings menu (search, watchlist, saved views/share/export/
+  screenshot, settings incl. basemap and icon size, playback),
+  a dedicated **Filters** menu (`f` key, badge shows active-filter
+  count), and a dedicated **Layers** menu (`y` key). Filters and
+  Layers are no longer categories inside the hamburger menu; their
+  open/closed state and every control persist in the browser, in
+  saved views, and in share URLs. On mobile they are bottom sheets. Analysis/stats/informational sections live
   in the **right Info window** (receiver/coverage/feed health/traffic
   rhythm, analysis, nearest, stats, recent alerts, legend). It is a
   docked window, not an overlay: the map shrinks beside it, and its
@@ -141,12 +145,27 @@ The global map (`:8081`) includes:
   and clears the orange trail) — no popup covers the map. Live
   status is a **Status** section in the left menu. On small screens
   the right window becomes a bottom sheet.
-- **Rearrangeable menu:** left-menu categories are dragged by their
-  ⠿ dots (mouse or touch); the order is saved in the browser.
-  Filters, layers, settings, panel open-closed state, category
-  order, and map position/zoom are
+- **Rearrangeable menu:** remaining left-menu categories are dragged
+  by their ⠿ dots (mouse or touch); the order is saved in the
+  browser (old saved orders mentioning filters/layers migrate
+  harmlessly). Filters, layers, settings, panel/menu open-closed
+  state, category order, and map position/zoom are
   saved in the browser (`localStorage`) and restored on reload;
   "Reset saved settings" clears them.
+- **Filters menu:** military/emergency/Plane-Alert (+category),
+  watchlist/interesting/rare-first-seen only, typecode list,
+  callsign/operator, registration, hex, squawk, emitter category,
+  ground/airborne, altitude and ground-speed bands, vertical
+  movement (climbing/descending/level), distance-from-receiver and
+  data-age caps, and per-source toggles. Filters compose (AND),
+  with an active count, shown/loaded count, and Clear all.
+- **Layers menu:** trails (length, fade, opacity), labels (content:
+  callsign/registration/type/altitude/combinations; from-zoom),
+  receiver rings and receiver markers separately, terminator,
+  METAR, heatmap, corridors, prediction cone, Plane-Alert badges,
+  watchlist ring, interesting markers, rare/first-seen markers, and
+  marker colour by altitude, aircraft category, or data source
+  (emergencies always red).
 - **Playback and heatmap** from the locally recorded history (see
   History below).
 - **Alerts** to a webhook for watched/interesting aircraft nearby
@@ -230,6 +249,13 @@ history DB and degrades gracefully if history is disabled.
   aircraft enters `ALERT_RADIUS_NM` (needs `ALERT_WEBHOOK_URL`, off
   by default — busy airspace will be chatty);
   `PLANE_ALERT_ENABLE=false` disables fetch and matching entirely.
+  Image fallback chain in the detail panel: Planespotters photo →
+  plane-alert image → Wikipedia lead image for the type/operator
+  (`/api/wikipedia-image`, clearly labelled "not this airframe",
+  with article and image credit/licence links; results including
+  negatives are cached server-side under
+  `data/globalmap/wikipedia-images/`, `WIKIPEDIA_IMAGE_ENABLE=false`
+  disables it, no key needed).
   Data © SDR-Enthusiasts contributors, Open Database License
   (ODbL 1.0); attribution is in the map attribution line.
 - **Icon coverage report** (`/api/icon-coverage`) — typecodes seen
@@ -245,7 +271,8 @@ history DB and degrades gracefully if history is disabled.
 
 - **Keyboard shortcuts** — `/` search, `m` military, `e`
   emergencies, `h` heatmap, `t` trails, `l` labels, `r` rings,
-  `?` help, Ctrl/Cmd+K command palette.
+  `f` filters menu, `y` layers menu, `?` help, Ctrl/Cmd+K command
+  palette.
 - **Saved views** — named map position + filters + layers +
   basemap, stored in the browser. The Dark/Light (CARTO) styles
   need a free CARTO API key in `CARTO_API_KEY` (.env; request at

@@ -441,5 +441,80 @@ class AuditFixesTest(unittest.TestCase):
         self.assertIn("sections[name].isConnected", html)
 
 
+class MenuAndWikipediaTests(unittest.TestCase):
+    def test_filters_layers_own_menus_and_options(self):
+        html = (pathlib.Path(__file__).parent.parent
+                / "globalmap" / "index.html").read_text()
+        # Dedicated menus outside the left category list.
+        self.assertIn('id="menuRail"', html)
+        self.assertIn('id="filtersPanel"', html)
+        self.assertIn('id="layersPanel"', html)
+        self.assertNotIn('data-cat="filters"', html)
+        self.assertNotIn('data-cat="layers"', html)
+        for cid in ("fWatchlist", "fInteresting", "fRare", "fType",
+                    "fCallsign", "fReg", "fHex", "fSquawk", "fEmitter",
+                    "fGsMin", "fGsMax", "fVertical", "fDistMax",
+                    "fAgeMax", "clearFilters", "filterBadge",
+                    "lPlaneAlertBadges", "lWatchlistRing",
+                    "lInterestingMarkers", "lRareMarkers", "lColorMode",
+                    "lLabelMode", "lLabelZoom", "lTrailLength",
+                    "lTrailFade", "lTrailOpacity", "lReceiverMarkers"):
+            self.assertIn('id="%s"' % cid, html)
+            if cid not in ("clearFilters", "filterBadge"):
+                self.assertIn('"%s"' % cid, html.split("CONTROL_IDS =")[1]
+                              .split("];")[0])
+        self.assertIn("filtersOpen", html)
+        self.assertIn("layersOpen", html)
+        self.assertIn('case "f": toggleMenu("filters")', html)
+        self.assertIn('case "y": toggleMenu("layers")', html)
+
+    def test_wikipedia_parse_queries_and_cache(self):
+        payload = {"query": {"pages": [
+            {"index": 2, "title": "Evil",
+             "thumbnail": {"source": "https://evil.example/x.jpg"}},
+            {"index": 1, "title": "Boeing 737",
+             "pageimage": "737.jpg",
+             "thumbnail": {"source":
+                           "https://upload.wikimedia.org/thumb/737.jpg"},
+             "fullurl": "https://en.wikipedia.org/wiki/Boeing_737"}]}}
+        result = app.parse_wikipedia_image(payload, "q")
+        self.assertEqual(result["title"], "Boeing 737")
+        self.assertIn("upload.wikimedia.org", result["image"])
+        self.assertIn("File:737.jpg", result["file"])
+        queries = app.wikipedia_queries(
+            registration="N123", type_name="Boeing 737-800",
+            type_code="B738", operator="Acme Air")
+        self.assertIn('"N123" aircraft', queries[0])
+        self.assertTrue(any("Boeing 737-800" in q for q in queries))
+        with tempfile.TemporaryDirectory() as td:
+            calls = []
+            def fetch(q):
+                calls.append(q)
+                return result if "737-800" in q else None
+            got = app.wikipedia_image(
+                type_name="Boeing 737-800", type_code="B738",
+                fetcher=fetch, cache_dir=td, now=1000)
+            self.assertEqual(got["title"], "Boeing 737")
+            self.assertFalse(got["cached"])
+            again = app.wikipedia_image(
+                type_name="Boeing 737-800", type_code="B738",
+                fetcher=lambda q: self.fail("cache miss"),
+                cache_dir=td, now=2000)
+            self.assertTrue(again["cached"])
+            # Negative cache.
+            self.assertIsNone(app.wikipedia_image(
+                type_code="ZZZZ", fetcher=lambda q: None,
+                cache_dir=td, now=3000))
+            self.assertIsNone(app.wikipedia_image(
+                type_code="ZZZZ",
+                fetcher=lambda q: self.fail("negative cache miss"),
+                cache_dir=td, now=4000))
+            # Fetch failure degrades, not cached as negative.
+            def boom(q):
+                raise OSError("down")
+            self.assertIsNone(app.wikipedia_image(
+                type_code="YYYY", fetcher=boom, cache_dir=td, now=5000))
+
+
 if __name__ == "__main__":
     unittest.main()
