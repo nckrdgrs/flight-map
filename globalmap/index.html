@@ -418,16 +418,23 @@ function esc(v) {
 }
 function safeUrl(u) {
   const str = String(u == null ? "" : u);
-  if (str.startsWith("/") && !str.startsWith("//")) return str;  // local cache
+  // "/\evil.example" resolves cross-origin in browsers.
+  if (str.startsWith("/") && !str.startsWith("//") &&
+      !str.includes("\\")) return str;  // local cache
   try {
     const x = new URL(String(u));
     return (x.protocol === "http:" || x.protocol === "https:") ? x.href : "";
   } catch (e) { return ""; }
 }
 async function getJSON(url) {
-  const r = await fetch(url);
-  if (!r.ok) throw new Error("HTTP " + r.status);
-  return r.json();
+  const ctl = (typeof AbortController !== "undefined")
+    ? new AbortController() : null;
+  const timer = ctl ? setTimeout(() => ctl.abort(), 20000) : null;
+  try {
+    const r = await fetch(url, ctl ? {signal: ctl.signal} : undefined);
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    return await r.json();
+  } finally { if (timer) clearTimeout(timer); }
 }
 function fmtNum(v, digits) {
   return (typeof v === "number" && isFinite(v)) ? v.toFixed(digits || 0) : "—";
@@ -477,7 +484,8 @@ const BASEMAPS = {
 };
 let baseLayer = null;
 function setBasemap(name) {
-  const def = BASEMAPS[name] || BASEMAPS.osm;
+  const def = Object.prototype.hasOwnProperty.call(BASEMAPS, name)
+    ? BASEMAPS[name] : BASEMAPS.osm;
   if (baseLayer) map.removeLayer(baseLayer);
   baseLayer = L.tileLayer(def.url, def.options).addTo(map);
   baseLayer.bringToBack();
@@ -530,6 +538,7 @@ function setupRearrange() {
     handle.addEventListener("pointerdown", ev => {
       if (ev.button !== undefined && ev.button > 0) return;
       ev.preventDefault(); ev.stopPropagation();
+      const dragNext = el.nextElementSibling;
       el.classList.add("cat-dragging");
       try { handle.setPointerCapture(ev.pointerId); } catch (e) {}
       const onMove = mv => {
@@ -544,11 +553,13 @@ function setupRearrange() {
         }
         el.parentNode.appendChild(el);
       };
-      const onUp = () => {
+      const onUp = ev2 => {
         handle.removeEventListener("pointermove", onMove);
         handle.removeEventListener("pointerup", onUp);
         handle.removeEventListener("pointercancel", onUp);
         el.classList.remove("cat-dragging");
+        if (ev2 && ev2.type === "pointercancel" && el.parentNode)
+          el.parentNode.insertBefore(el, dragNext || null);
         saveState();
       };
       handle.addEventListener("pointermove", onMove);
@@ -615,7 +626,7 @@ function restoreState() {
   catch (e) { state = null; }
   if (!state || typeof state !== "object" || Array.isArray(state)) return;
   try {
-    if (state.basemap && BASEMAPS[state.basemap]) {
+    if (state.basemap && Object.prototype.hasOwnProperty.call(BASEMAPS, state.basemap)) {
       settings.basemap = state.basemap;
       $("sBasemap").value = state.basemap;
       setBasemap(state.basemap);
@@ -629,6 +640,7 @@ function restoreState() {
     const controls = (state.controls && typeof state.controls === "object")
       ? state.controls : {};
     for (const [id, value] of Object.entries(controls)) {
+      if (!CONTROL_IDS.includes(id)) continue;
       const el = $(id);
       if (!el) continue;
       if (el.type === "checkbox") el.checked = !!value;
@@ -648,7 +660,8 @@ function restoreState() {
       savedSourceState[s] = !!checked;
       if (sourceBoxes[s]) sourceBoxes[s].checked = !!checked;
     }
-    if (typeof state.panelCollapsed === "boolean")
+    if (typeof state.panelCollapsed === "boolean" &&
+        window.innerWidth > 700)
       $("panel").classList.toggle("collapsed", state.panelCollapsed);
     /* infoCollapsed is new; older saved state only has legendCollapsed
        (the old right-side legend menu) -- migrate it so the right
@@ -657,7 +670,7 @@ function restoreState() {
       ? state.infoCollapsed
       : (typeof state.legendCollapsed === "boolean"
          ? state.legendCollapsed : null);
-    if (infoCollapsed !== null)
+    if (infoCollapsed !== null && window.innerWidth > 700)
       $("infoPanel").classList.toggle("collapsed", infoCollapsed);
     syncRightDock();
     /* statusMinimized in older saved state is ignored: the status
@@ -766,17 +779,53 @@ function iconSizeFor(name, ac) {
   const base = sizes[name] || sizes.fallback || 24;
   return Math.max(8, Math.round(base * settings.iconScale));
 }
+function sanitizeSvg(text) {
+  /* Icons are third-party files injected inline: stripping only
+     <script> left onload/animate/javascript: hrefs executable in
+     the map origin. Parse and remove active content. */
+  try {
+    const doc = new DOMParser().parseFromString(text, "image/svg+xml");
+    const root = doc.documentElement;
+    if (!root || root.tagName.toLowerCase() !== "svg" ||
+        doc.querySelector("parsererror")) return null;
+    const bad = "script,foreignObject,animate,animateTransform," +
+                "animateMotion,set,iframe,object,embed,link,meta,base";
+    root.querySelectorAll(bad).forEach(el => el.remove());
+    root.querySelectorAll("*").forEach(el => {
+      for (const attr of [...el.attributes]) {
+        const name = attr.name.toLowerCase();
+        const val = attr.value.trim().toLowerCase();
+        if (name.startsWith("on") ||
+            ((name === "href" || name === "xlink:href" ||
+              name === "src") &&
+             !(val.startsWith("#") || val.startsWith("data:image/"))) ||
+            (name === "style" && /url\s*\(|expression/.test(val)))
+          el.removeAttribute(attr.name);
+      }
+    });
+    return new XMLSerializer().serializeToString(root);
+  } catch (e) { return null; }
+}
+let iconRefreshTimer = null;
+function scheduleIconRefresh() {
+  /* Coalesce: a full icon pack otherwise rebuilt the ~276-row
+     legend once per arriving icon at startup. */
+  if (iconRefreshTimer) return;
+  iconRefreshTimer = setTimeout(() => {
+    iconRefreshTimer = null;
+    refreshIcons();
+    renderLegend();
+    if (playback.active) renderPlayback();
+  }, 150);
+}
 function ensureIcon(name) {
   if (iconSvgCache.has(name) || iconPending.has(name)) return;
   iconPending.add(name);
   fetch("/icons/" + encodeURIComponent(name) + ".svg")
     .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.text(); })
     .then(text => {
-      /* user-supplied SVG: strip scripts before inline injection */
-      iconSvgCache.set(name, text.replace(/<script[\s\S]*?<\/script>/gi, ""));
-      refreshIcons();
-      renderLegend();
-      if (playback.active) renderPlayback();
+      iconSvgCache.set(name, sanitizeSvg(text));
+      scheduleIconRefresh();
     })
     .catch(() => { iconSvgCache.set(name, null); })
     .finally(() => iconPending.delete(name));
@@ -870,7 +919,6 @@ function renderLegend() {
 async function loadIcons() {
   try {
     iconManifest = await getJSON("/api/icons");
-    for (const name of iconManifest.categories || []) ensureIcon(name);
     for (const name of iconManifest.custom || []) ensureIcon(name);
     ensureIcon("fallback");
     renderLegend();
@@ -1042,7 +1090,16 @@ function detailHtml(ac) {
   return h;
 }
 async function fillDetail(ac, root) {
-  const sect = name => root.querySelector('[data-sect="' + name + '"]');
+  /* Capture section nodes up front: openDetailPanel reuses the
+     same container, so re-querying after an await would write
+     aircraft A's enrichment into aircraft B's panel. Captured
+     nodes are detached on re-open and writes go nowhere. */
+  const sections = {};
+  root.querySelectorAll("[data-sect]").forEach(el => {
+    sections[el.dataset.sect] = el;
+  });
+  const sect = name => (sections[name] && sections[name].isConnected)
+    ? sections[name] : null;
   const hex = encodeURIComponent(ac.hex);
   const flight = String(ac.flight || "").trim();
 
@@ -1147,6 +1204,7 @@ function openAircraftDetail(ac) {
   fillProfile(ac, root);
 }
 function closeAircraftDetail() {
+  pendingSelectedHex = null;
   if (!detailHex && !$("detailPanel").classList.contains("open")) return;
   const hex = detailHex;
   detailHex = null;
@@ -1159,13 +1217,23 @@ function refreshDetailLive() {
   if (!detailHex) return;
   const e = entries.get(detailHex);
   const el = $("detailBody").querySelector('[data-live="pos"]');
-  if (!e || !el) return;
+  if (!el) return;
+  if (!e) {
+    el.textContent = "no longer in view — last shown position may be stale";
+    return;
+  }
   const ac = e.ac;
   const alt = ac.alt_baro === "ground" ? "ground"
     : (typeof ac.alt_baro === "number"
        ? ac.alt_baro.toLocaleString() + " ft" : "—");
   el.textContent = "alt " + alt + " · gs " + fmtNum(ac.gs) +
     " kt · track " + fmtNum(ac.track) + "°";
+  const pred = $("detailBody")
+    .querySelector('[data-sect="prediction"]');
+  if (pred) {
+    const txt = predictionText(ac);
+    if (txt) pred.innerHTML = txt;
+  }
 }
 let selectedHex = null;   // aircraft whose trail is shown on click
 async function refreshSelectedTrail() {
@@ -1210,10 +1278,13 @@ function bboxParam() {
           Math.min(90, b.getNorth()), b.getEast()]
     .map(v => v.toFixed(5)).join(",");
 }
+let aircraftSeq = 0;
 async function refreshAircraft() {
   if (playback.active) return;
+  const seq = ++aircraftSeq;
   try {
     const data = await getJSON("/api/aircraft?bbox=" + bboxParam() + "&limit=10000");
+    if (seq !== aircraftSeq) return;  // stale bbox response
     const seen = new Set();
     const now = Date.now();
     for (const ac of data.aircraft || []) {
@@ -1242,6 +1313,8 @@ async function refreshAircraft() {
       }
     }
     applyFilters();
+    if (pendingSelectedHex && Date.now() > pendingSelectedUntil)
+      pendingSelectedHex = null;   // expired: don't pop open hours later
     if (pendingSelectedHex && entries.has(pendingSelectedHex)) {
       openAircraftDetail(entries.get(pendingSelectedHex).ac);
       pendingSelectedHex = null;
@@ -1577,7 +1650,7 @@ function renderPlayback() {
     if (!best || Math.abs(best.ts - t) > 60) continue;
     const idx = pts.indexOf(best);
     const other = pts[idx + 1] || pts[idx - 1];
-    const ac = {hex: hex, flight: best.flight, r: null, t: null,
+    const ac = {hex: hex, flight: best.flight, r: null, t: best.t || null,
                 alt_baro: (typeof best.alt === "number" ? best.alt : null),
                 track: other ? bearingDeg(best, other) : 0,
                 source: "history", squawk: null, dbFlags: 0};
@@ -1587,6 +1660,8 @@ function renderPlayback() {
       .addTo(playbackLayer);
     marker.on("click", () => {
       detailHex = null;
+      pendingSelectedHex = null;
+      if (selectedHex) clearSelectedTrail(selectedHex);
       openDetailPanel(labelFor(ac),
         '<div class="ac-detail"><b>' + esc(labelFor(ac)) + "</b> " +
         esc(hex.toUpperCase()) + "<br>" + esc(fmtTime(best.ts)) +
@@ -1692,6 +1767,11 @@ map.on("moveend", () => {
 /* ---------- receivers, analysis, watchlist, views, share, export ---------- */
 let receiversList = [];            // [{name,lat,lon,primary}] from /api/config
 let pendingSelectedHex = null;
+let pendingSelectedUntil = 0;
+function setPendingSelected(hex) {
+  pendingSelectedHex = hex || null;
+  pendingSelectedUntil = Date.now() + 120000;
+}
 const VIEWS_KEY = "flightmap-views-v1";
 const CONTROL_IDS = ["fMilitary","fEmergency","fGround","fAltMin","fAltMax",
   "lTrails","lLabels","lRings","lTerminator","lMetar","lHeatmap","heatKind",
@@ -1708,7 +1788,7 @@ function gotoAircraft(hex, lat, lon) {
   if (e) { findAndFollow(e.ac); return; }
   if (typeof lat === "number" && typeof lon === "number")
     map.setView([lat, lon], Math.max(map.getZoom(), 9));
-  if (hex) { setFollow(hex); showSelectedTrail(hex); pendingSelectedHex = hex; }
+  if (hex) { setFollow(hex); showSelectedTrail(hex); setPendingSelected(hex); }
 }
 function listItem(text, onClick, cls) {
   const li = document.createElement("li");
@@ -1786,7 +1866,8 @@ async function refreshCoverage() {
     $("coverageNote").textContent = "30-day max range by bearing" +
       (data.receiver ? " · " + data.receiver : "") +
       (data.points != null ? " · " + data.points + " points" : "") +
-      (data.max_nm != null ? " · max " + fmtNum(data.max_nm, 0) + " nm" : "");
+      (data.max_nm != null ? " · max " + fmtNum(data.max_nm, 0) + " nm" : "") +
+      (data.truncated ? " · sampled (very large history)" : "");
   } catch (e) {
     drawCoverage(null);
     $("coverageNote").textContent = historyOffNote(e);
@@ -1921,9 +2002,13 @@ async function fillVisitorPhoto(hex, img) {
     const data = await getJSON("/api/photo/" + encodeURIComponent(hex));
     const ph = (data.photos || [])[0];
     const thumb = ph && safeUrl(ph.thumbnail);
-    visitorPhotoCache.set(hex, thumb || "");
+    if (thumb) {
+      if (visitorPhotoCache.size >= 200)
+        visitorPhotoCache.delete(visitorPhotoCache.keys().next().value);
+      visitorPhotoCache.set(hex, thumb);
+    }
     if (thumb && img.isConnected) img.src = thumb; else img.remove();
-  } catch (e) { visitorPhotoCache.set(hex, ""); img.remove(); }
+  } catch (e) { img.remove(); }
 }
 async function refreshVisitors() {
   const ul = $("visitorsList");
@@ -2183,8 +2268,13 @@ async function refreshWatchlist() {
   } catch (e) { mutedNote(ul, historyOffNote(e)); }
 }
 async function addWatchlist() {
-  const input = $("watchInput"), entry = input.value.trim();
+  const input = $("watchInput"), entry = input.value.trim().toUpperCase();
   if (!entry) return;
+  if (!/^[A-Z0-9-]{1,16}$/.test(entry)) {
+    $("watchMsg").textContent =
+      "entry must be 1-16 letters, digits or hyphens (hex, registration or callsign)";
+    return;
+  }
   try {
     const r = await fetch("/api/watchlist", {method: "POST",
       headers: {"Content-Type": "application/json"},
@@ -2220,11 +2310,11 @@ function currentControls() {
           view: {lat: c.lat, lon: c.lng, zoom: map.getZoom()},
           controls: controls, sources: sources};
 }
-function applyStateObject(state) {
+function applyStateObject(state, opts) {
   /* Untrusted (saved view / URL): validate every field, never throw. */
   if (!state || typeof state !== "object") return;
   try {
-    if (state.basemap && BASEMAPS[state.basemap]) {
+    if (state.basemap && Object.prototype.hasOwnProperty.call(BASEMAPS, state.basemap)) {
       settings.basemap = state.basemap;
       $("sBasemap").value = state.basemap; setBasemap(state.basemap);
     }
@@ -2270,7 +2360,7 @@ function applyStateObject(state) {
     if ($("lCorridors") && $("lCorridors").checked) refreshCorridors();
     else corridorLayer.clearLayers();
     drawPrediction();
-    saveState();
+    if (!opts || opts.persist !== false) saveState();
   } catch (e) { /* keep current state on any bad field */ }
 }
 function renderSavedViews() {
@@ -2317,20 +2407,24 @@ function updateUrl() {
     p.set("z", String(map.getZoom()));
     p.set("base", settings.basemap);
     p.set("icon", String(Math.round(settings.iconScale * 100)));
-    const flag = (id, key) => { if ($(id) && $(id).checked) p.set(key, "1"); };
+    /* Encode both states explicitly: omitting "off" flags made a
+       share link inherit the recipient's saved filters instead of
+       reproducing the sender's. */
+    const flag = (id, key) => {
+      if ($(id)) p.set(key, $(id).checked ? "1" : "0");
+    };
     flag("fMilitary", "mil"); flag("fEmergency", "emg");
     flag("lTrails", "trails"); flag("lTerminator", "term");
     flag("lMetar", "metar"); flag("lHeatmap", "heat");
     flag("lCorridors", "corr"); flag("lPrediction", "pred");
-    if ($("lLabels") && !$("lLabels").checked) p.set("labels", "0");
-    if ($("lRings") && !$("lRings").checked) p.set("rings", "0");
-    if ($("fGround").value !== "all") p.set("ground", $("fGround").value);
-    if ($("fAltMin").value) p.set("altmin", $("fAltMin").value);
-    if ($("fAltMax").value) p.set("altmax", $("fAltMax").value);
-    if ($("heatKind").value !== "all") p.set("heatKind", $("heatKind").value);
-    if ($("heatDetail").value !== "auto") p.set("heatDetail", $("heatDetail").value);
+    flag("lLabels", "labels"); flag("lRings", "rings");
+    p.set("ground", $("fGround").value);
+    p.set("altmin", $("fAltMin").value);
+    p.set("altmax", $("fAltMax").value);
+    p.set("heatKind", $("heatKind").value);
+    p.set("heatDetail", $("heatDetail").value);
     const off = SOURCES.filter(s => sourceBoxes[s] && !sourceBoxes[s].checked);
-    if (off.length) p.set("srcOff", off.join(","));
+    p.set("srcOff", off.join(","));
     const sel = followHex || selectedHex;
     if (sel) p.set("sel", sel);
     history.replaceState(null, "", location.pathname + location.search + "#" + p.toString());
@@ -2357,6 +2451,7 @@ function parseUrlState() {
   if (p.has("heatDetail")) controls.heatDetail = p.get("heatDetail");
   const sources = {};
   if (p.has("srcOff")) {
+    for (const s of SOURCES) sources[s] = true;
     for (const s of String(p.get("srcOff")).split(",").slice(0, 30))
       if (/^[A-Za-z0-9 _.-]{1,40}$/.test(s)) sources[s] = false;
   }
@@ -2366,10 +2461,13 @@ function parseUrlState() {
     iconScale: p.has("icon") ? (numOrNull(p.get("icon")) || 100) / 100 : undefined};
   if (lat !== null && lon !== null)
     state.view = {lat: lat, lon: lon, zoom: numOrNull(p.get("z"))};
-  applyStateObject(state);
+  /* A share link must not overwrite the recipient's saved state
+     (and a hash without lat/lon must not persist the default
+     centre as their saved view). */
+  applyStateObject(state, {persist: false});
   const sel = p.get("sel");
-  if (sel && /^[0-9a-fA-F]{1,12}$/.test(sel)) {
-    pendingSelectedHex = sel.toLowerCase();
+  if (sel && /^~?[0-9a-fA-F]{1,12}$/.test(sel)) {
+    setPendingSelected(sel.toLowerCase());
     selectedHex = pendingSelectedHex;
   }
   urlReady = true;

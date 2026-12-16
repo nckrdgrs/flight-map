@@ -229,7 +229,7 @@ history DB and degrades gracefully if history is disabled.
   basemap, stored in the browser.
 - **Shareable URL** — view/filters/selected aircraft encoded in
   the URL; "Copy share link" button. URL state wins over saved
-  browser state on load.
+  browser state on load, without overwriting it.
 - **Export** — current aircraft CSV/JSON and history-window CSV
   (`/api/export/aircraft.csv`, `.json`, `/api/export/history.csv`).
   **Screenshot PNG** composites the visible tiles and aircraft

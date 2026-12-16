@@ -1,4 +1,5 @@
 import os
+import pathlib
 import sys
 import tempfile
 import time
@@ -186,6 +187,258 @@ class DetectorTest(unittest.TestCase):
             self.assertIn("ABC123", app.watchlist_all())
         finally:
             app.WATCHLIST_FILE, app._watchlist_ui = old_file, old_ui
+
+
+class AuditFixesTest(unittest.TestCase):
+    """Regressions from the 2026-12-15 post-ship audit."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.hist = app.History(os.path.join(self.tmp.name, "h.db"))
+        self.assertTrue(self.hist.enabled)
+        app.history = self.hist
+        app.aircraft.clear()
+
+    def tearDown(self):
+        app.history = None
+        app.aircraft.clear()
+        self.tmp.cleanup()
+
+    def insert(self, ts, hex_id, lat, lon, military=0, typ="", source="local"):
+        self.hist._conn.execute(
+            "INSERT INTO positions VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (ts, hex_id, lat, lon, 10000, "UAL123", source, military,
+             "1200", 250, typ))
+        self.hist._conn.commit()
+
+    def test_prune_recorder_state_interval_horizon(self):
+        self.hist.record([rec(squawk="1200")], now=1000)
+        self.hist.prune(now=1030)  # inside 60 s interval: kept
+        self.assertIn("abc123", self.hist._last)
+        self.assertEqual(self.hist.record([rec(ts=1030)], now=1030), 0)
+        self.hist.prune(now=1000 + 3600)  # past interval: dropped
+        self.assertEqual(self.hist._last, {})
+        self.assertEqual(self.hist._last_squawk, {})
+
+    def test_nan_dbflags_does_not_lose_batch(self):
+        n = self.hist.record(
+            [rec(hex_id="bad001", dbFlags=float("nan")),
+             rec(hex_id="good01")], now=1000)
+        self.assertEqual(n, 2)
+
+    def test_null_position_rows_do_not_crash_endpoints(self):
+        now = time.time()
+        self.insert(now - 60, "null01", None, None)
+        self.insert(now - 60, "good01", 40.0, -74.0)
+        self.assertEqual(self.hist.coverage(40, -74, days=1)["points"], 1)
+        self.hist.corridors(days=1)
+        self.assertTrue(self.hist.heatmap(frm=now - 3600, to=now)["cells"])
+
+    def test_corridors_axial_bearing_two_way(self):
+        now = time.time()
+        for i in range(20):  # northbound and southbound, same cell
+            self.insert(now - 3000 + i * 10, "n%05d" % i, 40.01, -74.0)
+            self.insert(now - 2900 + i * 10, "n%05d" % i, 40.10, -74.0)
+            self.insert(now - 2800 + i * 10, "s%05d" % i, 40.10, -74.0)
+            self.insert(now - 2700 + i * 10, "s%05d" % i, 40.01, -74.0)
+        self.insert(now - 2600, "e00001", 40.05, -74.10)
+        self.insert(now - 2500, "e00001", 40.05, -73.95)
+        cells = self.hist.corridors(days=1)["cells"]
+        self.assertTrue(cells)
+        bearing = cells[0]["bearing_deg"]
+        self.assertTrue(bearing < 10 or bearing > 170, bearing)
+
+    def test_corridors_cache_keyed_by_days(self):
+        class Fake:
+            def corridors(self, days=7):
+                return {"edges": [], "cells": [], "days": days}
+        old_hist, old_cache = app.history, dict(app._corridor_cache)
+        app.history = Fake()
+        app._corridor_cache.update(at=0.0, days=None, data=None)
+        try:
+            self.assertEqual(app.corridors_cached(days=1)["days"], 1)
+            self.assertEqual(app.corridors_cached(days=90)["days"], 90)
+        finally:
+            app.history = old_hist
+            app._corridor_cache.update(old_cache)
+
+    def test_icon_coverage_case_sum_and_no_live_double_count(self):
+        now = time.time()
+        for typ in ("QQQQ", "QQQQ", "qqqq"):
+            self.insert(now - 60, "abc123", 40.0, -74.0, typ=typ)
+        app.aircraft["abc123"] = rec(ts=now, t="QQQQ")
+        cov = self.hist.icon_coverage(days=1)
+        entry = [m for m in cov["missing"] if m["t"] == "QQQQ"][0]
+        self.assertEqual(entry["count"], 3)
+
+    def test_compact_whole_hours_distinct_aircraft(self):
+        hour = int((time.time() - 8 * 86400) // 3600) * 3600
+        self.insert(hour + 100, "aaa001", 40.0, -74.0)
+        self.insert(hour + 2000, "bbb002", 40.0, -74.0)
+        # Cutoff mid-hour: nothing folded yet.
+        self.assertEqual(
+            self.hist.compact(now=hour + 1800 + 7 * 86400), 0)
+        self.assertEqual(
+            self.hist.compact(now=hour + 3600 + 7 * 86400), 2)
+        row = self.hist._conn.execute(
+            "SELECT reports, aircraft FROM hourly_rollups").fetchone()
+        self.assertEqual(row, (2, 2))
+
+    def test_backup_rotation_mtime_and_same_second(self):
+        old_dir, old_keep = app.HISTORY_BACKUP_DIR, app.HISTORY_BACKUP_KEEP
+        bdir = os.path.join(self.tmp.name, "backups")
+        os.makedirs(bdir)
+        app.HISTORY_BACKUP_DIR, app.HISTORY_BACKUP_KEEP = bdir, 2
+        try:
+            now = time.time()
+            for name, age in (("history-29990101-000000.db", 10000),
+                              ("history-20260101-000000.db", 9000),
+                              ("history-20260102-000000.db", 8000)):
+                fp = os.path.join(bdir, name)
+                pathlib.Path(fp).write_bytes(b"old")
+                os.utime(fp, (now - age, now - age))
+            dest = self.hist.backup(now=now)
+            self.assertTrue(os.path.exists(dest))
+            self.assertTrue(os.path.exists(
+                os.path.join(bdir, "history-20260102-000000.db")))
+            self.assertFalse(os.path.exists(
+                os.path.join(bdir, "history-29990101-000000.db")))
+            app.HISTORY_BACKUP_KEEP = 10
+            dest2 = self.hist.backup(now=now)
+            self.assertNotEqual(dest, dest2)
+            self.assertTrue(os.path.exists(dest))
+            self.assertTrue(os.path.exists(dest2))
+            self.assertGreaterEqual(self.hist.last_backup_time(), now - 5)
+        finally:
+            app.HISTORY_BACKUP_DIR = old_dir
+            app.HISTORY_BACKUP_KEEP = old_keep
+
+    def test_watchlist_registration_matches_alert_and_pass(self):
+        old = (app.RECEIVER_LAT, app.RECEIVER_LON, app._watchlist_ui)
+        app.RECEIVER_LAT, app.RECEIVER_LON = 40.0, -74.0
+        app._watchlist_ui = {"N12345"}
+        try:
+            now = time.time()
+            r = rec(ts=now, lat=41.0, track=180, gs=240, r="N12345")
+            rules = [name for name, _ in app.alert_rules_for(r)]
+            self.assertIn("watchlist", rules)
+            app.aircraft["abc123"] = r
+            passes = app.overhead_passes(now=now)["passes"]
+            self.assertEqual(len(passes), 1)
+            self.assertEqual((passes[0]["lat"], passes[0]["lon"]),
+                             (41.0, -74.0))
+            r["alt_baro"] = "ground"  # taxiing: no pass
+            self.assertEqual(app.overhead_passes(now=now)["passes"], [])
+        finally:
+            app.RECEIVER_LAT, app.RECEIVER_LON, app._watchlist_ui = old
+
+    def test_expire_and_cache_bounds(self):
+        app._prev_squawk["abc123"] = "1200"
+        app._interesting_last[("abc123", "pass")] = 0
+        app.expire(now=time.time() + 100000)
+        self.assertNotIn("abc123", app._prev_squawk)
+        self.assertEqual(app._interesting_last, {})
+        app._cache.clear()
+        try:
+            for i in range(5000):
+                app.cached("k%d" % i, 60, lambda: 1)
+            self.assertLessEqual(len(app._cache), 4096)
+        finally:
+            app._cache.clear()
+
+    def test_extra_receivers_dedup_reserved_zero(self):
+        old = os.environ.get("EXTRA_RECEIVERS")
+        os.environ["EXTRA_RECEIVERS"] = (
+            "local|http://x|40|-74;roof|http://y|41|-73;"
+            "roof|http://z|42|-72;adsbfi|http://w|0|0;"
+            "barn|http://v|0|0")
+        try:
+            out = app._extra_receivers()
+        finally:
+            if old is None:
+                del os.environ["EXTRA_RECEIVERS"]
+            else:
+                os.environ["EXTRA_RECEIVERS"] = old
+        self.assertEqual([r["name"] for r in out], ["roof", "barn"])
+        self.assertIsNone(out[1]["lat"])
+
+    def test_csv_formula_cells_prefixed(self):
+        row = app.Handler._csv_safe(
+            {"flight": "=2+5", "r": "@SUM(1)", "t": "B738", "gs": 250})
+        self.assertEqual(row["flight"], "'=2+5")
+        self.assertEqual(row["r"], "'@SUM(1)")
+        self.assertEqual(row["t"], "B738")
+
+    def test_note_seen_military_sticky_sightings_visitors_latlon(self):
+        now = time.time()
+        self.hist.note_seen([rec(dbFlags=1)], now=now)
+        self.hist.note_seen([rec()], now=now + 10)  # no dbFlags source
+        row = self.hist._conn.execute(
+            "SELECT military, sightings FROM seen_aircraft"
+            " WHERE hex='abc123'").fetchone()
+        self.assertEqual(row, (1, 1))
+        events = self.hist.note_seen(
+            [rec(hex_id="fff001", lat=41.5, lon=-73.5)], now=now + 20)
+        self.assertEqual((events[0]["lat"], events[0]["lon"]),
+                         (41.5, -73.5))
+        vis = self.hist.visitors()
+        self.assertEqual((vis[0]["lat"], vis[0]["lon"]), (41.5, -73.5))
+
+    def test_feed_health_sparkline_cap(self):
+        now = time.time()
+        for i in range(239):
+            self.hist._conn.execute(
+                "INSERT INTO source_samples VALUES (?,?,?,?,?)",
+                (now - 239 + i, "local", 1, 5, ""))
+        self.hist._conn.commit()
+        samples = self.hist.feed_health(hours=1)["sources"]["local"]["samples"]
+        self.assertLessEqual(len(samples), 120)
+
+    def test_watchlist_post_validation(self):
+        import json as json_mod
+        import threading
+        import urllib.error
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        old_file, old_ui = app.WATCHLIST_FILE, app._watchlist_ui
+        app.WATCHLIST_FILE = os.path.join(self.tmp.name, "wl.json")
+        app._watchlist_ui = set()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            def post(body):
+                req = urllib.request.Request(
+                    "http://127.0.0.1:%d/api/watchlist" % port,
+                    data=body, method="POST",
+                    headers={"Content-Type": "application/json"})
+                try:
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        return resp.status
+                except urllib.error.HTTPError as e:
+                    return e.code
+            self.assertEqual(post(b'["ABC123"]'), 400)      # non-dict
+            self.assertEqual(post(b'{"entry": "AB CD"}'), 400)
+            self.assertEqual(post(b'{"entry": "N12345"}'), 200)
+            self.assertIn("N12345", app.watchlist_ui())
+            self.assertEqual(json_mod.loads(
+                pathlib.Path(app.WATCHLIST_FILE).read_text()), ["N12345"])
+        finally:
+            server.shutdown()
+            server.server_close()
+            app.WATCHLIST_FILE, app._watchlist_ui = old_file, old_ui
+
+    def test_frontend_audit_fixes_present(self):
+        html = (pathlib.Path(__file__).parent.parent
+                / "globalmap" / "index.html").read_text()
+        self.assertIn("function sanitizeSvg", html)
+        self.assertIn("applyStateObject(state, {persist: false})", html)
+        self.assertIn("hasOwnProperty.call(BASEMAPS", html)
+        self.assertIn("aircraftSeq", html)
+        self.assertIn("setPendingSelected", html)
+        self.assertIn('flag("lLabels", "labels")', html)
+        self.assertIn("CONTROL_IDS.includes(id)", html)
+        self.assertIn("sections[name].isConnected", html)
 
 
 if __name__ == "__main__":
