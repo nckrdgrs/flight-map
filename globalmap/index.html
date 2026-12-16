@@ -8,11 +8,12 @@
 <style>
   html, body, #map { height: 100%; margin: 0; }
   body { font: 13px system-ui, -apple-system, "Segoe UI", sans-serif; }
-  #status {
-    position: absolute; z-index: 1000; top: 10px; right: 10px;
-    background: rgba(18,22,28,.92); color: #eee; padding: 6px 10px;
-    border-radius: 6px; max-width: min(70vw, 560px); pointer-events: none;
-  }
+  /* Right side is a docked window, not an overlay: the map shrinks
+     beside it (344px open, 48px rail when collapsed). */
+  #map { transition: width .18s ease; }
+  body.right-open #map { width: calc(100% - 344px); }
+  body.right-rail #map { width: calc(100% - 48px); }
+  body.right-open #followbar { left: calc((100% - 344px) / 2); }
   #followbar {
     position: absolute; z-index: 1001; top: 10px; left: 50%;
     transform: translateX(-50%); display: none; align-items: center; gap: 8px;
@@ -59,22 +60,22 @@
   }
   
   #panel { left: 10px; }
-  #infoPanel { right: 10px; top: 52px; max-height: calc(100% - 62px); }
-  #detailPanel { right: 10px; top: 52px; width: 330px; z-index: 1002;
-    max-height: calc(100% - 62px); transform: translateX(calc(100% + 20px));
-    transition: transform .18s ease; visibility: hidden; }
-  #detailPanel.open { transform: none; visibility: visible; }
-  #status { pointer-events: auto; display: flex; align-items: flex-start; gap: 8px; }
-  #statusText { flex: 1; }
-  #status.minimized #statusText { display: none; }
-  #status button { background: #2b6cb0; color: #fff; border: 0; border-radius: 4px;
-    padding: 1px 8px; cursor: pointer; flex: 0 0 auto; }
+  #infoPanel, #detailPanel {
+    position: fixed; right: 0; top: 0; bottom: 0; width: 344px;
+    max-width: 344px; max-height: none; height: 100%;
+    border-radius: 0; border-left: 1px solid #333a44; }
+  #infoPanel.collapsed { width: 48px; }
+  #infoPanel.collapsed .side-head b { display: none; }
+  #infoPanel.collapsed .side-head { justify-content: center; padding: 8px 0; }
+  #detailPanel { display: none; z-index: 1002; }
+  #detailPanel.open { display: block; }
+  body.detail-open #infoPanel { display: none; }
+  #statusText { overflow-wrap: anywhere; }
   .side-panel summary { display: flex; align-items: center; gap: 6px; }
   .side-panel summary .cat-title { flex: 1; }
-  .cat-controls { display: inline-flex; gap: 2px; flex: 0 0 auto; }
-  .cat-controls button { padding: 1px 7px; font-size: 12px; line-height: 1.5; }
-  .cat-handle { cursor: grab; padding: 1px 4px; color: #9aa4b0; user-select: none;
-    touch-action: none; }
+  .cat-handle { cursor: grab; padding: 2px 8px; color: #9aa4b0;
+    user-select: none; -webkit-user-select: none; touch-action: none;
+    font-size: 15px; line-height: 1; flex: 0 0 auto; }
   .cat-handle:active { cursor: grabbing; }
   details.cat-dragging { opacity: .45; }
   .ac-detail img { max-width: 100%; border-radius: 4px; margin-top: 6px; }
@@ -155,16 +156,17 @@
       min-height: 40px; font-size: 15px; }
     .side-panel summary { min-height: 40px; display: flex; align-items: center; }
     .side-panel .list li { min-height: 40px; display: flex; align-items: center; }
-    #infoPanel { top: auto; bottom: 0; left: 0; right: 0; width: auto;
-                 max-width: none; max-height: 55vh; border-radius: 14px 14px 0 0; }
+    /* small screens: right window becomes a bottom sheet, map full width */
+    body.right-open #map, body.right-rail #map { width: 100%; }
+    body.right-open #followbar { left: 50%; }
+    #infoPanel, #detailPanel { top: auto; bottom: 0; left: 0; right: 0;
+                 width: auto; max-width: none; height: auto;
+                 max-height: 55vh; border-radius: 14px 14px 0 0;
+                 border-left: 0; }
+    #detailPanel { max-height: 62vh; z-index: 1003; }
     #infoPanel.collapsed { width: auto; }
-    #detailPanel { top: auto; bottom: 0; left: 0; right: 0; width: auto;
-                   max-width: none; max-height: 62vh; z-index: 1003;
-                   border-radius: 14px 14px 0 0;
-                   transform: translateY(calc(100% + 20px)); }
-    #detailPanel.open { transform: none; }
-    .cat-controls button { min-height: 36px; min-width: 36px; }
-    #status { bottom: 62px; right: 10px; max-width: 86vw; }
+    #infoPanel.collapsed .side-head b { display: block; }
+    .cat-handle { padding: 8px 12px; }
     #followbar { bottom: 112px; }
     #followbar button { min-height: 40px; }
   }
@@ -172,12 +174,16 @@
 </head>
 <body>
 <div id="map"></div>
-<div id="status"><span id="statusText">loading…</span><button id="statusToggle" type="button" aria-label="Minimize status" title="Minimize status">–</button></div>
 <div id="followbar"><span id="followText"></span><button id="stopFollow" type="button">Stop following</button></div>
 
 <div id="panel" class="side-panel">
   <div id="panelHead" class="side-head"><b>Flight map</b><button id="panelToggle" type="button" aria-label="Toggle panel">☰</button></div>
   <div id="panelBody" class="side-body">
+    <details open id="statusSection" data-cat="status">
+      <summary>Status</summary>
+      <div id="statusText">loading…</div>
+    </details>
+
     <details open id="searchSection" data-cat="search">
       <summary>Search</summary>
       <input type="text" id="searchBox" placeholder="callsign / hex / registration">
@@ -287,7 +293,7 @@
         saved in this browser and restored on reload.</div>
       <button id="helpBtn" type="button">Keyboard shortcuts (?)</button>
       <button id="sReset" type="button">Reset saved settings</button>
-      <div class="muted">Drag a category by its ⠿ handle, or use its ↑ ↓ buttons, to rearrange this menu; the order is saved in this browser.</div>
+      <div class="muted">Drag a category by its ⠿ dots to rearrange this menu; the order is saved in this browser.</div>
     </details>
 
     <details id="playbackSection" data-cat="playback">
@@ -504,73 +510,71 @@ function applyLeftOrder(order) {
   for (const el of leftCategories())  // anything the saved order omitted
     if (!seen.has(el.dataset.cat)) body.appendChild(el);
 }
-function moveCategory(el, dir) {
-  const sib = dir < 0 ? el.previousElementSibling : el.nextElementSibling;
-  if (!sib || !sib.dataset || !sib.dataset.cat) return;
-  if (dir < 0) el.parentNode.insertBefore(el, sib);
-  else el.parentNode.insertBefore(sib, el);
-  saveState();
-}
 function setupRearrange() {
+  /* Dots-only drag handle, pointer events so mouse and touch both
+     work (HTML5 drag-and-drop does not fire for touch). */
   for (const el of leftCategories()) {
     const summary = el.querySelector("summary");
-    if (!summary || summary.querySelector(".cat-controls")) continue;
+    if (!summary || summary.querySelector(".cat-handle")) continue;
     const title = document.createElement("span");
     title.className = "cat-title";
     title.textContent = summary.textContent.trim();
     summary.textContent = "";
-    const controls = document.createElement("span");
-    controls.className = "cat-controls";
-    const mk = (label, titleText, fn) => {
-      const b = document.createElement("button");
-      b.type = "button"; b.textContent = label; b.title = titleText;
-      b.setAttribute("aria-label", titleText);
-      b.addEventListener("click", ev => {
-        ev.preventDefault(); ev.stopPropagation(); fn();
-      });
-      return b;
-    };
     const handle = document.createElement("span");
     handle.className = "cat-handle"; handle.textContent = "⠿";
     handle.title = "Drag to rearrange";
-    handle.draggable = true;
+    handle.setAttribute("aria-label", "Drag to rearrange category");
     handle.addEventListener("click", ev => {
       ev.preventDefault(); ev.stopPropagation();
     });
-    handle.addEventListener("dragstart", ev => {
+    handle.addEventListener("pointerdown", ev => {
+      if (ev.button !== undefined && ev.button > 0) return;
+      ev.preventDefault(); ev.stopPropagation();
       el.classList.add("cat-dragging");
-      if (ev.dataTransfer) {
-        ev.dataTransfer.effectAllowed = "move";
-        try { ev.dataTransfer.setData("text/plain", el.dataset.cat); }
-        catch (e) {}
-      }
+      try { handle.setPointerCapture(ev.pointerId); } catch (e) {}
+      const onMove = mv => {
+        for (const sib of leftCategories()) {
+          if (sib === el) continue;
+          const r = sib.getBoundingClientRect();
+          if (mv.clientY < r.top + r.height / 2) {
+            if (el.nextElementSibling !== sib)
+              el.parentNode.insertBefore(el, sib);
+            return;
+          }
+        }
+        el.parentNode.appendChild(el);
+      };
+      const onUp = () => {
+        handle.removeEventListener("pointermove", onMove);
+        handle.removeEventListener("pointerup", onUp);
+        handle.removeEventListener("pointercancel", onUp);
+        el.classList.remove("cat-dragging");
+        saveState();
+      };
+      handle.addEventListener("pointermove", onMove);
+      handle.addEventListener("pointerup", onUp);
+      handle.addEventListener("pointercancel", onUp);
     });
-    handle.addEventListener("dragend", () => {
-      el.classList.remove("cat-dragging");
-      saveState();
-    });
-    controls.appendChild(handle);
-    controls.appendChild(mk("↑", "Move category up", () => moveCategory(el, -1)));
-    controls.appendChild(mk("↓", "Move category down", () => moveCategory(el, 1)));
     summary.appendChild(title);
-    summary.appendChild(controls);
-    el.addEventListener("dragover", ev => {
-      const dragging = document.querySelector("details.cat-dragging");
-      if (!dragging || dragging === el) return;
-      ev.preventDefault();
-      const r = el.getBoundingClientRect();
-      const after = (ev.clientY - r.top) > r.height / 2;
-      el.parentNode.insertBefore(dragging,
-        after ? el.nextElementSibling : el);
-    });
+    summary.appendChild(handle);
   }
 }
-function setStatusMinimized(min) {
-  $("status").classList.toggle("minimized", !!min);
-  const btn = $("statusToggle");
-  btn.textContent = min ? "+" : "–";
-  btn.title = min ? "Expand status" : "Minimize status";
-  btn.setAttribute("aria-label", btn.title);
+function syncRightDock() {
+  /* Right window takes layout space: body class shrinks #map beside
+     it; Leaflet must re-measure after the width transition. */
+  const detail = $("detailPanel").classList.contains("open");
+  const collapsed = $("infoPanel").classList.contains("collapsed");
+  document.body.classList.toggle("detail-open", detail);
+  document.body.classList.toggle("right-open", detail || !collapsed);
+  document.body.classList.toggle("right-rail", !detail && collapsed);
+  if (typeof map !== "undefined" && map.invalidateSize) {
+    requestAnimationFrame(() => map.invalidateSize());
+    setTimeout(() => map.invalidateSize(), 220);
+  }
+}
+function toggleInfoPanel() {
+  $("infoPanel").classList.toggle("collapsed");
+  syncRightDock(); saveState();
 }
 function setStatus(text) { $("statusText").textContent = text; }
 function saveState() {
@@ -583,7 +587,6 @@ function saveState() {
       panelCollapsed: $("panel").classList.contains("collapsed"),
       infoCollapsed: $("infoPanel").classList.contains("collapsed"),
       legendCollapsed: $("infoPanel").classList.contains("collapsed"),
-      statusMinimized: $("status").classList.contains("minimized"),
       leftOrder: leftCategoryOrder(),
       controls: {},
       sources: {}
@@ -656,8 +659,9 @@ function restoreState() {
          ? state.legendCollapsed : null);
     if (infoCollapsed !== null)
       $("infoPanel").classList.toggle("collapsed", infoCollapsed);
-    if (typeof state.statusMinimized === "boolean")
-      setStatusMinimized(state.statusMinimized);
+    syncRightDock();
+    /* statusMinimized in older saved state is ignored: the status
+       box is now a section in the left menu. */
     applyLeftOrder(state.leftOrder);
     const v = state.view;
     if (v && typeof v === "object" &&
@@ -1124,6 +1128,7 @@ function openDetailPanel(title, html) {
   const panel = $("detailPanel");
   panel.classList.add("open");
   panel.setAttribute("aria-hidden", "false");
+  syncRightDock();
   return $("detailBody");
 }
 function openAircraftDetail(ac) {
@@ -1147,6 +1152,7 @@ function closeAircraftDetail() {
   detailHex = null;
   $("detailPanel").classList.remove("open");
   $("detailPanel").setAttribute("aria-hidden", "true");
+  syncRightDock();
   if (hex) clearSelectedTrail(hex);
 }
 function refreshDetailLive() {
@@ -1632,11 +1638,7 @@ $("pbPlay").addEventListener("click", () => {
 
 /* ---------- panel collapse ---------- */
 $("panelToggle").addEventListener("click", () => $("panel").classList.toggle("collapsed"));
-$("infoToggle").addEventListener("click", () => $("infoPanel").classList.toggle("collapsed"));
-$("statusToggle").addEventListener("click", () => {
-  setStatusMinimized(!$("status").classList.contains("minimized"));
-  saveState();
-});
+$("infoToggle").addEventListener("click", toggleInfoPanel);
 $("detailClose").addEventListener("click", closeAircraftDetail);
 $("legendSearch").addEventListener("input", renderLegend);
 
@@ -1664,7 +1666,6 @@ for (const el of document.querySelectorAll(
   el.addEventListener("input", saveState);
 }
 $("panelToggle").addEventListener("click", saveState);
-$("infoToggle").addEventListener("click", saveState);
 /* Only user moves are saved: follow-mode pans, receiver centering and
    view restore set suppressMove and must not overwrite the saved view. */
 map.on("moveend", () => { if (!suppressMove) saveState(); });
@@ -1672,6 +1673,7 @@ if (window.innerWidth <= 700) {
   $("panel").classList.add("collapsed");
   $("infoPanel").classList.add("collapsed");
 }
+syncRightDock();
 
 /* ---------- map movement ---------- */
 let moveTimer = null, layerTimer = null;
@@ -2476,13 +2478,12 @@ function paletteActions() {
     {label: "Toggle METAR", run: () => toggleCheckbox("lMetar")},
     {label: "Toggle terminator", run: () => toggleCheckbox("lTerminator")},
     {label: "Stop following", run: () => setFollow(null)},
-    {label: "Toggle info panel (right)", run: () => {
-      $("infoPanel").classList.toggle("collapsed"); saveState(); }},
+    {label: "Toggle info panel (right)", run: toggleInfoPanel},
     {label: "Toggle settings menu (left)", run: () => {
       $("panel").classList.toggle("collapsed"); saveState(); }},
-    {label: "Minimize/expand status box", run: () => {
-      setStatusMinimized(!$("status").classList.contains("minimized"));
-      saveState(); }},
+    {label: "Show status (left menu)", run: () => {
+      $("panel").classList.remove("collapsed");
+      $("statusSection").open = true; saveState(); }},
     {label: "Close aircraft detail panel", run: closeAircraftDetail},
     {label: "Copy share link", run: copyShareLink},
     {label: "Screenshot PNG", run: takeScreenshot},
@@ -2597,9 +2598,8 @@ function wireNewSections() {
     }
   });
   $("infoHead").addEventListener("click", ev => {
-    if (window.innerWidth <= 700 && ev.target !== $("infoToggle")) {
-      $("infoPanel").classList.toggle("collapsed"); saveState();
-    }
+    if (window.innerWidth <= 700 && ev.target !== $("infoToggle"))
+      toggleInfoPanel();
   });
   renderSavedViews();
   /* 60 s refresh, only while the section is open (cheap otherwise) */

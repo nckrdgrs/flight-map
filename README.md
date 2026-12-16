@@ -131,18 +131,20 @@ The global map (`:8081`) includes:
   menu (search, filters, layers incl. heatmap kind/detail, watchlist,
   saved views/share/export/screenshot, settings incl. basemap and
   icon size, playback). Analysis/stats/informational sections live
-  in the **right Info panel** (receiver/coverage/feed health/traffic
-  rhythm, analysis, nearest, stats, recent alerts, legend), which
-  collapses with its ☰ button for a full-width map. Clicking an
-  aircraft opens a **detail panel** that slides over the Info panel
-  on the right (details, photo, route, datalink, prediction,
-  altitude/speed profile, Follow; ✕ or Esc closes it and clears the
-  orange trail) — no popup covers the map. The status box at the
-  top right minimizes with its – button.
-- **Rearrangeable menu:** left-menu categories can be dragged by
-  their ⠿ handle or moved with their ↑ ↓ buttons; the order is
-  saved in the browser. Filters, layers, settings, panel/status
-  open-closed state, category order, and map position/zoom are
+  in the **right Info window** (receiver/coverage/feed health/traffic
+  rhythm, analysis, nearest, stats, recent alerts, legend). It is a
+  docked window, not an overlay: the map shrinks beside it, and its
+  ☰ button collapses it to a narrow rail. Clicking an aircraft
+  opens its **detail view inside that right window** (replacing the
+  Info content until closed; details, photo, route, datalink,
+  prediction, altitude/speed profile, Follow; ✕ or Esc closes it
+  and clears the orange trail) — no popup covers the map. Live
+  status is a **Status** section in the left menu. On small screens
+  the right window becomes a bottom sheet.
+- **Rearrangeable menu:** left-menu categories are dragged by their
+  ⠿ dots (mouse or touch); the order is saved in the browser.
+  Filters, layers, settings, panel open-closed state, category
+  order, and map position/zoom are
   saved in the browser (`localStorage`) and restored on reload;
   "Reset saved settings" clears them.
 - **Playback and heatmap** from the locally recorded history (see

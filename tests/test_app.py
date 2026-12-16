@@ -934,8 +934,8 @@ class FrontendPersistenceTest(unittest.TestCase):
         html = self.html
         left = html[html.index('id="panel"'):html.index('id="infoPanel"')]
         right = html[html.index('id="infoPanel"'):html.index('id="detailPanel"')]
-        for cat in ("search", "filters", "layers", "watchlist", "views",
-                    "settings", "playback"):
+        for cat in ("status", "search", "filters", "layers", "watchlist",
+                    "views", "settings", "playback"):
             self.assertIn('data-cat="%s"' % cat, left)
         for sect in ("receiverSection", "analysisSection", "nearestSection",
                      "statsSection", "alertsSection", "legendSection"):
@@ -943,8 +943,20 @@ class FrontendPersistenceTest(unittest.TestCase):
             self.assertNotIn('id="%s"' % sect, left)
         self.assertIn("leftOrder: leftCategoryOrder()", html)
         self.assertIn("applyLeftOrder(state.leftOrder)", html)
-        self.assertIn("statusMinimized", html)
-        self.assertIn('id="statusToggle"', html)
+        # status lives in the left menu; no top-right status box
+        self.assertIn('id="statusText"', left)
+        self.assertNotIn('id="statusToggle"', html)
+        self.assertNotIn("setStatusMinimized", html)
+        # right side is a docked window: map shrinks beside it,
+        # detail replaces info content inside the dock
+        self.assertIn("body.right-open #map", html)
+        self.assertIn("body.detail-open #infoPanel", html)
+        self.assertIn("function syncRightDock", html)
+        self.assertIn("map.invalidateSize", html)
+        # rearrange is dots-only pointer drag (mouse + touch)
+        self.assertIn('handle.addEventListener("pointerdown"', html)
+        self.assertNotIn("Move category up", html)
+        self.assertNotIn("cat-controls", html)
         self.assertIn("function openAircraftDetail", html)
         self.assertIn('entry.marker.on("click"', html)
         self.assertNotIn("openPopup", html)
