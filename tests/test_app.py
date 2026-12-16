@@ -964,6 +964,20 @@ class FrontendPersistenceTest(unittest.TestCase):
         # old saved state migrates: legendCollapsed -> info panel
         self.assertIn("state.legendCollapsed", html)
 
+    def test_detail_watchlist_star(self):
+        # Star toggle at top of detail panel: outline/filled,
+        # aria-pressed, hex entry via existing watchlist API,
+        # env entries read-only, race-guarded painting.
+        html = self.html
+        self.assertIn('id="detailStar"', html)
+        self.assertIn('aria-pressed="false"', html)
+        self.assertIn("#detailStar.on svg { fill: #f5b301", html)
+        self.assertIn("function toggleStar(ac)", html)
+        self.assertIn("function starStateFor(ac)", html)
+        self.assertIn("detailHex !== ac.hex", html)
+        self.assertIn('body: JSON.stringify({entry: entry})', html)
+        self.assertIn("read-only here", html)
+
     def test_feature_off_layers_do_not_fetch_or_draw(self):
         # Restored-on METAR/heatmap with the feature disabled used to
         # fetch and draw anyway, with the checkbox disabled.

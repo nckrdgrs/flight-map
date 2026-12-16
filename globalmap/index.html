@@ -82,6 +82,17 @@
   .ac-detail .sect { margin-top: 7px; border-top: 1px solid #333a44; padding-top: 5px; }
   .ac-detail .msgs { max-height: 160px; overflow-y: auto; font-size: 12px; }
   .ac-detail button { margin-top: 7px; }
+  #detailStar { background: none; border: none; cursor: pointer;
+    padding: 2px 4px; margin-left: auto; color: #c9d1d9;
+    line-height: 0; border-radius: 4px; }
+  #detailStar svg { width: 20px; height: 20px; fill: none;
+    stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
+  #detailStar.on { color: #f5b301; }
+  #detailStar.on svg { fill: #f5b301; stroke: #f5b301; }
+  #detailStar:focus-visible { outline: 2px solid #90caf9; }
+  #detailStar:disabled { opacity: .5; cursor: wait; }
+  #starMsg { font-size: 12px; color: #ffb74d; padding: 0 10px; }
+  #starMsg:empty { display: none; }
   .ac-detail a { color: #90caf9; }
   .muted { color: #9aa4b0; font-size: 12px; }
   .list { margin: 4px 0; padding: 0; list-style: none; }
@@ -380,7 +391,8 @@
 </div>
 
 <div id="detailPanel" class="side-panel" aria-hidden="true">
-  <div id="detailHead" class="side-head"><b id="detailTitle">Aircraft</b><button id="detailClose" type="button" aria-label="Close aircraft panel">✕</button></div>
+  <div id="detailHead" class="side-head"><b id="detailTitle">Aircraft</b><button id="detailStar" type="button" aria-pressed="false" title="Add this airframe to the watchlist" aria-label="Add this airframe to the watchlist"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.6l2.47 5.36 5.88.62-4.38 3.98 1.2 5.78L12 16.42l-5.17 2.92 1.2-5.78-4.38-3.98 5.88-.62z"/></svg></button><button id="detailClose" type="button" aria-label="Close aircraft panel">✕</button></div>
+  <div id="starMsg" role="status"></div>
   <div id="detailBody" class="side-body"></div>
 </div>
 
@@ -1188,6 +1200,89 @@ function openDetailPanel(title, html) {
   syncRightDock();
   return $("detailBody");
 }
+/* ----- watchlist star (detail panel) ----- */
+let watchState = null;   // {mine:Set, env:Set} from /api/watchlist
+function watchKeys(ac) {
+  return [ac.hex, ac.r, String(ac.flight || "").trim()]
+    .filter(v => typeof v === "string" && v.trim())
+    .map(v => v.trim().toUpperCase());
+}
+function starStateFor(ac) {
+  if (!watchState) return {on: false, envOnly: false, mine: []};
+  const keys = watchKeys(ac);
+  const mine = keys.filter(k => watchState.mine.has(k));
+  const env = keys.filter(k => watchState.env.has(k));
+  return {on: mine.length > 0 || env.length > 0,
+          envOnly: mine.length === 0 && env.length > 0, mine: mine};
+}
+function paintStar(ac) {
+  const btn = $("detailStar");
+  if (!btn || !ac || detailHex !== ac.hex) return;
+  const st = starStateFor(ac);
+  btn.dataset.hex = ac.hex;
+  btn.classList.toggle("on", st.on);
+  btn.setAttribute("aria-pressed", st.on ? "true" : "false");
+  const label = st.envOnly
+    ? "On the watchlist from server env (read-only here)"
+    : st.on ? "Remove this airframe from the watchlist"
+            : "Add this airframe to the watchlist";
+  btn.title = label;
+  btn.setAttribute("aria-label", label);
+}
+async function ensureWatchState(ac) {
+  if (watchState) { paintStar(ac); return; }
+  try {
+    const data = await getJSON("/api/watchlist");
+    watchState = {
+      mine: new Set((data.watchlist || []).map(x => String(x).toUpperCase())),
+      env: new Set((data.env_watchlist || []).map(x => String(x).toUpperCase()))};
+  } catch (e) { /* star stays outline; toggle will surface errors */ }
+  paintStar(ac);   // no-ops if user already switched aircraft
+}
+async function toggleStar(ac) {
+  const btn = $("detailStar"), msg = $("starMsg");
+  if (!ac || detailHex !== ac.hex || btn.disabled) return;
+  msg.textContent = "";
+  btn.disabled = true;
+  try {
+    if (!watchState) await ensureWatchState(ac);
+    const st = starStateFor(ac);
+    if (st.envOnly) {
+      msg.textContent = "On the watchlist from server env " +
+        "(ALERT_WATCHLIST) — remove it there, it is read-only here.";
+      return;
+    }
+    if (st.on) {
+      for (const entry of st.mine) {
+        const r = await fetch("/api/watchlist?entry=" +
+          encodeURIComponent(entry), {method: "DELETE"});
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        const data = await r.json().catch(() => null);
+        if (data) watchState = {
+          mine: new Set((data.watchlist || []).map(x => String(x).toUpperCase())),
+          env: new Set((data.env_watchlist || []).map(x => String(x).toUpperCase()))};
+      }
+    } else {
+      const entry = String(ac.hex).toUpperCase();
+      const r = await fetch("/api/watchlist", {method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({entry: entry})});
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const data = await r.json().catch(() => null);
+      if (data) watchState = {
+        mine: new Set((data.watchlist || []).map(x => String(x).toUpperCase())),
+        env: new Set((data.env_watchlist || []).map(x => String(x).toUpperCase()))};
+      else if (watchState) watchState.mine.add(entry);
+    }
+    refreshWatchlist();
+  } catch (e) {
+    if (detailHex === ac.hex)
+      msg.textContent = "watchlist update failed: " + e.message;
+  } finally {
+    btn.disabled = false;
+    paintStar(ac);   // guarded: won't paint over another aircraft
+  }
+}
 function openAircraftDetail(ac) {
   if (!ac || !ac.hex) return;
   detailHex = ac.hex;
@@ -1200,6 +1295,10 @@ function openAircraftDetail(ac) {
   }
   const btn = root.querySelector("[data-follow]");
   if (btn) btn.addEventListener("click", () => setFollow(ac.hex));
+  $("starMsg").textContent = "";
+  paintStar(ac);
+  ensureWatchState(ac);
+  $("detailStar").onclick = () => toggleStar(ac);
   fillDetail(ac, root);
   fillProfile(ac, root);
 }
@@ -2241,6 +2340,10 @@ async function refreshWatchlist() {
     const data = await getJSON("/api/watchlist");
     const mine = Array.isArray(data.watchlist) ? data.watchlist : [];
     const env = Array.isArray(data.env_watchlist) ? data.env_watchlist : [];
+    watchState = {mine: new Set(mine.map(x => String(x).toUpperCase())),
+                  env: new Set(env.map(x => String(x).toUpperCase()))};
+    if (detailHex && entries.get(detailHex))
+      paintStar(entries.get(detailHex).ac);
     ul.innerHTML = "";
     if (!mine.length && !env.length)
       ul.appendChild(listItem("watchlist empty — add a hex, registration or callsign", null, "muted"));

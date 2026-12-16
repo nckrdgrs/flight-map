@@ -239,7 +239,11 @@ history DB and degrades gracefully if history is disabled.
   panel; they persist to `data/globalmap/watchlist.json`
   (`WATCHLIST_FILE`) and apply immediately, no restart. Entries
   from `ALERT_WATCHLIST` in `.env` still work and are read-only in
-  the UI. Note: the UI endpoints have no authentication, like the
+  the UI. The aircraft detail panel has a star button at the top:
+  outline when the airframe is not watchlisted, solid gold when it
+  is (matched by hex, registration, or callsign); clicking toggles
+  the airframe's hex entry. Env-sourced entries show filled but
+  explain they must be removed in `.env`. Note: the UI endpoints have no authentication, like the
   rest of this personal LAN map — do not expose globalmap to the
   internet.
 - **Mobile layout** — on narrow screens the left menu, right Info
