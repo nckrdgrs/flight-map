@@ -141,6 +141,25 @@ services:
       # mount below (ICONS_DIR in .env relocates it); no restart
       # needed for new files, just reload the map page.
       CUSTOM_ICONS_DIR: /data/icons
+      # Analysis: interesting-aircraft detector, pass pre-alerts,
+      # rare-visitor window, UI watchlist persistence.
+      INTERESTING_ENABLE: ${INTERESTING_ENABLE:-true}
+      INTERESTING_WEBHOOK: ${INTERESTING_WEBHOOK:-false}
+      PASS_ALERT_ENABLE: ${PASS_ALERT_ENABLE:-false}
+      PASS_ALERT_ETA_MIN: ${PASS_ALERT_ETA_MIN:-10}
+      PASS_ALERT_RADIUS_NM: ${PASS_ALERT_RADIUS_NM:-25}
+      VISITOR_RARE_DAYS: ${VISITOR_RARE_DAYS:-30}
+      WATCHLIST_FILE: ${WATCHLIST_FILE:-/data/watchlist.json}
+      # History rollup compaction + scheduled backups.
+      HISTORY_COMPACT_ENABLE: ${HISTORY_COMPACT_ENABLE:-true}
+      HISTORY_ROLLUP_RETENTION_DAYS: ${HISTORY_ROLLUP_RETENTION_DAYS:-365}
+      HISTORY_BACKUP_ENABLE: ${HISTORY_BACKUP_ENABLE:-true}
+      HISTORY_BACKUP_INTERVAL_H: ${HISTORY_BACKUP_INTERVAL_H:-24}
+      HISTORY_BACKUP_KEEP: ${HISTORY_BACKUP_KEEP:-7}
+      HISTORY_BACKUP_DIR: /data/backups
+      # Extra local receivers (second site/dongle), off by default.
+      EXTRA_RECEIVERS: ${EXTRA_RECEIVERS:-}
+      EXTRA_RECEIVER_POLL_S: ${EXTRA_RECEIVER_POLL_S:-2}
     volumes:
       # SQLite history + photo cache (photos/). The container runs
       # as nobody (uid/gid 65534), so the host directory must be

@@ -154,6 +154,104 @@ The global map (`:8081`) includes:
 - **Stats:** source/health status at `/api/health`, and
   graphs1090/collectd stats on the local tar1090 map (`:8080`).
 
+## Receiver stats, analysis, and ease-of-life
+
+Added 2026-12-15 (see `FEATURE_CHECKLIST.md`). All of it runs on
+data the merger already collects; new recording (sightings, source
+samples, squawk/gs/type per position) auto-migrates the existing
+history DB and degrades gracefully if history is disabled.
+
+**Receiver section** (side panel):
+
+- **Coverage polar plot** — max range heard per 10° bearing sector
+  from local-receiver history (`/api/coverage?days=30`), with a
+  receiver selector when extra receivers are configured. Dead
+  sectors = antenna obstructions.
+- **Receiver stats** — aircraft seen today / 7 days, message rate,
+  current and record max range, ADS-B vs MLAT counts among local
+  aircraft, per-source counts (`/api/receiver-stats`).
+- **Feed health** — per-source uptime % and count sparkline over
+  24 h from minute samples (`/api/feed-health`).
+- **Traffic rhythm** — hourly distinct aircraft, military vs
+  civil, 7 days (`/api/rhythm`); older hours come from rollups.
+
+**Analysis section**:
+
+- **Interesting aircraft** (`/api/interesting`) — heuristic
+  detector: orbiting, racetrack/holding, low-and-slow (<3000 ft,
+  <120 kt), rapid descent (<-3000 ft/min), squawk changes, rare
+  typecodes. Heuristics, not ground truth: a training flight in
+  the pattern will flag. `INTERESTING_WEBHOOK=true` also sends
+  detector and visitor events to the alert webhook.
+- **First-seen / rare visitors** (`/api/visitors`) — hexes and
+  typecodes never seen before, or not seen for `VISITOR_RARE_DAYS`
+  (30), with photo. The first batch after upgrading seeds the
+  sightings table silently instead of logging everything.
+- **Overhead passes** (`/api/passes`) — predicted closest
+  approach + ETA for military/watchlist aircraft assuming straight
+  flight at current track/speed. `PASS_ALERT_ENABLE=true` webhooks
+  a pre-alert inside `PASS_ALERT_RADIUS_NM` / `PASS_ALERT_ETA_MIN`.
+- **Route corridors + deviations** (`/api/corridors`,
+  `/api/deviations`, Corridors layer) — directed grid-cell
+  transitions from recorded tracks; deviation flags live aircraft
+  flying >60° off their cell's dominant heading (either direction
+  of a two-way airway counts as normal). Heuristic: sparse-history
+  areas produce no corridors and no flags.
+- **Icon coverage report** (`/api/icon-coverage`) — typecodes seen
+  recently that still fall back to the `?` icon, ranked by report
+  count, so you know which `<typecode>.svg` files to add next.
+- **Altitude profile** — clicking an aircraft charts altitude and
+  ground speed over its recorded track in the popup.
+- **Prediction cone** (Layers) — 1/5/10-minute projected positions
+  with widening uncertainty for the selected/followed aircraft,
+  straight-line from current track/speed.
+
+**Ease of life**:
+
+- **Keyboard shortcuts** — `/` search, `m` military, `e`
+  emergencies, `h` heatmap, `t` trails, `l` labels, `r` rings,
+  `?` help, Ctrl/Cmd+K command palette.
+- **Saved views** — named map position + filters + layers +
+  basemap, stored in the browser.
+- **Shareable URL** — view/filters/selected aircraft encoded in
+  the URL; "Copy share link" button. URL state wins over saved
+  browser state on load.
+- **Export** — current aircraft CSV/JSON and history-window CSV
+  (`/api/export/aircraft.csv`, `.json`, `/api/export/history.csv`).
+  **Screenshot PNG** composites the visible tiles and aircraft
+  onto a canvas; if the basemap's tiles block cross-origin reads
+  it falls back to aircraft on a blank background and says so.
+- **Watchlist UI** — add/remove alert watchlist entries in the
+  panel; they persist to `data/globalmap/watchlist.json`
+  (`WATCHLIST_FILE`) and apply immediately, no restart. Entries
+  from `ALERT_WATCHLIST` in `.env` still work and are read-only in
+  the UI. Note: the UI endpoints have no authentication, like the
+  rest of this personal LAN map — do not expose globalmap to the
+  internet.
+- **Mobile layout** — on narrow screens the panel becomes a
+  bottom sheet with larger tap targets.
+
+**Data / robustness**:
+
+- **History compaction** — civil positions older than
+  `HISTORY_OTHER_RETENTION_DAYS` are folded into hourly rollups
+  (reports + distinct aircraft per hour/source) kept
+  `HISTORY_ROLLUP_RETENTION_DAYS` (365) instead of being deleted
+  outright, so rhythm/stats survive long after raw civil rows age
+  out. Military raw data is never compacted.
+  `HISTORY_COMPACT_ENABLE=false` restores plain deletion.
+- **Scheduled backups** — online SQLite backup of `history.db` to
+  `data/globalmap/backups/` every `HISTORY_BACKUP_INTERVAL_H`
+  hours (24), keeping the newest `HISTORY_BACKUP_KEEP` (7).
+  Restore: `docker compose stop globalmap`, replace
+  `data/globalmap/history.db` with a backup file (delete any
+  `history.db-wal`/`-shm` alongside), `docker compose up -d
+  globalmap`.
+- **Second receiver** — `EXTRA_RECEIVERS=name|URL|lat|lon;...`
+  adds more local `aircraft.json` sources (another dongle/site),
+  merged at local priority, each with its own range rings and
+  coverage polar. Off by default.
+
 ## Alerts
 
 Alerts are **off by default**. Set `ALERT_WEBHOOK_URL` in `.env` to
@@ -228,8 +326,8 @@ sudo chown -R 65534:65534 data/globalmap
 
 Set `HISTORY_ENABLE=false` to stop recording (playback/heatmap
 then only cover whatever is already stored). The database files
-are git-ignored; back them up by copying `data/globalmap` if you
-care about keeping history.
+are git-ignored; scheduled backups land in
+`data/globalmap/backups/` (see above).
 
 ## Photo cache
 

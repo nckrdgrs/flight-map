@@ -273,7 +273,8 @@ class HistoryTest(unittest.TestCase):
                  "local", 0, "") for i in range(20001)]
         with self.hist._lock:
             self.hist._conn.executemany(
-                "INSERT INTO positions VALUES (?,?,?,?,?,?,?,?,?)", rows)
+                "INSERT INTO positions (ts,hex,lat,lon,alt,flight,source,military,squawk)"
+                " VALUES (?,?,?,?,?,?,?,?,?)", rows)
             self.hist._conn.commit()
         heat = self.hist.heatmap(frm=0, to=2000, cell=1.0)
         self.assertTrue(heat["truncated"])

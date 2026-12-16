@@ -12,12 +12,19 @@ Sources, merged by ICAO hex with freshest-position-wins:
   airplanes - airplanes.live viewport query (AIRPLANES_LIVE_ENABLE)
   adsbfi    - adsb.fi feeder snapshot, 2x/minute, feeder-IP bound
 
-Plus: alerts (webhook), SQLite history/playback/heatmap, METAR proxy,
+Plus: alerts (webhook), SQLite history/playback/heatmap, coverage
+polar, receiver/feed-health stats, traffic rhythm, interesting-
+aircraft detector, first-seen/rare visitor log, route corridors +
+deviation, overhead-pass prediction, watchlist UI, icon coverage
+report, CSV/JSON export, history rollup compaction + scheduled
+backups, extra local receivers, METAR proxy,
 photo (locally cached)/route/aircraft-info enrichment,
 custom per-type SVG icons, Airframes datalink lookup,
 receiver stats. Serves Leaflet map at / and JSON under /api/.
 """
+import csv
 import gzip
+import io
 import json
 import math
 import os
@@ -136,11 +143,78 @@ AIRFRAMES_KEY = os.environ.get("AIRFRAMES_API_KEY", "").strip()
 AIRFRAMES_BASE = os.environ.get("AIRFRAMES_API_BASE",
                                 "https://api.airframes.io/v1").rstrip("/")
 
+# Extra local receivers (second site/dongle): semicolon-separated
+# "name|aircraft.json URL|lat|lon" entries; lat/lon optional (needed
+# for that receiver's rings/coverage). Off unless set.
+def _extra_receivers():
+    out = []
+    for entry in os.environ.get("EXTRA_RECEIVERS", "").split(";"):
+        parts = [x.strip() for x in entry.split("|")]
+        if len(parts) < 2 or not parts[0] or not parts[1]:
+            continue
+        lat = lon = None
+        if len(parts) >= 4:
+            try:
+                lat, lon = float(parts[2]), float(parts[3])
+                if not (math.isfinite(lat) and math.isfinite(lon)
+                        and abs(lat) <= 90 and abs(lon) <= 180):
+                    lat = lon = None
+            except ValueError:
+                lat = lon = None
+        name = re.sub(r"[^A-Za-z0-9_-]", "-", parts[0])[:32]
+        out.append({"name": name, "url": parts[1], "lat": lat, "lon": lon})
+    return out
+
+
+EXTRA_RECEIVERS = _extra_receivers()
+EXTRA_RECEIVER_POLL_S = _env_float("EXTRA_RECEIVER_POLL_S", 2)
+
+# Interesting-aircraft detector + overhead-pass pre-alerts. Detection
+# always runs for the panel; webhook delivery is opt-in.
+INTERESTING_ENABLE = _env_bool("INTERESTING_ENABLE", True)
+INTERESTING_WEBHOOK = _env_bool("INTERESTING_WEBHOOK")
+PASS_ALERT_ENABLE = _env_bool("PASS_ALERT_ENABLE")
+PASS_ALERT_ETA_MIN = _env_float("PASS_ALERT_ETA_MIN", 10)
+PASS_ALERT_RADIUS_NM = _env_float("PASS_ALERT_RADIUS_NM", 25)
+
+# Watchlist entries added in the UI persist here (env entries seed it
+# and stay read-only in the UI).
+WATCHLIST_FILE = os.environ.get("WATCHLIST_FILE", "/data/watchlist.json")
+
+# History compaction: civil positions older than the raw retention are
+# folded into hourly rollups (kept far longer) instead of vanishing.
+HISTORY_COMPACT_ENABLE = _env_bool("HISTORY_COMPACT_ENABLE", True)
+HISTORY_ROLLUP_RETENTION_DAYS = _env_float(
+    "HISTORY_ROLLUP_RETENTION_DAYS", 365)
+# Scheduled history DB backups (sqlite online backup API).
+HISTORY_BACKUP_ENABLE = _env_bool("HISTORY_BACKUP_ENABLE", True)
+HISTORY_BACKUP_DIR = os.environ.get("HISTORY_BACKUP_DIR", "/data/backups")
+HISTORY_BACKUP_INTERVAL_H = _env_float("HISTORY_BACKUP_INTERVAL_H", 24)
+HISTORY_BACKUP_KEEP = int(_env_float("HISTORY_BACKUP_KEEP", 7))
+# First-seen / rare-visitor window.
+VISITOR_RARE_DAYS = _env_float("VISITOR_RARE_DAYS", 30)
+
 START_TIME = time.time()
 
 # Higher wins when two sources report equally fresh positions.
 PRIORITY = {"local": 6, "adsbhub": 5, "flyitaly": 4, "adsblol": 3,
             "airplanes": 3, "adsbfi": 1}
+
+
+def priority_of(source):
+    # Extra local receivers rank with the primary local receiver.
+    if source in PRIORITY:
+        return PRIORITY[source]
+    return 6 if any(r["name"] == source for r in EXTRA_RECEIVERS) else 0
+
+
+def receivers_list():
+    out = [{"name": "local", "lat": RECEIVER_LAT, "lon": RECEIVER_LON,
+            "primary": True}]
+    for r in EXTRA_RECEIVERS:
+        out.append({"name": r["name"], "lat": r["lat"], "lon": r["lon"],
+                    "primary": False})
+    return out
 KEEP = ("hex", "flight", "r", "t", "lat", "lon", "alt_baro", "alt_geom",
         "gs", "track", "baro_rate", "squawk", "category", "dbFlags")
 
@@ -271,6 +345,8 @@ def normalize(payload, source, received_at):
         rec = _clean_fields(row)
         rec.update(hex=hex_id, lat=lat, lon=lon,
                    _pos_time=pos_time, _source=source)
+        if isinstance(row.get("type"), str):
+            rec["_pos_type"] = row["type"].strip().lower()[:24]
         yield hex_id, rec
 
 
@@ -290,7 +366,7 @@ def merge(records):
             old = aircraft.get(hex_id)
             if old is None or rec["_pos_time"] > old["_pos_time"] + 0.5 or (
                     abs(rec["_pos_time"] - old["_pos_time"]) <= 0.5
-                    and PRIORITY[rec["_source"]] > PRIORITY[old["_source"]]):
+                    and priority_of(rec["_source"]) > priority_of(old["_source"])):
                 if old:
                     for k, v in old.items():
                         rec.setdefault(k, v)
@@ -373,6 +449,40 @@ def haversine_nm(lat1, lon1, lat2, lon2):
     return 2 * r * math.asin(min(1.0, math.sqrt(a)))
 
 
+def bearing_deg(lat1, lon1, lat2, lon2):
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dl = math.radians(lon2 - lon1)
+    y = math.sin(dl) * math.cos(p2)
+    x = math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(dl)
+    return (math.degrees(math.atan2(y, x)) + 360) % 360
+
+
+def destination(lat, lon, bearing, dist_nm):
+    d = dist_nm / 3440.065
+    br = math.radians(bearing)
+    p1, l1 = math.radians(lat), math.radians(lon)
+    p2 = math.asin(min(1.0, max(-1.0,
+        math.sin(p1) * math.cos(d)
+        + math.cos(p1) * math.sin(d) * math.cos(br))))
+    l2 = l1 + math.atan2(math.sin(br) * math.sin(d) * math.cos(p1),
+                         math.cos(d) - math.sin(p1) * math.sin(p2))
+    return math.degrees(p2), ((math.degrees(l2) + 540) % 360) - 180
+
+
+def closest_approach(lat, lon, track, gs_kt, rlat, rlon):
+    """(closest_nm, eta_s) for straight-line motion, or (None, None)."""
+    if not (_finite_number(track) and _finite_number(gs_kt) and gs_kt > 10):
+        return None, None
+    dist = haversine_nm(lat, lon, rlat, rlon)
+    brg = bearing_deg(lat, lon, rlat, rlon)
+    rel = math.radians((brg - track + 540) % 360 - 180)
+    along = dist * math.cos(rel)
+    if along <= 0:
+        return None, None  # already past closest approach
+    closest = abs(dist * math.sin(rel))
+    return closest, along / gs_kt * 3600.0
+
+
 def in_bbox(lat, lon, bbox):
     south, west, north, east = bbox
     if not (south <= lat <= north):
@@ -384,6 +494,34 @@ def in_bbox(lat, lon, bbox):
 
 # ---------------------------------------------------------------- alerts
 EMERGENCY_SQUAWKS = {"7500", "7600", "7700"}
+
+_watchlist_ui = None  # lazily loaded set from WATCHLIST_FILE
+
+
+def watchlist_ui():
+    global _watchlist_ui
+    if _watchlist_ui is None:
+        try:
+            with open(WATCHLIST_FILE, encoding="utf-8") as fh:
+                data = json.load(fh)
+            _watchlist_ui = {str(x).strip().upper() for x in data
+                             if str(x).strip()}
+        except Exception:
+            _watchlist_ui = set()
+    return _watchlist_ui
+
+
+def watchlist_all():
+    return ALERT_WATCHLIST | watchlist_ui()
+
+
+def watchlist_save():
+    parent = os.path.dirname(os.path.abspath(WATCHLIST_FILE))
+    os.makedirs(parent, exist_ok=True)
+    tmp = WATCHLIST_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(sorted(watchlist_ui()), fh)
+    os.replace(tmp, WATCHLIST_FILE)
 
 
 def alert_rules_for(rec):
@@ -406,8 +544,8 @@ def alert_rules_for(rec):
     if near and _finite_number(rec.get("dbFlags")) and int(rec["dbFlags"]) & 1:
         out.append(("military",
                     "Military %s (%s) %.0f nm away" % (label, rec.get("t", "?"), dist)))
-    if near and (rec["hex"].upper() in ALERT_WATCHLIST
-                 or flight.upper() in ALERT_WATCHLIST):
+    if near and (rec["hex"].upper() in watchlist_all()
+                 or flight.upper() in watchlist_all()):
         out.append(("watchlist",
                     "Watchlist %s %.0f nm away" % (label, dist)))
     return out
@@ -490,7 +628,7 @@ class History:
                 "CREATE TABLE IF NOT EXISTS positions ("
                 "ts REAL, hex TEXT, lat REAL, lon REAL, alt REAL,"
                 " flight TEXT, source TEXT, military INTEGER DEFAULT 0,"
-                " squawk TEXT DEFAULT '')")
+                " squawk TEXT DEFAULT '', gs REAL, type TEXT DEFAULT '')")
             cols = [r[1] for r in
                     self._conn.execute("PRAGMA table_info(positions)")]
             if "military" not in cols:  # pre-split database
@@ -501,6 +639,40 @@ class History:
                 self._conn.execute(
                     "ALTER TABLE positions ADD COLUMN"
                     " squawk TEXT DEFAULT ''")
+            if "gs" not in cols:  # altitude-profile / analysis columns
+                self._conn.execute(
+                    "ALTER TABLE positions ADD COLUMN gs REAL")
+            if "type" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE positions ADD COLUMN"
+                    " type TEXT DEFAULT ''")
+            for ddl in (
+                "CREATE TABLE IF NOT EXISTS seen_aircraft ("
+                " hex TEXT PRIMARY KEY, first_ts REAL, last_ts REAL,"
+                " type TEXT, flight TEXT, reg TEXT,"
+                " military INTEGER DEFAULT 0, sightings INTEGER DEFAULT 0)",
+                "CREATE TABLE IF NOT EXISTS seen_types ("
+                " type TEXT PRIMARY KEY, first_ts REAL, last_ts REAL,"
+                " sightings INTEGER DEFAULT 0)",
+                "CREATE TABLE IF NOT EXISTS visitor_log ("
+                " ts REAL, hex TEXT, kind TEXT, detail TEXT, type TEXT,"
+                " flight TEXT, reg TEXT, military INTEGER DEFAULT 0)",
+                "CREATE TABLE IF NOT EXISTS source_samples ("
+                " ts REAL, source TEXT, ok INTEGER, count INTEGER,"
+                " error TEXT)",
+                "CREATE TABLE IF NOT EXISTS stats_samples ("
+                " ts REAL, messages_rate REAL, local_count INTEGER,"
+                " tracked INTEGER, max_range_nm REAL)",
+                "CREATE TABLE IF NOT EXISTS hourly_rollups ("
+                " hour REAL, military INTEGER, source TEXT,"
+                " reports INTEGER, aircraft INTEGER,"
+                " PRIMARY KEY (hour, military, source))",
+                "CREATE INDEX IF NOT EXISTS idx_pos_source_ts"
+                " ON positions(source, ts)",
+                "CREATE INDEX IF NOT EXISTS idx_seen_last"
+                " ON seen_aircraft(last_ts)",
+            ):
+                self._conn.execute(ddl)
             self._conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_pos_ts ON positions(ts)")
             self._conn.execute(
@@ -563,11 +735,15 @@ class History:
                          flight if isinstance(flight, str) else "",
                          rec.get("_source") if isinstance(
                              rec.get("_source"), str) else "",
-                         1 if military else 0, squawk))
+                         1 if military else 0, squawk,
+                         rec.get("gs") if _finite_number(
+                             rec.get("gs")) else None,
+                         rec.get("t") if isinstance(
+                             rec.get("t"), str) else ""))
         if rows:
             with self._lock:
                 self._conn.executemany(
-                    "INSERT INTO positions VALUES (?,?,?,?,?,?,?,?,?)", rows)
+                    "INSERT INTO positions VALUES (?,?,?,?,?,?,?,?,?,?,?)", rows)
                 self._conn.commit()
         return len(rows)
 
@@ -599,6 +775,13 @@ class History:
                     deleted += cur.rowcount
                     if cur.rowcount < 20000:
                         break
+            for table, days in (("source_samples", 7),
+                                ("stats_samples", 90),
+                                ("visitor_log", 365)):
+                self._conn.execute(
+                    "DELETE FROM %s WHERE ts < ?" % table,
+                    (now - days * 86400,))
+            self._conn.commit()
             self._conn.execute("PRAGMA optimize")
         return deleted
 
@@ -621,7 +804,8 @@ class History:
             else:
                 clauses.append("(lon >= ? OR lon <= ?)")
                 args += [bbox[1], bbox[3]]
-        sql = ("SELECT ts,hex,lat,lon,alt,flight,source,military"       " FROM positions")
+        sql = ("SELECT ts,hex,lat,lon,alt,flight,source,military,"
+               "squawk,gs,type FROM positions")
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY ts LIMIT ?"
@@ -630,7 +814,8 @@ class History:
             rows = self._conn.execute(sql, args).fetchall()
         return [{"ts": r[0], "hex": r[1], "lat": r[2], "lon": r[3],
                  "alt": r[4], "flight": r[5], "source": r[6],
-                 "military": bool(r[7])} for r in rows]
+                 "military": bool(r[7]), "squawk": r[8] or "",
+                 "gs": r[9], "t": r[10] or ""} for r in rows]
 
     def heatmap(self, bbox=None, frm=None, to=None, cell=0.5,
                 kind="all"):
@@ -679,6 +864,376 @@ class History:
                 "cells": sorted(cells,
                                 key=lambda c: (c["lat"], c["lon"]))}
 
+    # ---- first-seen / rare visitors ----
+    def note_seen(self, records, now=None):
+        """Track hex/type sightings; log first-seen and rare returns.
+
+        Returns visitor events created. A hex/type not seen within
+        VISITOR_RARE_DAYS counts as a rare return. The very first
+        batch after this feature lands would log everything as
+        first-seen, so an empty seen table is seeded silently.
+        """
+        if not self.enabled:
+            return []
+        now = time.time() if now is None else now
+        rare_before = now - VISITOR_RARE_DAYS * 86400
+        events = []
+        with self._lock:
+            seeded = self._conn.execute(
+                "SELECT COUNT(*) FROM seen_aircraft").fetchone()[0] > 0
+            for rec in records:
+                hex_id = rec.get("hex")
+                if not isinstance(hex_id, str) or not hex_id:
+                    continue
+                military = bool(_finite_number(rec.get("dbFlags"))
+                                and int(rec["dbFlags"]) & 1)
+                typ = rec.get("t") if isinstance(rec.get("t"), str) else ""
+                flight = rec.get("flight") if isinstance(
+                    rec.get("flight"), str) else ""
+                reg = rec.get("r") if isinstance(rec.get("r"), str) else ""
+                row = self._conn.execute(
+                    "SELECT first_ts,last_ts FROM seen_aircraft"
+                    " WHERE hex=?", (hex_id,)).fetchone()
+                if row is None:
+                    self._conn.execute(
+                        "INSERT INTO seen_aircraft VALUES (?,?,?,?,?,?,?,1)",
+                        (hex_id, now, now, typ, flight, reg,
+                         1 if military else 0))
+                    if seeded:
+                        events.append((now, hex_id, "first-seen",
+                                       "first time this hex was seen",
+                                       typ, flight, reg, military))
+                else:
+                    if row[1] < rare_before:
+                        events.append(
+                            (now, hex_id, "rare-return",
+                             "not seen for %.0f days"
+                             % ((now - row[1]) / 86400),
+                             typ, flight, reg, military))
+                    self._conn.execute(
+                        "UPDATE seen_aircraft SET last_ts=?,"
+                        " type=CASE WHEN ?<>'' THEN ? ELSE type END,"
+                        " flight=CASE WHEN ?<>'' THEN ? ELSE flight END,"
+                        " reg=CASE WHEN ?<>'' THEN ? ELSE reg END,"
+                        " military=?, sightings=sightings+1 WHERE hex=?",
+                        (now, typ, typ, flight, flight, reg, reg,
+                         1 if military else 0, hex_id))
+                if typ:
+                    trow = self._conn.execute(
+                        "SELECT last_ts FROM seen_types WHERE type=?",
+                        (typ,)).fetchone()
+                    if trow is None:
+                        self._conn.execute(
+                            "INSERT INTO seen_types VALUES (?,?,?,1)",
+                            (typ, now, now))
+                        if seeded:
+                            events.append(
+                                (now, hex_id, "first-type",
+                                 "first %s seen" % typ,
+                                 typ, flight, reg, military))
+                    else:
+                        self._conn.execute(
+                            "UPDATE seen_types SET last_ts=?,"
+                            " sightings=sightings+1 WHERE type=?",
+                            (now, typ))
+            for ts, hex_id, kind, detail, typ, flight, reg, mil in events:
+                self._conn.execute(
+                    "INSERT INTO visitor_log VALUES (?,?,?,?,?,?,?,?)",
+                    (ts, hex_id, kind, detail, typ, flight, reg,
+                     1 if mil else 0))
+            self._conn.commit()
+        return [{"ts": e[0], "hex": e[1], "kind": e[2], "detail": e[3],
+                 "t": e[4], "flight": e[5], "r": e[6],
+                 "military": bool(e[7])} for e in events]
+
+    def visitors(self, limit=50):
+        if not self.enabled:
+            return []
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT ts,hex,kind,detail,type,flight,reg,military"
+                " FROM visitor_log ORDER BY ts DESC LIMIT ?",
+                (int(limit),)).fetchall()
+        return [{"ts": r[0], "hex": r[1], "kind": r[2], "detail": r[3],
+                 "t": r[4] or "", "flight": r[5] or "", "r": r[6] or "",
+                 "military": bool(r[7])} for r in rows]
+
+    def type_sightings(self):
+        if not self.enabled:
+            return {}
+        with self._lock:
+            return {r[0]: {"first_ts": r[1], "last_ts": r[2],
+                           "sightings": r[3]}
+                    for r in self._conn.execute(
+                        "SELECT type,first_ts,last_ts,sightings"
+                        " FROM seen_types")}
+
+    # ---- coverage / rhythm / corridors / icon coverage ----
+    def coverage(self, rlat, rlon, source="local", days=30, sectors=36):
+        out = [{"bearing_deg": round(i * 360 / sectors, 1),
+                "max_nm": 0.0, "count": 0} for i in range(sectors)]
+        points = 0
+        max_nm = 0.0
+        if self.enabled and rlat is not None:
+            since = time.time() - days * 86400
+            with self._lock:
+                rows = self._conn.execute(
+                    "SELECT lat,lon FROM positions"
+                    " WHERE source=? AND ts>=? ORDER BY ts DESC"
+                    " LIMIT 400000", (source, since)).fetchall()
+            for lat, lon in rows:
+                d = haversine_nm(rlat, rlon, lat, lon)
+                idx = int(bearing_deg(rlat, rlon, lat, lon)
+                          / (360 / sectors)) % sectors
+                out[idx]["count"] += 1
+                if d > out[idx]["max_nm"]:
+                    out[idx]["max_nm"] = round(d, 1)
+                max_nm = max(max_nm, d)
+                points += 1
+        return {"sectors": out, "max_nm": round(max_nm, 1),
+                "points": points, "days": days, "source": source}
+
+    def rhythm(self, days=7):
+        """Hourly distinct-aircraft counts, military vs civil.
+
+        Raw positions cover recent days; hourly rollups fill older
+        hours so the chart survives compaction/pruning.
+        """
+        if not self.enabled:
+            return {"buckets": []}
+        since = time.time() - days * 86400
+        buckets = {}
+        with self._lock:
+            for hour, mil, n in self._conn.execute(
+                    "SELECT CAST(ts/3600 AS INTEGER)*3600, military,"
+                    " COUNT(DISTINCT hex) FROM positions WHERE ts>=?"
+                    " GROUP BY 1,2", (since,)):
+                b = buckets.setdefault(hour, {"ts": hour, "military": 0,
+                                              "civil": 0})
+                b["military" if mil else "civil"] = n
+            for hour, mil, n in self._conn.execute(
+                    "SELECT hour, military, SUM(aircraft)"
+                    " FROM hourly_rollups WHERE hour>=? GROUP BY 1,2",
+                    (since,)):
+                b = buckets.setdefault(hour, {"ts": hour, "military": 0,
+                                              "civil": 0})
+                key = "military" if mil else "civil"
+                if not b[key]:  # raw data wins where present
+                    b[key] = n or 0
+        return {"buckets": [buckets[k] for k in sorted(buckets)]}
+
+    def corridors(self, days=7, cell=0.25, limit=300):
+        """Heuristic route corridors: directed transitions between
+        grid cells from recorded tracks, plus dominant heading per
+        busy cell (used for deviation detection)."""
+        if not self.enabled:
+            return {"edges": [], "cells": []}
+        since = time.time() - days * 86400
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT hex,ts,lat,lon FROM positions WHERE ts>=?"
+                " ORDER BY hex,ts LIMIT 600000", (since,)).fetchall()
+        edges = {}
+        cell_dir = {}
+        prev = {}
+        for hex_id, ts, lat, lon in rows:
+            key = (math.floor(lat / cell), math.floor(lon / cell))
+            old = prev.get(hex_id)
+            if old and 0 < ts - old[0] <= 900 and old[1] != key:
+                ekey = (old[1], key)
+                edges[ekey] = edges.get(ekey, 0) + 1
+            if old and 0 < ts - old[0] <= 900:
+                d = haversine_nm(old[2], old[3], lat, lon)
+                if d > 1:
+                    brg = math.radians(bearing_deg(old[2], old[3],
+                                                   lat, lon))
+                    acc = cell_dir.setdefault(key, [0.0, 0.0, 0])
+                    acc[0] += math.sin(brg)
+                    acc[1] += math.cos(brg)
+                    acc[2] += 1
+            prev[hex_id] = (ts, key, lat, lon)
+        top = sorted(edges.items(), key=lambda kv: -kv[1])[:limit]
+        out_edges = [{"from": [(a[0] + 0.5) * cell, (a[1] + 0.5) * cell],
+                      "to": [(b[0] + 0.5) * cell, (b[1] + 0.5) * cell],
+                      "count": n} for (a, b), n in top if n >= 3]
+        cells = []
+        for (la, lo), (sx, cy, n) in cell_dir.items():
+            if n >= 20:
+                cells.append({
+                    "lat": (la + 0.5) * cell, "lon": (lo + 0.5) * cell,
+                    "count": n,
+                    "bearing_deg": round(
+                        (math.degrees(math.atan2(sx, cy)) + 360) % 360, 1),
+                    "cell": cell})
+        return {"edges": out_edges, "cells": cells}
+
+    def icon_coverage(self, days=7):
+        manifest = icons_manifest()
+        custom = set(manifest["custom"])
+        missing = {}
+        unknown = 0
+        covered = 0
+        if self.enabled:
+            since = time.time() - days * 86400
+            with self._lock:
+                rows = self._conn.execute(
+                    "SELECT type, COUNT(*), MAX(ts) FROM positions"
+                    " WHERE ts>=? GROUP BY type", (since,)).fetchall()
+            for typ, n, last in rows:
+                if not typ:
+                    unknown += n
+                elif typ.lower() in custom:
+                    covered += 1
+                else:
+                    missing[typ.upper()] = {"t": typ.upper(), "count": n,
+                                            "last_seen": last}
+        # Live aircraft may carry types history has not recorded yet.
+        with lock:
+            live = list(aircraft.values())
+        for rec in live:
+            typ = rec.get("t")
+            if isinstance(typ, str) and typ and \
+                    typ.lower() not in custom:
+                entry = missing.setdefault(
+                    typ.upper(), {"t": typ.upper(), "count": 0,
+                                  "last_seen": rec["_pos_time"]})
+                entry["count"] += 1
+        return {"missing": sorted(missing.values(),
+                                  key=lambda e: -e["count"]),
+                "covered_count": covered,
+                "unknown_type_count": unknown, "days": days}
+
+    # ---- samples / stats / health ----
+    def sample(self, status, messages_rate, local_count, tracked,
+               max_range_nm, now=None):
+        if not self.enabled:
+            return
+        now = time.time() if now is None else now
+        with self._lock:
+            for name, st in status.items():
+                self._conn.execute(
+                    "INSERT INTO source_samples VALUES (?,?,?,?,?)",
+                    (now, name, 1 if st.get("ok") else 0,
+                     st.get("count") or 0, st.get("error") or ""))
+            self._conn.execute(
+                "INSERT INTO stats_samples VALUES (?,?,?,?,?)",
+                (now, messages_rate, local_count, tracked, max_range_nm))
+            self._conn.commit()
+
+    def feed_health(self, hours=24):
+        since = time.time() - hours * 3600
+        out = {}
+        if self.enabled:
+            with self._lock:
+                rows = self._conn.execute(
+                    "SELECT source,ts,ok,count FROM source_samples"
+                    " WHERE ts>=? ORDER BY ts", (since,)).fetchall()
+            for source, ts, ok, count in rows:
+                entry = out.setdefault(source, {"samples": []})
+                entry["samples"].append({"ts": ts, "ok": bool(ok),
+                                         "count": count})
+            for entry in out.values():
+                samples = entry["samples"]
+                entry["uptime_pct"] = round(
+                    100.0 * sum(1 for x in samples if x["ok"])
+                    / max(1, len(samples)), 1)
+                # Cap sparkline payload: keep every nth sample.
+                step = max(1, len(samples) // 120)
+                entry["samples"] = samples[::step]
+        with lock:
+            status = dict(source_status)
+        for name, st in status.items():
+            entry = out.setdefault(name, {"samples": [],
+                                          "uptime_pct": None})
+            entry.update(ok=bool(st.get("ok")), count=st.get("count"),
+                         error=st.get("error"), at=st.get("at"))
+        return {"sources": out, "hours": hours}
+
+    def receiver_stats_data(self):
+        data = {"aircraft_today": 0, "aircraft_7d": 0,
+                "max_range_record_nm": None, "samples": []}
+        if not self.enabled:
+            return data
+        now = time.time()
+        with self._lock:
+            for key, span in (("aircraft_today", 86400),
+                              ("aircraft_7d", 7 * 86400)):
+                data[key] = self._conn.execute(
+                    "SELECT COUNT(*) FROM seen_aircraft WHERE last_ts>=?",
+                    (now - span,)).fetchone()[0]
+            row = self._conn.execute(
+                "SELECT MAX(max_range_nm) FROM stats_samples").fetchone()
+            if row and row[0]:
+                data["max_range_record_nm"] = round(row[0], 1)
+            data["samples"] = [
+                {"ts": r[0], "messages_rate": r[1], "local_count": r[2],
+                 "tracked": r[3], "max_range_nm": r[4]}
+                for r in self._conn.execute(
+                    "SELECT ts,messages_rate,local_count,tracked,"
+                    "max_range_nm FROM stats_samples WHERE ts>=?"
+                    " ORDER BY ts", (now - 86400,))]
+        step = max(1, len(data["samples"]) // 240)
+        data["samples"] = data["samples"][::step]
+        return data
+
+    # ---- compaction + backup ----
+    def compact(self, now=None):
+        """Fold civil positions past raw retention into hourly rollups,
+        then prune raw rows. Military raw data is never compacted."""
+        if not self.enabled or not HISTORY_COMPACT_ENABLE:
+            return 0
+        now = time.time() if now is None else now
+        cutoff = now - HISTORY_OTHER_RETENTION_DAYS * 86400
+        folded = 0
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT CAST(ts/3600 AS INTEGER)*3600, source, COUNT(*),"
+                " COUNT(DISTINCT hex) FROM positions"
+                " WHERE military=0 AND ts<? GROUP BY 1,2",
+                (cutoff,)).fetchall()
+            for hour, source, reports, planes in rows:
+                self._conn.execute(
+                    "INSERT INTO hourly_rollups VALUES (?,?,?,?,?)"
+                    " ON CONFLICT(hour,military,source) DO UPDATE SET"
+                    " reports=reports+excluded.reports,"
+                    " aircraft=MAX(aircraft,excluded.aircraft)",
+                    (hour, 0, source or "", reports, planes))
+                folded += reports
+            if rows:
+                self._conn.execute(
+                    "DELETE FROM positions WHERE military=0 AND ts<?",
+                    (cutoff,))
+            self._conn.execute(
+                "DELETE FROM hourly_rollups WHERE hour<?",
+                (now - HISTORY_ROLLUP_RETENTION_DAYS * 86400,))
+            self._conn.commit()
+        return folded
+
+    def backup(self, now=None):
+        """Online-backup the DB to HISTORY_BACKUP_DIR, rotate old."""
+        if not self.enabled or not HISTORY_BACKUP_ENABLE:
+            return None
+        now = time.time() if now is None else now
+        os.makedirs(HISTORY_BACKUP_DIR, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now))
+        dest_path = os.path.join(HISTORY_BACKUP_DIR,
+                                 "history-%s.db" % stamp)
+        with self._lock:
+            dest = sqlite3.connect(dest_path)
+            try:
+                self._conn.backup(dest)
+            finally:
+                dest.close()
+        backups = sorted(
+            f for f in os.listdir(HISTORY_BACKUP_DIR)
+            if f.startswith("history-") and f.endswith(".db"))
+        for old in backups[:-max(1, HISTORY_BACKUP_KEEP)]:
+            try:
+                os.remove(os.path.join(HISTORY_BACKUP_DIR, old))
+            except OSError:
+                pass
+        return dest_path
+
     def rows(self):
         if not self.enabled:
             return 0
@@ -697,19 +1252,52 @@ history = None  # created in main(); tests may assign their own
 
 def recorder():
     last_prune = 0
+    last_sample = 0
+    last_backup = 0
     while True:
         time.sleep(5)
         if history is None or not history.enabled:
             continue
         with lock:
             recs = list(aircraft.values())
+            status = dict(source_status)
         try:
             history.record(recs)
-            if time.time() - last_prune > 3600:
-                history.prune()
-                last_prune = time.time()
+            events = history.note_seen(recs)
+            if INTERESTING_WEBHOOK:
+                for ev in events:
+                    _fire_event_alert(ev)
+            now = time.time()
+            if now - last_sample >= 60:
+                st = stats()
+                history.sample(status, st["messages_rate"],
+                               st["local_count"], st["tracked"],
+                               st["max_range_nm"], now=now)
+                last_sample = now
+            if now - last_prune > 3600:
+                history.compact(now=now)
+                history.prune(now=now)
+                last_prune = now
+            if HISTORY_BACKUP_ENABLE and \
+                    now - last_backup >= HISTORY_BACKUP_INTERVAL_H * 3600:
+                history.backup(now=now)
+                last_backup = now
         except Exception as exc:
             print("history record failed: %s" % exc, flush=True)
+
+
+def _fire_event_alert(ev):
+    """Webhook + recent-alerts entry for detector/visitor/pass events."""
+    alert = {"ts": ev.get("ts", time.time()), "hex": ev["hex"],
+             "flight": ev.get("flight", ""), "rule": ev["kind"],
+             "message": ev.get("detail", ev["kind"]),
+             "lat": ev.get("lat"), "lon": ev.get("lon")}
+    with lock:
+        recent_alerts.appendleft(alert)
+    if ALERT_WEBHOOK_URL:
+        threading.Thread(target=send_webhook, args=(alert,),
+                         daemon=True).start()
+    return alert
 
 
 # ---------------------------------------------------------------- sources
@@ -1408,6 +1996,212 @@ def icons_manifest(custom_dir=None):
                             if pack else None)}
 
 
+# ---------------------------------------------------------------- analysis
+_prev_squawk = {}
+_interesting_last = {}
+
+
+def _trail_bearings(pts):
+    out = []
+    for (la1, lo1, _), (la2, lo2, _) in zip(pts, pts[1:]):
+        if haversine_nm(la1, lo1, la2, lo2) > 0.2:
+            out.append(bearing_deg(la1, lo1, la2, lo2))
+    return out
+
+
+def _heading_turn(bearings):
+    total = 0.0
+    for a, b in zip(bearings, bearings[1:]):
+        total += abs((b - a + 540) % 360 - 180)
+    return total
+
+
+def interesting_aircraft(now=None):
+    """Heuristic detector over live aircraft + in-memory trails."""
+    if not INTERESTING_ENABLE:
+        return {"items": [], "error": "INTERESTING_ENABLE=false"}
+    now = time.time() if now is None else now
+    with lock:
+        recs = [dict(r) for r in aircraft.values()]
+        trail_copy = {h: list(pts) for h, pts in trails.items()}
+    type_info = history.type_sightings() if history else {}
+    items = []
+    for rec in recs:
+        kinds = []
+        details = []
+        alt = rec.get("alt_baro")
+        gs = rec.get("gs")
+        airborne = _finite_number(alt) and alt > 0
+        if airborne and alt < 3000 and _finite_number(gs) and 30 < gs < 120:
+            kinds.append("low-and-slow")
+            details.append("%.0f ft at %.0f kt" % (alt, gs))
+        rate = rec.get("baro_rate")
+        if _finite_number(rate) and rate < -3000:
+            kinds.append("rapid-descent")
+            details.append("descending %.0f ft/min" % -rate)
+        squawk = str(rec.get("squawk") or "")
+        prev = _prev_squawk.get(rec["hex"])
+        if prev and squawk and prev != squawk:
+            kinds.append("squawk-change")
+            details.append("squawk %s -> %s" % (prev, squawk))
+        if squawk:
+            _prev_squawk[rec["hex"]] = squawk
+        pts = [pt for pt in trail_copy.get(rec["hex"], [])
+               if now - pt[2] <= 1800]
+        if len(pts) >= 6:
+            bearings = _trail_bearings(pts)
+            turn = _heading_turn(bearings)
+            lats = [pt[0] for pt in pts]
+            lons = [pt[1] for pt in pts]
+            span_nm = haversine_nm(min(lats), min(lons),
+                                   max(lats), max(lons))
+            if turn >= 270 and span_nm < 25:
+                kinds.append("orbiting")
+                details.append("%.0f deg of turn within %.0f nm"
+                               % (turn, span_nm))
+            elif turn >= 300 and span_nm < 60:
+                kinds.append("racetrack")
+                details.append("repeated reversals over %.0f nm" % span_nm)
+        typ = rec.get("t")
+        if isinstance(typ, str) and typ and typ in type_info:
+            info = type_info[typ]
+            if info["sightings"] <= 3 or \
+                    now - info["first_ts"] < 86400:
+                kinds.append("rare-type")
+                details.append("%s seen %d time(s) in records"
+                               % (typ, info["sightings"]))
+        if kinds:
+            items.append({
+                "hex": rec["hex"], "flight": rec.get("flight", ""),
+                "r": rec.get("r", ""), "t": typ or "",
+                "lat": rec["lat"], "lon": rec["lon"],
+                "alt_baro": alt, "gs": gs, "kinds": kinds,
+                "detail": "; ".join(details), "source": rec["_source"],
+                "military": bool(_finite_number(rec.get("dbFlags"))
+                                 and int(rec["dbFlags"]) & 1)})
+    if INTERESTING_WEBHOOK:
+        for item in items:
+            key = (item["hex"], ",".join(item["kinds"]))
+            if now - _interesting_last.get(key, 0) >= ALERT_COOLDOWN_S:
+                _interesting_last[key] = now
+                _fire_event_alert({
+                    "ts": now, "hex": item["hex"],
+                    "flight": item["flight"], "kind": "interesting",
+                    "detail": "Interesting %s: %s" % (
+                        item["flight"] or item["hex"].upper(),
+                        item["detail"]),
+                    "lat": item["lat"], "lon": item["lon"]})
+    return {"items": sorted(items, key=lambda i: -len(i["kinds"]))}
+
+
+def overhead_passes(now=None):
+    """Predicted closest approach for military/watchlist aircraft."""
+    now = time.time() if now is None else now
+    out = []
+    if RECEIVER_LAT is None:
+        return {"passes": [], "error": "receiver position not set"}
+    watch = watchlist_all()
+    with lock:
+        recs = [dict(r) for r in aircraft.values()]
+    for rec in recs:
+        military = bool(_finite_number(rec.get("dbFlags"))
+                        and int(rec["dbFlags"]) & 1)
+        flight = rec.get("flight") or ""
+        watched = rec["hex"].upper() in watch or flight.upper() in watch
+        if not (military or watched):
+            continue
+        closest, eta = closest_approach(
+            rec["lat"], rec["lon"], rec.get("track"), rec.get("gs"),
+            RECEIVER_LAT, RECEIVER_LON)
+        if closest is None or eta > 3600:
+            continue
+        entry = {"hex": rec["hex"], "flight": flight,
+                 "t": rec.get("t", ""), "military": military,
+                 "watchlist": watched,
+                 "distance_nm": round(haversine_nm(
+                     RECEIVER_LAT, RECEIVER_LON, rec["lat"], rec["lon"]), 1),
+                 "closest_nm": round(closest, 1), "eta_s": round(eta),
+                 "alt_baro": rec.get("alt_baro"), "gs": rec.get("gs")}
+        out.append(entry)
+        if PASS_ALERT_ENABLE and closest <= PASS_ALERT_RADIUS_NM \
+                and eta <= PASS_ALERT_ETA_MIN * 60:
+            key = (rec["hex"], "pass")
+            if now - _interesting_last.get(key, 0) >= ALERT_COOLDOWN_S:
+                _interesting_last[key] = now
+                _fire_event_alert({
+                    "ts": now, "hex": rec["hex"], "flight": flight,
+                    "kind": "overhead-pass",
+                    "detail": "%s predicted %.0f nm from receiver in "
+                              "%.0f min" % (flight or rec["hex"].upper(),
+                                            closest, eta / 60),
+                    "lat": rec["lat"], "lon": rec["lon"]})
+    return {"passes": sorted(out, key=lambda e: e["eta_s"])}
+
+
+_corridor_cache = {"at": 0.0, "data": None}
+
+
+def corridors_cached(days=7):
+    if _corridor_cache["data"] is None or \
+            time.time() - _corridor_cache["at"] > 900:
+        _corridor_cache["data"] = history.corridors(days=days) \
+            if history else {"edges": [], "cells": []}
+        _corridor_cache["at"] = time.time()
+    return _corridor_cache["data"]
+
+
+def deviations():
+    """Live aircraft flying against their cell's dominant heading."""
+    data = corridors_cached()
+    cells = {(round(c["lat"], 3), round(c["lon"], 3)): c
+             for c in data["cells"]}
+    cell = data["cells"][0]["cell"] if data["cells"] else 0.25
+    out = []
+    with lock:
+        recs = [dict(r) for r in aircraft.values()]
+    for rec in recs:
+        if not _finite_number(rec.get("track")):
+            continue
+        key = (round((math.floor(rec["lat"] / cell) + 0.5) * cell, 3),
+               round((math.floor(rec["lon"] / cell) + 0.5) * cell, 3))
+        info = cells.get(key)
+        if not info:
+            continue
+        diff = abs((rec["track"] - info["bearing_deg"] + 540) % 360 - 180)
+        # Opposite direction on a two-way airway is normal.
+        diff = min(diff, abs(diff - 180))
+        if diff > 60:
+            out.append({"hex": rec["hex"],
+                        "flight": rec.get("flight", ""),
+                        "t": rec.get("t", ""), "lat": rec["lat"],
+                        "lon": rec["lon"], "track": rec["track"],
+                        "expected_bearing": info["bearing_deg"],
+                        "detail": "track %.0f vs corridor %.0f/%.0f "
+                                  "(%d reports)" % (
+                                      rec["track"], info["bearing_deg"],
+                                      (info["bearing_deg"] + 180) % 360,
+                                      info["count"])})
+    return {"items": out}
+
+
+def receiver_stats():
+    base = stats()
+    extra = history.receiver_stats_data() if history else {}
+    local_by_type = {}
+    with lock:
+        recs = list(aircraft.values())
+    for rec in recs:
+        if rec["_source"] == "local" or priority_of(rec["_source"]) == 6:
+            kind = rec.get("_pos_type") or "unknown"
+            bucket = ("mlat" if "mlat" in kind else
+                      "adsb" if "adsb" in kind else kind)
+            local_by_type[bucket] = local_by_type.get(bucket, 0) + 1
+    base.update(extra)
+    base["local_by_type"] = local_by_type
+    base["receivers"] = receivers_list()
+    return base
+
+
 # ---------------------------------------------------------------- snapshot/stats
 def snapshot(bbox=None, limit=3000):
     expire()
@@ -1463,9 +2257,11 @@ def stats():
     max_range = None
     for r in rows:
         by_source[r["_source"]] = by_source.get(r["_source"], 0) + 1
-        if r["_source"] == "local" and RECEIVER_LAT is not None:
-            d = haversine_nm(RECEIVER_LAT, RECEIVER_LON, r["lat"], r["lon"])
-            max_range = d if max_range is None else max(max_range, d)
+        for rcv in receivers_list():
+            if r["_source"] == rcv["name"] and rcv["lat"] is not None:
+                d = haversine_nm(rcv["lat"], rcv["lon"],
+                                 r["lat"], r["lon"])
+                max_range = d if max_range is None else max(max_range, d)
     rate = None
     if STATS_URL:
         try:
@@ -1496,6 +2292,7 @@ def stats():
 def config():
     return {
         "receiver": {"lat": RECEIVER_LAT, "lon": RECEIVER_LON},
+        "receivers": receivers_list(),
         "features": {
             "history": bool(history and history.enabled),
             # Alerts are always recorded for /api/alerts + the panel;
@@ -1508,6 +2305,10 @@ def config():
             "icons": True,
             "route": True,
             "airframes": bool(AIRFRAMES_KEY),
+            "interesting": INTERESTING_ENABLE,
+            "watchlist_ui": True,
+            "backup": HISTORY_BACKUP_ENABLE,
+            "compaction": HISTORY_COMPACT_ENABLE,
         },
         "sources_enabled": sorted(source_status.keys()),
     }
@@ -1624,6 +2425,60 @@ class Handler(BaseHTTPRequestHandler):
             pts = history.query(frm=frm, to=to, hex_id=hex_id,
                                 limit=10000) if history else []
             self.send_json({"hex": hex_id.lower(), "points": pts})
+        elif path == "/api/coverage":
+            days = min(365.0, max(1.0, float(qs.get("days", ["30"])[0])))
+            name = qs.get("receiver", ["local"])[0]
+            rcv = next((r for r in receivers_list()
+                        if r["name"] == name), None)
+            if rcv is None:
+                self.send_json({"error": "unknown receiver"}, 404)
+            elif history is None or not history.enabled:
+                self.send_json({"receiver": name, "sectors": [],
+                                "error": "history disabled"})
+            else:
+                data = history.coverage(rcv["lat"], rcv["lon"],
+                                        source=name, days=days)
+                data["receiver"] = name
+                self.send_json(data)
+        elif path == "/api/receiver-stats":
+            self.send_json(receiver_stats())
+        elif path == "/api/feed-health":
+            hours = min(168.0, max(1.0, float(qs.get("hours", ["24"])[0])))
+            self.send_json(history.feed_health(hours) if history
+                           else {"sources": {}})
+        elif path == "/api/rhythm":
+            days = min(90.0, max(1.0, float(qs.get("days", ["7"])[0])))
+            self.send_json(history.rhythm(days) if history
+                           else {"buckets": []})
+        elif path == "/api/interesting":
+            self.send_json(interesting_aircraft())
+        elif path == "/api/visitors":
+            limit = min(500, max(1, int(qs.get("limit", ["50"])[0])))
+            self.send_json({"visitors": history.visitors(limit)
+                            if history else []})
+        elif path == "/api/corridors":
+            days = min(90.0, max(1.0, float(qs.get("days", ["7"])[0])))
+            self.send_json(corridors_cached(days))
+        elif path == "/api/deviations":
+            self.send_json(deviations())
+        elif path == "/api/passes":
+            self.send_json(overhead_passes())
+        elif path == "/api/icon-coverage":
+            days = min(90.0, max(1.0, float(qs.get("days", ["7"])[0])))
+            self.send_json(history.icon_coverage(days) if history
+                           else {"missing": []})
+        elif path == "/api/watchlist":
+            self.send_json({"watchlist": sorted(watchlist_ui()),
+                            "env_watchlist": sorted(ALERT_WATCHLIST)})
+        elif path == "/api/export/aircraft.json":
+            self.send_body(json.dumps(snapshot(parse_bbox(qs), 20000)),
+                           "application/json", 200,
+                           {"Content-Disposition":
+                            "attachment; filename=aircraft.json"})
+        elif path == "/api/export/aircraft.csv":
+            self.send_csv_aircraft(qs)
+        elif path == "/api/export/history.csv":
+            self.send_csv_history(qs)
         elif path == "/api/icons":
             self.send_json(icons_manifest())
         elif path.startswith("/icons/") and path.endswith(".svg"):
@@ -1680,6 +2535,77 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_airframes(path, qs)
         else:
             self.send_body("not found", "text/plain", 404)
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        path = parsed.path.rstrip("/") or "/"
+        try:
+            length = min(65536, int(self.headers.get("Content-Length", 0)))
+            body = json.loads(self.rfile.read(length) or b"{}")
+        except Exception:
+            self.send_json({"error": "bad JSON body"}, 400)
+            return
+        if path == "/api/watchlist":
+            entry = str(body.get("entry", "")).strip().upper()
+            if not entry or len(entry) > 16:
+                self.send_json({"error": "bad entry"}, 400)
+                return
+            watchlist_ui().add(entry)
+            try:
+                watchlist_save()
+            except Exception as exc:
+                self.send_json({"error": "save failed: %s" % exc}, 500)
+                return
+            self.send_json({"watchlist": sorted(watchlist_ui()),
+                            "env_watchlist": sorted(ALERT_WATCHLIST)})
+        else:
+            self.send_body("not found", "text/plain", 404)
+
+    def do_DELETE(self):
+        parsed = urlparse(self.path)
+        path = parsed.path.rstrip("/") or "/"
+        qs = parse_qs(parsed.query)
+        if path == "/api/watchlist":
+            entry = qs.get("entry", [""])[0].strip().upper()
+            watchlist_ui().discard(entry)
+            try:
+                watchlist_save()
+            except Exception as exc:
+                self.send_json({"error": "save failed: %s" % exc}, 500)
+                return
+            self.send_json({"watchlist": sorted(watchlist_ui()),
+                            "env_watchlist": sorted(ALERT_WATCHLIST)})
+        else:
+            self.send_body("not found", "text/plain", 404)
+
+    def send_csv_aircraft(self, qs):
+        data = snapshot(parse_bbox(qs), 20000)["aircraft"]
+        buf = io.StringIO()
+        fields = ["hex", "flight", "r", "t", "lat", "lon", "alt_baro",
+                  "gs", "track", "baro_rate", "squawk", "category",
+                  "dbFlags", "source", "age_s"]
+        writer = csv.DictWriter(buf, fieldnames=fields,
+                                extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(data)
+        self.send_body(buf.getvalue(), "text/csv", 200,
+                       {"Content-Disposition":
+                        "attachment; filename=aircraft.csv"})
+
+    def send_csv_history(self, qs):
+        frm, to = self.time_range(qs)
+        points = history.query(bbox=parse_bbox(qs), frm=frm, to=to,
+                               limit=50000) if history else []
+        buf = io.StringIO()
+        fields = ["ts", "hex", "flight", "t", "lat", "lon", "alt", "gs",
+                  "squawk", "source", "military"]
+        writer = csv.DictWriter(buf, fieldnames=fields,
+                                extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(points)
+        self.send_body(buf.getvalue(), "text/csv", 200,
+                       {"Content-Disposition":
+                        "attachment; filename=history.csv"})
 
     def handle_photo_image(self, path):
         hex_id = urllib.parse.unquote(path.split("/")[-2])
@@ -1785,6 +2711,11 @@ def main():
         print("FIA_API_KEY not set; FlyItalyADSB source disabled", flush=True)
     if ADSBHUB_ENABLE:
         threads.append(threading.Thread(target=adsbhub_stream, daemon=True))
+    for rcv in EXTRA_RECEIVERS:
+        threads.append(threading.Thread(
+            target=poller,
+            args=(rcv["name"], rcv["url"], EXTRA_RECEIVER_POLL_S),
+            daemon=True))
     for enabled, name, base, interval, headers in (
             (ADSB_LOL_ENABLE, "adsblol", "https://api.adsb.lol",
              ADSB_LOL_POLL_S,
