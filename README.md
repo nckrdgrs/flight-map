@@ -194,7 +194,7 @@ history DB and degrades gracefully if history is disabled.
 - **Interesting aircraft** (`/api/interesting`) — heuristic
   detector: orbiting, racetrack/holding, low-and-slow (<3000 ft,
   <120 kt), rapid descent (<-3000 ft/min), squawk changes, rare
-  typecodes. Heuristics, not ground truth: a training flight in
+  typecodes, and Plane-Alert-listed aircraft. Heuristics, not ground truth: a training flight in
   the pattern will flag. `INTERESTING_WEBHOOK=true` also sends
   detector and visitor events to the alert webhook.
 - **First-seen / rare visitors** (`/api/visitors`) — hexes and
@@ -211,6 +211,27 @@ history DB and degrades gracefully if history is disabled.
   flying >60° off their cell's dominant heading (either direction
   of a two-way airway counts as normal). Heuristic: sparse-history
   areas produce no corridors and no flags.
+- **Plane-Alert** (`/api/plane-alert`) — the
+  [SDR-Enthusiasts plane-alert-db](https://github.com/sdr-enthusiasts/plane-alert-db)
+  list of ~17,659 interesting aircraft in 54 categories (governments,
+  dictators, police, historic, oddballs), plus the PIA list and
+  experimental `plane_images.csv` links. Fetched from GitHub daily
+  (`PLANE_ALERT_REFRESH_H`) and cached in
+  `data/globalmap/plane-alert/`; a failed fetch keeps serving the
+  stale cache, and the CSVs are never committed to this repo.
+  Listed aircraft get a gold ring + `!` badge (composes with the
+  altitude/military/emergency colours and the white local ring),
+  a **Plane-Alert only** filter and category picker in Filters, a
+  "Plane-Alert in view" list in Analysis, category/tags/operator/
+  link in the detail panel (image shown when Planespotters has no
+  photo), and a `plane-alert` kind in the interesting detector.
+  `PLANE_ALERT_CATEGORIES=Dictator Alert,Police Forces` allowlists
+  categories; `PLANE_ALERT_ALERT_ENABLE=true` webhooks when a listed
+  aircraft enters `ALERT_RADIUS_NM` (needs `ALERT_WEBHOOK_URL`, off
+  by default — busy airspace will be chatty);
+  `PLANE_ALERT_ENABLE=false` disables fetch and matching entirely.
+  Data © SDR-Enthusiasts contributors, Open Database License
+  (ODbL 1.0); attribution is in the map attribution line.
 - **Icon coverage report** (`/api/icon-coverage`) — typecodes seen
   recently that still fall back to the `?` icon, ranked by report
   count, so you know which `<typecode>.svg` files to add next.
@@ -489,6 +510,13 @@ Notes and caveats:
   can be stale or wrong; treat it as a hint, not ground truth.
 - **METAR:** weather data from aviationweather.gov (NOAA), gated by
   `METAR_ENABLE`.
+- **Plane-Alert:** interesting-aircraft list from
+  SDR-Enthusiasts plane-alert-db, © its contributors, made
+  available under the Open Database License (ODbL 1.0), contents
+  under the Database Contents License. Fetched at runtime and
+  cached locally, not redistributed with this repo; keep the
+  attribution line. Image links are experimental upstream and
+  credit belongs to the image hosts/photographers.
 - **Airframes:** `AIRFRAMES_API_KEY` is optional and defensive —
   enrichment only, never a position source, and the map works
   without it.

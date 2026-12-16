@@ -20,6 +20,7 @@ report, CSV/JSON export, history rollup compaction + scheduled
 backups, extra local receivers, METAR proxy,
 photo (locally cached)/route/aircraft-info enrichment,
 custom per-type SVG icons, Airframes datalink lookup,
+SDR-Enthusiasts plane-alert-db interesting-aircraft list,
 receiver stats. Serves Leaflet map at / and JSON under /api/.
 """
 import csv
@@ -203,6 +204,32 @@ HISTORY_BACKUP_KEEP = int(_env_float("HISTORY_BACKUP_KEEP", 7))
 # First-seen / rare-visitor window.
 VISITOR_RARE_DAYS = _env_float("VISITOR_RARE_DAYS", 30)
 
+# SDR-Enthusiasts plane-alert-db: community list of interesting
+# aircraft (ODbL 1.0; see README). One CSV fetch a day from GitHub,
+# cached under /data; on by default, PLANE_ALERT_ENABLE=false stops
+# both the fetch and all matching. Webhook alerts for listed
+# aircraft are separate opt-in (PLANE_ALERT_ALERT_ENABLE).
+PLANE_ALERT_ENABLE = _env_bool("PLANE_ALERT_ENABLE", True)
+PLANE_ALERT_BASE = ("https://raw.githubusercontent.com/"
+                    "sdr-enthusiasts/plane-alert-db/main/")
+PLANE_ALERT_URL = (os.environ.get("PLANE_ALERT_URL", "").strip()
+                   or PLANE_ALERT_BASE + "plane-alert-db.csv")
+PLANE_ALERT_IMAGES_ENABLE = _env_bool("PLANE_ALERT_IMAGES_ENABLE", True)
+PLANE_ALERT_IMAGES_URL = (os.environ.get(
+    "PLANE_ALERT_IMAGES_URL", "").strip()
+    or PLANE_ALERT_BASE + "plane_images.csv")
+PLANE_ALERT_PIA_ENABLE = _env_bool("PLANE_ALERT_PIA_ENABLE", True)
+PLANE_ALERT_PIA_URL = (os.environ.get(
+    "PLANE_ALERT_PIA_URL", "").strip()
+    or PLANE_ALERT_BASE + "plane-alert-pia.csv")
+PLANE_ALERT_REFRESH_H = max(1.0, _env_float("PLANE_ALERT_REFRESH_H", 24))
+PLANE_ALERT_CATEGORIES = {c.strip().lower() for c in
+                          os.environ.get("PLANE_ALERT_CATEGORIES", "")
+                          .split(",") if c.strip()}
+PLANE_ALERT_ALERT_ENABLE = _env_bool("PLANE_ALERT_ALERT_ENABLE")
+PLANE_ALERT_CACHE_DIR = os.environ.get("PLANE_ALERT_CACHE_DIR",
+                                       "/data/plane-alert")
+
 START_TIME = time.time()
 
 # Higher wins when two sources report equally fresh positions.
@@ -248,6 +275,18 @@ def fetch_json(url, headers=None, timeout=20):
         if resp.headers.get("Content-Encoding") == "gzip":
             raw = gzip.decompress(raw)
     return json.loads(raw.decode("utf-8"))
+
+
+def fetch_text(url, timeout=30, max_bytes=16 * 1024 * 1024):
+    req = urllib.request.Request(url, headers={
+        "User-Agent": USER_AGENT, "Accept-Encoding": "gzip"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            raise ValueError("response too large")
+        if resp.headers.get("Content-Encoding") == "gzip":
+            raw = gzip.decompress(raw)
+    return raw.decode("utf-8-sig", "replace")
 
 
 _cache = {}
@@ -518,6 +557,253 @@ def in_bbox(lat, lon, bbox):
     return lon >= west or lon <= east  # crosses the antimeridian
 
 
+# ---------------------------------------------------------------- plane-alert-db
+# SDR-Enthusiasts plane-alert-db (ODbL 1.0): CSV of interesting
+# aircraft. Fetched daily, cached under /data, never committed here.
+def _pa_key(hex_id):
+    return str(hex_id or "").strip().lower().lstrip("~")
+
+
+def _pa_clean_header(name):
+    return str(name or "").strip().lstrip("$#").strip().lower()
+
+
+def parse_plane_alert_csv(text, categories=None, default_category=""):
+    """Parse plane-alert-db.csv text -> {hex: entry}. First row wins
+    on duplicate hexes. `categories` (lowercase set) allowlists."""
+    out = {}
+    reader = csv.DictReader(io.StringIO(text or ""))
+    if not reader.fieldnames:
+        return out
+    fields = {_pa_clean_header(f): f for f in reader.fieldnames if f}
+    if "icao" not in fields:
+        return out
+
+    def get(row, name):
+        value = row.get(fields.get(name, ""), "")
+        return value.strip() if isinstance(value, str) else ""
+
+    for row in reader:
+        hex_id = _pa_key(get(row, "icao"))
+        if not re.fullmatch(r"[0-9a-f]{1,6}", hex_id) or hex_id in out:
+            continue
+        category = get(row, "category") or default_category
+        if categories and category.lower() not in categories:
+            continue
+        tags = [get(row, t) for t in ("tag 1", "tag 2", "tag 3")]
+        entry = {
+            "category": category,
+            "tags": [t for t in tags if t],
+            "operator": get(row, "operator"),
+            "type": get(row, "type"),
+            "icao_type": get(row, "icao type"),
+            "registration": get(row, "registration"),
+            "cmpg": get(row, "cmpg"),
+            "link": get(row, "link"),
+        }
+        # PIA file carries image columns inline.
+        for col in ("imagelink", "imagelink2", "imagelink3"):
+            img = get(row, col)
+            if img:
+                entry["image"] = img
+                break
+        out[hex_id] = {k: v for k, v in entry.items() if v}
+    return out
+
+
+def parse_plane_images_csv(text):
+    """plane_images.csv -> {hex: first image URL}."""
+    out = {}
+    reader = csv.DictReader(io.StringIO(text or ""))
+    if not reader.fieldnames:
+        return out
+    fields = {_pa_clean_header(f): f for f in reader.fieldnames if f}
+    if "icao" not in fields:
+        return out
+    for row in reader:
+        hex_id = _pa_key(row.get(fields["icao"], ""))
+        if not re.fullmatch(r"[0-9a-f]{1,6}", hex_id) or hex_id in out:
+            continue
+        for col in ("imagelink", "imagelink2", "imagelink3", "imagelink4"):
+            value = row.get(fields.get(col, ""), "")
+            if isinstance(value, str) and value.strip():
+                out[hex_id] = value.strip()
+                break
+    return out
+
+
+class PlaneAlertDB:
+    """Daily-refreshed plane-alert-db with on-disk cache fallback."""
+
+    FILES = (("db", "plane-alert-db.csv"), ("pia", "plane-alert-pia.csv"),
+             ("images", "plane_images.csv"))
+
+    def __init__(self, cache_dir=None, enabled=True, categories=None):
+        self.enabled = enabled
+        self.cache_dir = cache_dir or PLANE_ALERT_CACHE_DIR
+        self.categories = (PLANE_ALERT_CATEGORIES if categories is None
+                           else categories)
+        self._lock = threading.Lock()
+        self.entries = {}
+        self.updated_at = None
+        self.error = None if enabled else "disabled"
+        self.images = 0
+        self.pia = 0
+        if enabled:
+            self.load_cache()
+
+    def _paths(self):
+        return {k: os.path.join(self.cache_dir, f) for k, f in self.FILES}
+
+    def _urls(self):
+        urls = {"db": PLANE_ALERT_URL}
+        if PLANE_ALERT_PIA_ENABLE:
+            urls["pia"] = PLANE_ALERT_PIA_URL
+        if PLANE_ALERT_IMAGES_ENABLE:
+            urls["images"] = PLANE_ALERT_IMAGES_URL
+        return urls
+
+    def _apply(self, texts, updated_at):
+        entries = parse_plane_alert_csv(texts.get("db", ""),
+                                        self.categories)
+        pia_entries = parse_plane_alert_csv(
+            texts.get("pia", ""), self.categories,
+            default_category="PIA")
+        pia_added = 0
+        for hex_id, entry in pia_entries.items():
+            if hex_id not in entries:
+                entry.setdefault("category", "PIA")
+                entries[hex_id] = entry
+                pia_added += 1
+        images = parse_plane_images_csv(texts.get("images", ""))
+        attached = 0
+        for hex_id, url in images.items():
+            if hex_id in entries and "image" not in entries[hex_id]:
+                entries[hex_id]["image"] = url
+                attached += 1
+        with self._lock:
+            self.entries = entries
+            self.updated_at = updated_at
+            self.images = attached
+            self.pia = pia_added
+        return len(entries)
+
+    def load_cache(self):
+        texts, newest = {}, None
+        for key, path in self._paths().items():
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    texts[key] = fh.read()
+                mtime = os.path.getmtime(path)
+                newest = mtime if newest is None else max(newest, mtime)
+            except OSError:
+                pass
+        if texts.get("db"):
+            try:
+                self._apply(texts, newest)
+                return True
+            except Exception as exc:
+                self.error = "cache parse failed: %s" % exc
+        return False
+
+    def refresh(self, fetcher=None):
+        """Fetch all enabled CSVs; on any failure keep stale data."""
+        if not self.enabled:
+            return False
+        fetcher = fetcher or fetch_text
+        texts = {}
+        try:
+            for key, url in self._urls().items():
+                if url:
+                    texts[key] = fetcher(url)
+            if not texts.get("db"):
+                raise ValueError("empty plane-alert-db.csv")
+            # Parse before writing cache: a bad download must not
+            # replace a good cache.
+            probe = parse_plane_alert_csv(texts["db"], self.categories)
+            if not probe:
+                raise ValueError("no entries parsed from plane-alert-db.csv")
+        except Exception as exc:
+            self.error = str(exc)
+            return False
+        try:
+            os.makedirs(self.cache_dir, exist_ok=True)
+            for key, text in texts.items():
+                path = self._paths()[key]
+                tmp = "%s.tmp-%d" % (path, threading.get_ident())
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    fh.write(text)
+                os.replace(tmp, path)
+        except OSError as exc:
+            # Cache write failure (e.g. /data ownership) must not
+            # discard freshly fetched data.
+            self.error = "cache write failed: %s" % exc
+        else:
+            self.error = None
+        self._apply(texts, time.time())
+        return True
+
+    def lookup(self, hex_id):
+        if not self.enabled:
+            return None
+        with self._lock:
+            entry = self.entries.get(_pa_key(hex_id))
+            return dict(entry) if entry else None
+
+    def status(self):
+        with self._lock:
+            entries = list(self.entries.values())
+            updated, error = self.updated_at, self.error
+            images, pia = self.images, self.pia
+        categories = {}
+        for entry in entries:
+            cat = entry.get("category") or "Uncategorised"
+            categories[cat] = categories.get(cat, 0) + 1
+        return {
+            "enabled": self.enabled,
+            "count": len(entries),
+            "categories": dict(sorted(categories.items(),
+                                      key=lambda kv: -kv[1])),
+            "updated_at": updated,
+            "source": PLANE_ALERT_URL,
+            "error": error,
+            "images": images,
+            "pia": pia,
+            "alert_enable": PLANE_ALERT_ALERT_ENABLE,
+            "categories_filter": sorted(self.categories),
+            "attribution": ("Plane-Alert data: SDR-Enthusiasts "
+                            "plane-alert-db (ODbL 1.0)"),
+        }
+
+
+plane_alert = None  # created in main(); tests may assign their own
+
+
+def plane_alert_lookup(hex_id):
+    return plane_alert.lookup(hex_id) if plane_alert else None
+
+
+def plane_alert_refresher():
+    while True:
+        try:
+            if plane_alert is not None and plane_alert.enabled:
+                age = (time.time() - plane_alert.updated_at
+                       if plane_alert.updated_at else None)
+                if age is None or age >= PLANE_ALERT_REFRESH_H * 3600:
+                    ok = plane_alert.refresh()
+                    print("plane-alert-db refresh %s (%d entries)%s"
+                          % ("ok" if ok else "failed",
+                             plane_alert.status()["count"],
+                             "" if ok else ": " + str(plane_alert.error)),
+                          flush=True)
+                    if not ok:
+                        time.sleep(3600)  # retry hourly, stale cache serves
+                        continue
+        except Exception as exc:
+            print("plane-alert-db refresh failed: %s" % exc, flush=True)
+        time.sleep(300)
+
+
 # ---------------------------------------------------------------- alerts
 EMERGENCY_SQUAWKS = {"7500", "7600", "7700"}
 
@@ -592,6 +878,12 @@ def alert_rules_for(rec):
                  or (reg_key and reg_key in watch)):
         out.append(("watchlist",
                     "Watchlist %s %.0f nm away" % (label, dist)))
+    if near and PLANE_ALERT_ALERT_ENABLE:
+        pa = plane_alert_lookup(rec["hex"])
+        if pa:
+            out.append(("plane-alert",
+                        "Plane-Alert %s (%s) %.0f nm away"
+                        % (label, pa.get("category", "listed"), dist)))
     return out
 
 
@@ -2278,6 +2570,13 @@ def interesting_aircraft(now=None):
             elif turn >= 300 and span_nm < 60:
                 kinds.append("racetrack")
                 details.append("repeated reversals over %.0f nm" % span_nm)
+        pa = plane_alert_lookup(rec["hex"])
+        if pa:
+            kinds.append("plane-alert")
+            details.append("Plane-Alert: %s%s" % (
+                pa.get("category", "listed"),
+                " (" + ", ".join(pa.get("tags", [])) + ")"
+                if pa.get("tags") else ""))
         typ = rec.get("t")
         if isinstance(typ, str) and typ and typ in type_info:
             info = type_info[typ]
@@ -2443,6 +2742,7 @@ def snapshot(bbox=None, limit=3000):
         return (str(r.get("squawk") or "") in EMERGENCY_SQUAWKS,
                 bool(_finite_number(r.get("dbFlags"))
                      and int(r["dbFlags"]) & 1),
+                plane_alert_lookup(r["hex"]) is not None,
                 r.get("_source") == "local",
                 r["_pos_time"])
     rows.sort(key=priority, reverse=True)
@@ -2452,6 +2752,11 @@ def snapshot(bbox=None, limit=3000):
         item = {k: v for k, v in r.items() if not k.startswith("_")}
         item["source"] = r["_source"]
         item["age_s"] = round(max(0.0, time.time() - r["_pos_time"]), 1)
+        # Compact match info only for listed aircraft (a handful in
+        # any viewport), so the 5 s poll payload barely grows.
+        pa = plane_alert_lookup(r["hex"])
+        if pa:
+            item["pa"] = pa
         out.append(item)
     return {"now": time.time(), "total": total, "returned": len(out),
             "sources": status, "aircraft": out}
@@ -2508,6 +2813,9 @@ def stats():
                     "rows": history.rows() if history else 0,
                     "error": history.error if history else "not started"},
         "alerts_configured": bool(ALERT_WEBHOOK_URL),
+        "plane_alert": (plane_alert.status() if plane_alert else
+                        {"enabled": PLANE_ALERT_ENABLE, "count": 0,
+                         "error": "not started"}),
         "photo_cache": (photo_cache.stats() if photo_cache else
                         {"enabled": False, "count": 0, "bytes": 0,
                          "error": "not started"}),
@@ -2532,6 +2840,7 @@ def config():
             "airframes": bool(AIRFRAMES_KEY),
             "interesting": INTERESTING_ENABLE,
             "watchlist_ui": True,
+            "plane_alert": PLANE_ALERT_ENABLE,
             "backup": HISTORY_BACKUP_ENABLE,
             "compaction": HISTORY_COMPACT_ENABLE,
         },
@@ -2604,6 +2913,11 @@ class Handler(BaseHTTPRequestHandler):
                         "history": {"enabled": bool(history and history.enabled),
                                     "error": history.error if history else None},
                         "alerts_configured": bool(ALERT_WEBHOOK_URL),
+                        "plane_alert": (plane_alert.status()
+                                        if plane_alert else
+                                        {"enabled": PLANE_ALERT_ENABLE,
+                                         "count": 0,
+                                         "error": "not started"}),
                         "photo_cache": {
                             "enabled": bool(photo_cache
                                             and photo_cache.enabled),
@@ -2694,6 +3008,19 @@ class Handler(BaseHTTPRequestHandler):
             days = min(90.0, max(1.0, float(qs.get("days", ["7"])[0])))
             self.send_json(history.icon_coverage(days) if history
                            else {"missing": []})
+        elif path == "/api/plane-alert":
+            self.send_json(plane_alert.status() if plane_alert else
+                           {"enabled": PLANE_ALERT_ENABLE, "count": 0,
+                            "categories": {}, "updated_at": None,
+                            "source": PLANE_ALERT_URL,
+                            "error": "not started"})
+        elif path.startswith("/api/plane-alert/"):
+            hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1])
+            entry = plane_alert_lookup(hex_id)
+            if entry is None:
+                self.send_json({"error": "not listed"}, 404)
+            else:
+                self.send_json({"hex": _pa_key(hex_id), "pa": entry})
         elif path == "/api/watchlist":
             self.send_json({"watchlist": sorted(watchlist_ui()),
                             "env_watchlist": sorted(ALERT_WATCHLIST)})
@@ -2944,10 +3271,14 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    global history, photo_cache
+    global history, photo_cache, plane_alert
     history = History(HISTORY_DB, HISTORY_ENABLE)
     photo_cache = make_photo_cache()
+    plane_alert = PlaneAlertDB(enabled=PLANE_ALERT_ENABLE)
     threads = [threading.Thread(target=recorder, daemon=True)]
+    if PLANE_ALERT_ENABLE:
+        threads.append(threading.Thread(target=plane_alert_refresher,
+                                        daemon=True))
     if LOCAL_URL:
         threads.append(threading.Thread(
             target=poller, args=("local", LOCAL_URL, LOCAL_POLL_S),

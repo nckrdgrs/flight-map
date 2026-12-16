@@ -108,6 +108,20 @@
   .plane-glyph { position: absolute; inset: 3px; filter: drop-shadow(0 0 1.5px rgba(0,0,0,.8)); }
   .plane-glyph svg { display: block; width: 100%; height: 100%; }
   .plane-wrap.emergency { animation: pulse .8s ease-in-out infinite alternate; }
+  /* Plane-Alert listed: gold ring + badge, composes with the white
+     local-receiver ring (drawn inside it) and altitude colour. */
+  .plane-wrap.plane-alert::after {
+    content: ""; position: absolute; inset: -3px; border: 2px solid #f5b301;
+    border-radius: 50%; box-shadow: 0 0 0 1px rgba(0,0,0,.55), 0 0 7px rgba(245,179,1,.75);
+    pointer-events: none;
+  }
+  .pa-badge {
+    position: absolute; right: -5px; top: -5px; width: 13px; height: 13px;
+    border-radius: 50%; background: #f5b301; color: #111; font-size: 9px;
+    font-weight: 800; line-height: 13px; text-align: center;
+    border: 1px solid #111; pointer-events: none; z-index: 2;
+  }
+  .pa-text { color: #f5b301; font-weight: 600; }
   @keyframes pulse {
     from { transform: scale(1); }
     to   { transform: scale(1.35); }
@@ -206,6 +220,13 @@
       <summary>Filters</summary>
       <label><input type="checkbox" id="fMilitary"> Military only</label>
       <label><input type="checkbox" id="fEmergency"> Emergencies only</label>
+      <label><input type="checkbox" id="fPlaneAlert"> Plane-Alert only</label>
+      <label>Plane-Alert category
+        <select id="fPaCategory">
+          <option value="" selected>All categories</option>
+        </select>
+      </label>
+      <div class="muted" id="paFilterNote"></div>
       <label>Ground / airborne
         <select id="fGround">
           <option value="all" selected>All</option>
@@ -363,6 +384,9 @@
       <ul class="list" id="passesList"><li class="muted">open to load…</li></ul>
       <div class="sect-head">Deviations</div>
       <ul class="list" id="deviationsList"><li class="muted">open to load…</li></ul>
+      <div class="sect-head">Plane-Alert in view</div>
+      <div class="muted" id="paStatusNote">loading…</div>
+      <ul class="list" id="planeAlertList"><li class="muted">open to load…</li></ul>
       <div class="sect-head">Icon coverage (missing typecodes, 7 days)</div>
       <ul class="list" id="iconCoverageList"><li class="muted">open to load…</li></ul>
     </details>
@@ -469,7 +493,8 @@ L.control.zoom({position: "bottomleft"}).addTo(map);
 L.control.scale({position: "bottomleft"}).addTo(map);
 const FLIGHT_ATTRIBUTION =
   "Flight data: local receiver, adsb.fi, " +
-  "FlyItalyADSB (flyitalyadsb.com), CC BY-SA 4.0";
+  "FlyItalyADSB (flyitalyadsb.com), CC BY-SA 4.0 · " +
+  "Plane-Alert: SDR-Enthusiasts plane-alert-db (ODbL 1.0)";
 const BASEMAPS = {
   osm: {url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
         options: {maxZoom: 19,
@@ -514,6 +539,7 @@ setBasemap("osm");
 const settings = {iconScale: 1, basemap: "osm"};
 const STATE_KEY = "flightmap-state-v1";
 let savedView = null;
+let pendingPaCategory = "";   // restored before category options load
 /* Left-menu categories are rearrangeable; the order persists in the
    saved state. Unknown/missing ids fall back to the default (DOM)
    order -- a corrupt order must never break init. */
@@ -620,7 +646,8 @@ function saveState() {
       controls: {},
       sources: {}
     };
-    for (const id of ["fMilitary", "fEmergency", "fGround", "fAltMin",
+    for (const id of ["fMilitary", "fEmergency", "fPlaneAlert",
+                      "fPaCategory", "fGround", "fAltMin",
                       "fAltMax", "lTrails", "lLabels", "lRings",
                       "lTerminator", "lMetar", "lHeatmap", "heatKind",
                       "heatDetail", "lCorridors", "lPrediction", "pbWindow"]) {
@@ -659,6 +686,8 @@ function restoreState() {
       ? state.controls : {};
     for (const [id, value] of Object.entries(controls)) {
       if (!CONTROL_IDS.includes(id)) continue;
+      if (id === "fPaCategory" && typeof value === "string")
+        pendingPaCategory = value.slice(0, 80);
       const el = $(id);
       if (!el) continue;
       if (el.type === "checkbox") el.checked = !!value;
@@ -925,7 +954,8 @@ function renderLegend() {
     ["#2ecc71", "Below 10,000 ft"], ["#29b6f6", "10,000–25,000 ft"],
     ["#ffb300", "25,000–35,000 ft"], ["#ff7043", "Above 35,000 ft"],
     ["#9e9e9e", "On ground / altitude unknown"],
-    ["#e040fb", "Military"], ["#ff1744", "Emergency squawk (7500/7600/7700)"]
+    ["#e040fb", "Military"], ["#ff1744", "Emergency squawk (7500/7600/7700)"],
+    ["#f5b301", "Gold ring + ! = Plane-Alert listed"]
   ];
   for (const [c, label] of colours)
     html += '<div class="legend-row"><span class="legend-swatch" style="background:' +
@@ -951,7 +981,8 @@ function iconFor(ac) {
   ensureIcon(name);
   const size = iconSizeFor(name, ac);
   const cls = "plane-wrap" + (ac.source === "local" ? " local" : "") +
-              (isEmergency(ac) ? " emergency" : "");
+              (isEmergency(ac) ? " emergency" : "") +
+              (ac.pa ? " plane-alert" : "");
   const label = labelsVisible()
     ? '<span class="plane-label" style="left:' + (size - 2) + 'px">' +
       esc(labelFor(ac)) + "</span>" : "";
@@ -961,7 +992,9 @@ function iconFor(ac) {
   const html = '<div class="' + cls + '" style="width:' + size + 'px;height:' +
     size + 'px;color:' + color + '">' +
     '<div class="plane-glyph" style="transform:rotate(' + rot + 'deg)">' +
-    svg + "</div>" + label + "</div>";
+    svg + "</div>" +
+    (ac.pa ? '<span class="pa-badge" title="Plane-Alert listed">!</span>' : "") +
+    label + "</div>";
   return L.divIcon({className: "plane-icon", html: html,
                     iconSize: [size, size], iconAnchor: [size / 2, size / 2]});
 }
@@ -969,7 +1002,7 @@ function iconKeyFor(ac) {
   const name = iconNameFor(ac);
   return [name, iconSvgCache.has(name) && iconSvgCache.get(name) ? 1 : 0,
           iconSizeFor(name, ac),
-          colorFor(ac), ac.source === "local", isEmergency(ac),
+          colorFor(ac), ac.source === "local", isEmergency(ac), !!ac.pa,
           labelsVisible() ? labelFor(ac) : "",
           Math.round(((ac.track || 0) % 360) / 5)].join("|");
 }
@@ -984,6 +1017,9 @@ function refreshIcons() {
 function passes(ac) {
   if ($("fMilitary").checked && !isMilitary(ac)) return false;
   if ($("fEmergency").checked && !isEmergency(ac)) return false;
+  if ($("fPlaneAlert").checked && !ac.pa) return false;
+  const paCat = $("fPaCategory").value;
+  if (paCat && (!ac.pa || ac.pa.category !== paCat)) return false;
   const g = $("fGround").value;
   if (g === "ground" && ac.alt_baro !== "ground") return false;
   if (g === "air" && ac.alt_baro === "ground") return false;
@@ -1005,8 +1041,10 @@ function applyFilters() {
     if (!vis && e.visible) { aircraftLayer.removeLayer(e.marker); e.visible = false; }
   }
   updateNearest();
+  updatePlaneAlertList();
 }
-["fMilitary", "fEmergency", "fGround", "fAltMin", "fAltMax"].forEach(id => {
+["fMilitary", "fEmergency", "fPlaneAlert", "fPaCategory",
+ "fGround", "fAltMin", "fAltMax"].forEach(id => {
   $(id).addEventListener("change", applyFilters);
   $(id).addEventListener("input", applyFilters);
 });
@@ -1097,6 +1135,7 @@ function detailHtml(ac) {
     (ac.category ? " · cat " + esc(ac.category) : "") + "<br>" +
     "source " + esc(ac.source || "—") +
     " · age " + fmtNum(ac.age_s, 0) + " s" +
+    (ac.pa ? '<div class="sect" data-sect="planealert"></div>' : "") +
     '<div class="sect" data-sect="info"></div>' +
     '<div class="sect" data-sect="route"></div>' +
     '<div class="sect" data-sect="photo"></div>' +
@@ -1120,6 +1159,26 @@ async function fillDetail(ac, root) {
     ? sections[name] : null;
   const hex = encodeURIComponent(ac.hex);
   const flight = String(ac.flight || "").trim();
+
+  /* Plane-Alert listing (already in snapshot payload; no fetch) */
+  if (ac.pa && sect("planealert")) {
+    const pa = ac.pa, link = safeUrl(pa.link);
+    const bits = [];
+    if (pa.operator) bits.push(esc(pa.operator));
+    if (pa.type) bits.push(esc(pa.type) +
+      (pa.icao_type ? " (" + esc(pa.icao_type) + ")" : ""));
+    if (pa.registration && pa.registration !== ac.r)
+      bits.push("reg " + esc(pa.registration));
+    sect("planealert").innerHTML =
+      '<span class="pa-text">★ Plane-Alert: ' +
+      esc(pa.category || "listed") + "</span>" +
+      (Array.isArray(pa.tags) && pa.tags.length
+        ? "<br>" + pa.tags.map(esc).join(" · ") : "") +
+      (bits.length ? "<br>" + bits.join(" · ") : "") +
+      (link ? '<br><a href="' + esc(link) +
+        '" target="_blank" rel="noopener">more info</a>' : "") +
+      '<br><span class="muted">SDR-Enthusiasts plane-alert-db (ODbL)</span>';
+  }
 
   /* aircraft-info: operator / type fallback */
   try {
@@ -1156,8 +1215,26 @@ async function fillDetail(ac, root) {
           '<img src="' + esc(thumb) + '" alt="aircraft photo">' + (link ? "</a>" : "") +
           '<br><span class="muted">Photo: ' + esc(ph.photographer || "unknown") +
           " / Planespotters</span>";
+      } else if (ac.pa && safeUrl(ac.pa.image) && sect("photo")) {
+        sect("photo").innerHTML =
+          '<img src="' + esc(safeUrl(ac.pa.image)) +
+          '" alt="aircraft photo" loading="lazy">' +
+          '<br><span class="muted">Image via plane-alert-db ' +
+          "(experimental links; credit at source)</span>";
       } else if (sect("photo")) sect("photo").remove();
-    } catch (e) { if (sect("photo")) sect("photo").remove(); }
+    } catch (e) {
+      if (ac.pa && safeUrl(ac.pa.image) && sect("photo")) {
+        sect("photo").innerHTML =
+          '<img src="' + esc(safeUrl(ac.pa.image)) +
+          '" alt="aircraft photo" loading="lazy">' +
+          '<br><span class="muted">Image via plane-alert-db</span>';
+      } else if (sect("photo")) sect("photo").remove();
+    }
+  } else if (ac.pa && safeUrl(ac.pa.image) && sect("photo")) {
+    sect("photo").innerHTML =
+      '<img src="' + esc(safeUrl(ac.pa.image)) +
+      '" alt="aircraft photo" loading="lazy">' +
+      '<br><span class="muted">Image via plane-alert-db</span>';
   } else if (sect("photo")) sect("photo").remove();
 
   /* airframes messages */
@@ -1292,6 +1369,7 @@ async function toggleStar(ac) {
       msg.textContent = "removed your entry, but it is still on " +
         "the watchlist from server env (ALERT_WATCHLIST)";
     refreshWatchlist();
+  refreshPlaneAlertStatus();
   } catch (e) {
     if (detailHex === ac.hex)
       msg.textContent = "watchlist update failed: " + e.message;
@@ -1686,6 +1764,14 @@ async function refreshStats() {
         ? esc(s.photo_cache.count) + " photos, " +
           (s.photo_cache.bytes / 1048576).toFixed(1) + " MB"
         : "disabled") + "<br>" +
+      "plane-alert " + (s.plane_alert && s.plane_alert.enabled
+        ? esc(s.plane_alert.count != null
+              ? s.plane_alert.count.toLocaleString() : "—") + " listed" +
+          (s.plane_alert.updated_at
+            ? " · updated " +
+              new Date(s.plane_alert.updated_at * 1000).toLocaleDateString()
+            : " · not fetched yet")
+        : "disabled") + "<br>" +
       "history " + (s.history && s.history.enabled
         ? esc(s.history.rows != null ? s.history.rows.toLocaleString() : "—") + " rows"
         : "disabled");
@@ -1889,7 +1975,8 @@ function setPendingSelected(hex) {
   pendingSelectedUntil = Date.now() + 120000;
 }
 const VIEWS_KEY = "flightmap-views-v1";
-const CONTROL_IDS = ["fMilitary","fEmergency","fGround","fAltMin","fAltMax",
+const CONTROL_IDS = ["fMilitary","fEmergency","fPlaneAlert","fPaCategory",
+  "fGround","fAltMin","fAltMax",
   "lTrails","lLabels","lRings","lTerminator","lMetar","lHeatmap","heatKind",
   "heatDetail","lCorridors","lPrediction","pbWindow"];
 function numOrNull(v) { const n = (typeof v === "number") ? v : parseFloat(v);
@@ -2208,9 +2295,69 @@ async function refreshIconCoverage() {
     }
   } catch (e) { mutedNote(ul, historyOffNote(e)); }
 }
+function updatePlaneAlertList() {
+  const ul = $("planeAlertList");
+  if (!ul) return;
+  const rows = [...entries.values()]
+    .filter(e => e.visible && e.ac.pa)
+    .map(e => ({ac: e.ac,
+                nm: receiver ? haversineNm(receiver.lat, receiver.lon,
+                                           e.ac.lat, e.ac.lon) : null}))
+    .sort((a, b) => (a.nm == null ? 1e9 : a.nm) -
+                    (b.nm == null ? 1e9 : b.nm));
+  ul.innerHTML = rows.length ? ""
+    : '<li class="muted">no Plane-Alert aircraft in view</li>';
+  for (const r of rows.slice(0, 50)) {
+    const pa = r.ac.pa;
+    ul.appendChild(listItem(
+      "★ " + labelFor(r.ac) + (r.ac.t ? " · " + r.ac.t : "") +
+      " — " + (pa.category || "listed") +
+      (Array.isArray(pa.tags) && pa.tags.length
+        ? " · " + pa.tags.join(", ") : "") +
+      (r.nm !== null ? " · " + r.nm.toFixed(0) + " nm" : ""),
+      () => gotoAircraft(r.ac.hex, r.ac.lat, r.ac.lon), "pa-text"));
+  }
+}
+async function refreshPlaneAlertStatus() {
+  try {
+    const data = await getJSON("/api/plane-alert");
+    const sel = $("fPaCategory");
+    const current = pendingPaCategory || sel.value;
+    sel.innerHTML = "";
+    const all = document.createElement("option");
+    all.value = ""; all.textContent = "All categories";
+    sel.appendChild(all);
+    for (const [cat, count] of Object.entries(data.categories || {})) {
+      const opt = document.createElement("option");
+      opt.value = cat; opt.textContent = cat + " (" + count + ")";
+      sel.appendChild(opt);
+    }
+    if (current && [...sel.options].some(o => o.value === current))
+      sel.value = current;
+    pendingPaCategory = "";
+    const note = !data.enabled ? "Plane-Alert disabled on server"
+      : data.count
+        ? data.count.toLocaleString() + " listed aircraft" +
+          (data.updated_at ? " · updated " +
+            new Date(data.updated_at * 1000).toLocaleString() : "") +
+          (data.error ? " · last refresh failed: " + data.error : "")
+        : "Plane-Alert list not fetched yet" +
+          (data.error ? " (" + data.error + ")" : "");
+    $("paFilterNote").textContent = note;
+    $("paStatusNote").textContent = note +
+      " · SDR-Enthusiasts plane-alert-db (ODbL 1.0)";
+    $("fPlaneAlert").disabled = !data.enabled;
+    sel.disabled = !data.enabled;
+    applyFilters();
+  } catch (e) {
+    $("paFilterNote").textContent = "Plane-Alert status unavailable";
+    $("paStatusNote").textContent = "Plane-Alert status unavailable";
+  }
+}
 function refreshAnalysis() {
   refreshInteresting(); refreshVisitors(); refreshPasses();
   refreshDeviations(); refreshIconCoverage();
+  refreshPlaneAlertStatus(); updatePlaneAlertList();
 }
 
 /* ----- corridors + prediction cone ----- */
@@ -2448,6 +2595,8 @@ function applyStateObject(state, opts) {
       ? state.controls : {};
     for (const id of CONTROL_IDS) {
       if (!(id in controls)) continue;
+      if (id === "fPaCategory" && typeof controls[id] === "string")
+        pendingPaCategory = controls[id].slice(0, 80);
       const el = $(id), value = controls[id];
       if (!el) continue;
       if (el.type === "checkbox") el.checked = !!value;
@@ -2534,6 +2683,8 @@ function updateUrl() {
       if ($(id)) p.set(key, $(id).checked ? "1" : "0");
     };
     flag("fMilitary", "mil"); flag("fEmergency", "emg");
+    flag("fPlaneAlert", "pa");
+    p.set("pacat", $("fPaCategory").value);
     flag("lTrails", "trails"); flag("lTerminator", "term");
     flag("lMetar", "metar"); flag("lHeatmap", "heat");
     flag("lCorridors", "corr"); flag("lPrediction", "pred");
@@ -2560,6 +2711,8 @@ function parseUrlState() {
   const controls = {};
   const flag = (key, id) => { if (p.has(key)) controls[id] = p.get(key) === "1"; };
   flag("mil", "fMilitary"); flag("emg", "fEmergency");
+  flag("pa", "fPlaneAlert");
+  if (p.has("pacat")) controls.fPaCategory = p.get("pacat");
   flag("trails", "lTrails"); flag("term", "lTerminator");
   flag("metar", "lMetar"); flag("heat", "lHeatmap");
   flag("corr", "lCorridors"); flag("pred", "lPrediction");
@@ -2687,6 +2840,7 @@ function paletteActions() {
     {label: "Focus search  ( / )", run: () => { $("panel").classList.remove("collapsed"); $("searchBox").focus(); }},
     {label: "Toggle military only  (m)", run: () => toggleCheckbox("fMilitary")},
     {label: "Toggle emergencies only  (e)", run: () => toggleCheckbox("fEmergency")},
+    {label: "Toggle Plane-Alert only", run: () => toggleCheckbox("fPlaneAlert")},
     {label: "Toggle heatmap  (h)", run: () => toggleCheckbox("lHeatmap")},
     {label: "Toggle trails  (t)", run: () => toggleCheckbox("lTrails")},
     {label: "Toggle labels  (l)", run: () => toggleCheckbox("lLabels")},
@@ -2864,6 +3018,10 @@ function applyFeatures() {
   $("pbToggle").disabled = !f.history;
   if (!f.alerts) $("alertsSection").style.display = "none";
   if (!receiver && !receiversList.length) $("lRings").disabled = true;
+  if (f.plane_alert === false) {
+    $("fPlaneAlert").disabled = true;
+    $("fPaCategory").disabled = true;
+  }
 }
 async function init() {
   loadIcons();
