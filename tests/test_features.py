@@ -518,3 +518,60 @@ class MenuAndWikipediaTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClassifierTest(unittest.TestCase):
+    def cls(self, **kw):
+        base = {"hex": "abc123", "flight": "", "t": "", "category": ""}
+        base.update(kw)
+        return app.classify_aircraft(base)
+
+    def test_passenger_vs_cargo(self):
+        self.assertEqual(self.cls(t="B738", flight="UAL123"), "passenger")
+        self.assertEqual(self.cls(t="B744F", flight="GTI123"), "cargo")
+        self.assertEqual(self.cls(t="B763", flight="FDX123"), "cargo")
+        self.assertEqual(self.cls(t="B77L", flight="FDX9"), "cargo")
+        # passenger callsign beats the B77L freighter heuristic
+        self.assertEqual(self.cls(t="B77L", flight="UAL9"), "passenger")
+        self.assertEqual(self.cls(t="AT72", flight="FDX9"), "cargo")
+        self.assertEqual(self.cls(t="AT72", flight="WJA9"), "passenger")
+        self.assertEqual(self.cls(t="A124"), "cargo")
+
+    def test_special_classes(self):
+        self.assertEqual(self.cls(t="H145"), "helicopter")
+        self.assertEqual(self.cls(category="A7"), "helicopter")
+        self.assertEqual(self.cls(t="MQ9"), "uav")
+        self.assertEqual(self.cls(category="B6"), "uav")
+        self.assertEqual(self.cls(category="B2"), "balloon")
+        self.assertEqual(self.cls(category="B3"), "parachutist")
+        self.assertEqual(self.cls(category="C2"), "ground")
+        self.assertEqual(self.cls(t="ASW20"), "glider")
+        self.assertEqual(self.cls(t="DHC2"), "seaplane")
+        self.assertEqual(self.cls(t="GLF5"), "bizjet")
+        self.assertEqual(self.cls(t="C172"), "civilian")
+        self.assertEqual(self.cls(t="PC12"), "civilian")
+
+    def test_military_override_and_heli(self):
+        self.assertEqual(self.cls(t="B738", dbFlags=1), "military")
+        self.assertEqual(self.cls(t="F16"), "military")
+        # military helicopter stays helicopter primary; the frontend
+        # military flag filter still catches it via dbFlags
+        self.assertEqual(self.cls(t="UH60", dbFlags=1), "helicopter")
+
+    def test_unknown_and_emitter_fallback(self):
+        self.assertEqual(self.cls(), "unknown")
+        self.assertEqual(self.cls(category="A5"), "passenger")
+        self.assertEqual(self.cls(category="A1"), "civilian")
+        self.assertEqual(self.cls(t="ZZZZ"), "unknown")
+
+    def test_snapshot_carries_cls(self):
+        saved = dict(app.aircraft)
+        app.aircraft.clear()
+        app.aircraft["abc123"] = rec(ts=time.time(), t="B738", flight="UAL1",
+                                     lat=40.0, lon=-74.0)
+        try:
+            out = app.snapshot()
+        finally:
+            app.aircraft.clear()
+            app.aircraft.update(saved)
+        self.assertEqual(out["aircraft"][0]["cls"], "passenger")

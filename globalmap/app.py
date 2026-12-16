@@ -2567,6 +2567,91 @@ def category_for_type(type_code, dbflags=None):
     return "fallback"
 
 
+# ---------------------------------------------------------------- classes
+# Filter classes: one primary class per aircraft (snapshot field "cls")
+# plus frontend flag filters (military / emergency / plane-alert).
+# Heuristic by design: type designator first, then emitter category,
+# cargo callsign/operator hints. The same airframe can fly passenger
+# and cargo work, so cargo detection is best-effort, not ground truth.
+CARGO_TYPECODES = set(
+    "A124 A22 AN12 AN22 AN26 AN72 IL76 L100 A3ST B74F B744F B748F "
+    "B762F B763F B772F B77F B77LF MD11F DC10F A306F A310F A332F "
+    "A321F A320F B734F B738F B739F AT72F AT75F SF34F CRJ2F E190F "
+    "B77L".split())
+# B77L note: 777F shares the 777-200LR designator in most databases;
+# passenger 777-200LRs are rare vs the freighter fleet, so it is
+# classed cargo unless the callsign says otherwise below.
+CARGO_CALLSIGN_PREFIXES = set(
+    "FDX UPS GTI PAC CLX BOX DHK EAT ABX ATN CKS WGN NCR KYE CSB "
+    "AJT NAC LYC VTS BFL CJT KFA MAL KFS SRR MPH".split())
+PASSENGER_CALLSIGN_PREFIXES = set(
+    "UAL AAL DAL SWA JBU ASA FFT NKS AAY BAW DLH AFR KLM SAS FIN "
+    "IBE VLG EZY RYR WZZ THY UAE QTR ETD ANA JAL CPA SIA QFA ANZ "
+    "ACA WJA AMX VOI AZU GLO TAM AVA CMP".split())
+UAV_TYPECODES = set(
+    "Q4 MQ9 MQ1 MQ4 RQ4 RQ7 RQ11 RQ20 GHWK HERON TB2 AKINCI CH4 "
+    "CH5 GJ2 WINGLOONG PUMA RAVN SCAN UAV DRON VANT".split())
+SEAPLANE_TYPECODES = set("DHC2 DHC3 CL2P LA25 BE10 G21 HU16".split())
+CIVILIAN_TURBOPROPS = set("BE20 B350 BE9L PC12 C208".split())
+EMITTER_CLASS = {"B1": "glider", "B2": "balloon", "B3": "parachutist",
+                 "B4": "ultralight", "B6": "uav", "B7": "space",
+                 "A7": "helicopter"}
+
+
+def classify_aircraft(rec):
+    """Primary filter class for a merged aircraft record."""
+    t = str(rec.get("t") or "").strip().upper()
+    emitter = str(rec.get("category") or "").strip().upper()
+    flight = str(rec.get("flight") or "").strip().upper()
+    prefix = flight[:3] if flight[:3].isalpha() else ""
+    military = bool(_finite_number(rec.get("dbFlags"))
+                    and int(rec["dbFlags"]) & 1)
+    icon_cat = category_for_type(t) if t else "fallback"
+    # Special airframes first: a military helicopter is still a
+    # helicopter (the military flag filter catches it separately).
+    if emitter.startswith("C"):
+        return "ground"
+    if emitter in EMITTER_CLASS:
+        return EMITTER_CLASS[emitter]
+    if t in UAV_TYPECODES or t.startswith(("MQ", "RQ")):
+        return "uav"
+    if icon_cat == "helicopter" or t == "V22":
+        return "helicopter"
+    if icon_cat == "glider":
+        return "glider"
+    if t in SEAPLANE_TYPECODES:
+        return "seaplane"
+    if t in ("GYRO", "ULAC"):
+        return "ultralight"
+    if t in ("BALL", "SHIP"):
+        return "balloon"
+    if military or icon_cat == "military":
+        return "military"
+    pa = plane_alert_lookup(rec.get("hex") or "") \
+        if rec.get("hex") else None
+    operator = str((pa or {}).get("operator") or "").lower()
+    if (t in CARGO_TYPECODES or prefix in CARGO_CALLSIGN_PREFIXES
+            or any(w in operator for w in
+                   ("cargo", "freight", "fedex", "dhl", "atlas air",
+                    "kalitta", "cargolux"))):
+        if prefix not in PASSENGER_CALLSIGN_PREFIXES:
+            return "cargo"
+    if icon_cat in ("widebody", "narrowbody", "regional"):
+        return "passenger"
+    if icon_cat == "turboprop":
+        return "civilian" if t in CIVILIAN_TURBOPROPS else "passenger"
+    if icon_cat == "bizjet":
+        return "bizjet"
+    if icon_cat == "ga":
+        return "civilian"
+    # No usable type: fall back to emitter category size classes.
+    if emitter in ("A3", "A4", "A5"):
+        return "passenger"
+    if emitter in ("A1", "A2"):
+        return "civilian"
+    return "unknown"
+
+
 def custom_icons_dir():
     if os.path.isdir(CUSTOM_ICONS_DIR):
         return CUSTOM_ICONS_DIR
@@ -2911,6 +2996,7 @@ def snapshot(bbox=None, limit=3000):
         pa = plane_alert_lookup(r["hex"])
         if pa:
             item["pa"] = pa
+        item["cls"] = classify_aircraft(r)
         out.append(item)
     return {"now": time.time(), "total": total, "returned": len(out),
             "sources": status, "aircraft": out}
@@ -3329,7 +3415,7 @@ class Handler(BaseHTTPRequestHandler):
         buf = io.StringIO()
         fields = ["hex", "flight", "r", "t", "lat", "lon", "alt_baro",
                   "gs", "track", "baro_rate", "squawk", "category",
-                  "dbFlags", "source", "age_s"]
+                  "dbFlags", "source", "age_s", "cls"]
         writer = csv.DictWriter(buf, fieldnames=fields,
                                 extrasaction="ignore")
         writer.writeheader()

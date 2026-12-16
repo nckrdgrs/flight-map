@@ -240,7 +240,8 @@ history DB and degrades gracefully if history is disabled.
   stale cache, and the CSVs are never committed to this repo.
   Listed aircraft get a gold ring + `!` badge (composes with the
   altitude/military/emergency colours and the white local ring),
-  a **Plane-Alert only** filter and category picker in Filters, a
+  Plane-Alert category toggles in Filters (see Category filters
+  below), a
   "Plane-Alert in view" list in Analysis, category/tags/operator/
   link in the detail panel (image shown when Planespotters has no
   photo), and a `plane-alert` kind in the interesting detector.
@@ -258,6 +259,28 @@ history DB and degrades gracefully if history is disabled.
   disables it, no key needed).
   Data © SDR-Enthusiasts contributors, Open Database License
   (ODbL 1.0); attribution is in the map attribution line.
+- **Category filters** (Filters menu) — every aircraft gets one
+  primary class server-side (`cls` in the snapshot, heuristic:
+  type designator, then ADS-B emitter category, then cargo
+  callsign/operator hints): Passenger, Cargo, Civilian/GA,
+  Helicopter, UAV/Drone, Military, Bizjet, Glider,
+  Seaplane/amphibian, Balloon/airship, Parachutist/skydiver,
+  Ultralight, Ground vehicle/obstruction, Space/transatmospheric,
+  Unknown/no type — plus Emergencies and Plane-Alert flag classes,
+  the latter with a toggle per plane-alert category (54, with
+  counts). All shown by default; unchecking hides a class, "only"
+  isolates one, and an aircraft in several classes (military
+  helicopter, Plane-Alert airliner) hides if any of its classes is
+  unchecked. Live per-class counts show how many loaded aircraft
+  are in each. Cargo vs passenger is best-effort (freighter
+  typecodes like B744F, dedicated cargo callsigns FDX/UPS/GTI/CLX…,
+  operator names; B77L counts as cargo unless the callsign is a
+  passenger airline) — the same airframe can do both, so treat it
+  as a filter aid, not ground truth. Selections persist in the
+  browser, saved views, and share URLs (`classOff`/`paOff`); old
+  "Military/Emergencies/Plane-Alert only" saved state and share
+  links migrate to the equivalent isolate selection. `m`/`e`
+  toggle the Military/Emergencies categories.
 - **Icon coverage report** (`/api/icon-coverage`) — typecodes seen
   recently that still fall back to the `?` icon, ranked by report
   count, so you know which `<typecode>.svg` files to add next.

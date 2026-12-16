@@ -80,6 +80,15 @@
   #filtersPanel, #layersPanel { left: 62px; display: none; z-index: 1001; }
   #filtersPanel.open, #layersPanel.open { display: block; }
   .menu-subhead { font-weight: 700; margin: 10px 0 3px; color: #cfd8dc; }
+  .class-row { display: flex; align-items: center; gap: 4px; }
+  .class-row label { flex: 1; min-width: 0; }
+  .class-row .class-count { color: #9aa4b0; font-size: 11px; }
+  .class-row .only-btn { background: none; border: 1px solid #333a44;
+    color: #9aa4b0; border-radius: 4px; cursor: pointer;
+    font-size: 11px; padding: 1px 6px; }
+  .class-row .only-btn:hover { color: #e8eaed; border-color: #2b6cb0; }
+  #paCatFilters { margin-left: 14px; }
+  #paCatsDetails summary { cursor: pointer; color: #cfd8dc; }
   .menu-subhead:first-child { margin-top: 0; }
   .filter-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 8px; }
   .filter-grid label { min-width: 0; }
@@ -255,14 +264,24 @@
   <div class="side-head"><b>Filters</b><button id="filtersClose" type="button" aria-label="Close filters menu">✕</button></div>
   <div class="side-body">
     
-      <label><input type="checkbox" id="fMilitary"> Military only</label>
-      <label><input type="checkbox" id="fEmergency"> Emergencies only</label>
-      <label><input type="checkbox" id="fPlaneAlert"> Plane-Alert only</label>
-      <label>Plane-Alert category
-        <select id="fPaCategory">
-          <option value="" selected>All categories</option>
-        </select>
-      </label>
+      <div class="menu-subhead">Categories</div>
+      <div class="muted">All shown by default — uncheck to hide a
+        class, or use “only” to isolate it. An aircraft in several
+        classes (e.g. a military helicopter) hides if any of its
+        classes is unchecked.</div>
+      <div id="classFilters"></div>
+      <div class="btn-row">
+        <button id="classAll" type="button">Show all categories</button>
+        <button id="classNone" type="button">Hide all</button>
+      </div>
+      <details id="paCatsDetails">
+        <summary>Plane-Alert categories</summary>
+        <div class="btn-row">
+          <button id="paCatAll" type="button">Select all</button>
+          <button id="paCatNone" type="button">Select none</button>
+        </div>
+        <div id="paCatFilters"><div class="muted">loading…</div></div>
+      </details>
       <div class="muted" id="paFilterNote"></div>
       <label>Ground / airborne
         <select id="fGround">
@@ -571,8 +590,8 @@
   <b>Keyboard shortcuts</b>
   <table>
     <tr><td><kbd>/</kbd></td><td>Focus search</td></tr>
-    <tr><td><kbd>m</kbd></td><td>Military only</td></tr>
-    <tr><td><kbd>e</kbd></td><td>Emergencies only</td></tr>
+    <tr><td><kbd>m</kbd></td><td>Toggle Military category</td></tr>
+    <tr><td><kbd>e</kbd></td><td>Toggle Emergencies category</td></tr>
     <tr><td><kbd>h</kbd></td><td>Heatmap</td></tr>
     <tr><td><kbd>t</kbd></td><td>Trails</td></tr>
     <tr><td><kbd>l</kbd></td><td>Labels</td></tr>
@@ -683,7 +702,7 @@ setBasemap("osm");
 const settings = {iconScale: 1, basemap: "osm"};
 const STATE_KEY = "flightmap-state-v1";
 let savedView = null;
-let pendingPaCategory = "";   // restored before category options load
+let pendingPaOnlyCategory = "";  // legacy single-category restore
 /* Left-menu categories are rearrangeable; the order persists in the
    saved state. Unknown/missing ids fall back to the default (DOM)
    order -- a corrupt order must never break init. */
@@ -805,6 +824,8 @@ function saveState() {
       infoCollapsed: $("infoPanel").classList.contains("collapsed"),
       legendCollapsed: $("infoPanel").classList.contains("collapsed"),
       leftOrder: leftCategoryOrder(),
+      classOff: [...classOff], paOff: [...paOff],
+      paCatsOpen: $("paCatsDetails").open,
       filtersOpen: $("filtersPanel").classList.contains("open"),
       layersOpen: $("layersPanel").classList.contains("open"),
       controls: {},
@@ -846,8 +867,6 @@ function restoreState() {
       ? state.controls : {};
     for (const [id, value] of Object.entries(controls)) {
       if (!CONTROL_IDS.includes(id)) continue;
-      if (id === "fPaCategory" && typeof value === "string")
-        pendingPaCategory = value.slice(0, 80);
       const el = $(id);
       if (!el) continue;
       if (el.type === "checkbox") el.checked = !!value;
@@ -870,6 +889,9 @@ function restoreState() {
       savedSourceState[s] = !!checked;
       if (sourceBoxes[s]) sourceBoxes[s].checked = !!checked;
     }
+    applyClassState(state, controls);
+    if (typeof state.paCatsOpen === "boolean")
+      $("paCatsDetails").open = state.paCatsOpen;
     if (typeof state.panelCollapsed === "boolean" &&
         window.innerWidth > 700)
       $("panel").classList.toggle("collapsed", state.panelCollapsed);
@@ -1241,17 +1263,178 @@ function refreshIcons() {
   }
 }
 
+
+/* ---------- category filters ----------
+   Primary class comes from the server (ac.cls, classify_aircraft);
+   military / emergency / plane-alert are flags on top. Semantics:
+   everything shown by default, unchecking hides that class, and an
+   aircraft hides if ANY of its classes is unchecked (a military
+   helicopter needs both Helicopter and Military on). "only" buttons
+   isolate one class. State is stored as the OFF sets, so new
+   Plane-Alert categories default to shown. */
+const AIRCRAFT_CLASSES = [
+  ["passenger", "Passenger"], ["cargo", "Cargo"],
+  ["civilian", "Civilian / GA"], ["helicopter", "Helicopter"],
+  ["uav", "UAV / Drone"], ["military", "Military"],
+  ["emergency", "Emergencies"], ["plane-alert", "Plane-Alert"],
+  ["bizjet", "Bizjet"], ["glider", "Glider"],
+  ["seaplane", "Seaplane / amphibian"],
+  ["balloon", "Balloon / airship"],
+  ["parachutist", "Parachutist / skydiver"],
+  ["ultralight", "Ultralight"],
+  ["ground", "Ground vehicle / obstruction"],
+  ["space", "Space / transatmospheric"],
+  ["unknown", "Unknown / no type"]];
+const CLASS_IDS = AIRCRAFT_CLASSES.map(c => c[0]);
+let classOff = new Set();       // hidden primary/flag classes
+let paOff = new Set();          // hidden Plane-Alert category names
+let paCategories = {};          // category -> count, from /api/plane-alert
+const classBoxes = {};          // class id -> checkbox
+const classCounts = {};         // class id -> count span
+const paCatBoxes = {};          // category -> checkbox
+function buildClassFilters() {
+  const wrap = $("classFilters");
+  wrap.innerHTML = "";
+  for (const [id, label] of AIRCRAFT_CLASSES) {
+    const row = document.createElement("div");
+    row.className = "class-row";
+    const lab = document.createElement("label");
+    const cb = document.createElement("input");
+    cb.type = "checkbox"; cb.checked = !classOff.has(id);
+    cb.dataset.cls = id;
+    lab.appendChild(cb);
+    lab.appendChild(document.createTextNode(" " + label + " "));
+    const count = document.createElement("span");
+    count.className = "class-count";
+    lab.appendChild(count);
+    const only = document.createElement("button");
+    only.type = "button"; only.className = "only-btn";
+    only.textContent = "only";
+    only.title = "Show only " + label;
+    only.addEventListener("click", () => onlyClass(id));
+    cb.addEventListener("change", () => {
+      if (cb.checked) classOff.delete(id); else classOff.add(id);
+      syncClassFilterUI(); applyFilters(); saveState();
+    });
+    row.appendChild(lab); row.appendChild(only);
+    wrap.appendChild(row);
+    classBoxes[id] = cb; classCounts[id] = count;
+  }
+}
+function syncClassFilterUI() {
+  for (const id of CLASS_IDS)
+    if (classBoxes[id]) classBoxes[id].checked = !classOff.has(id);
+  const pa = classBoxes["plane-alert"];
+  if (pa) pa.indeterminate = !classOff.has("plane-alert") && paOff.size > 0;
+  for (const [cat, cb] of Object.entries(paCatBoxes))
+    cb.checked = !paOff.has(cat);
+}
+function onlyClass(id) {
+  classOff = new Set(CLASS_IDS.filter(x => x !== id));
+  if (id !== "plane-alert") paOff = new Set(Object.keys(paCategories));
+  else paOff = new Set();
+  syncClassFilterUI(); applyFilters(); saveState();
+}
+function toggleClass(id) {
+  if (classOff.has(id)) classOff.delete(id); else classOff.add(id);
+  syncClassFilterUI(); applyFilters(); saveState();
+}
+function buildPaCatFilters() {
+  const wrap = $("paCatFilters");
+  wrap.innerHTML = "";
+  for (const k of Object.keys(paCatBoxes)) delete paCatBoxes[k];
+  const cats = Object.keys(paCategories).sort((a, b) => a.localeCompare(b));
+  if (!cats.length) {
+    wrap.innerHTML = '<div class="muted">no categories loaded</div>';
+    return;
+  }
+  for (const cat of cats) {
+    const row = document.createElement("div");
+    row.className = "class-row";
+    const lab = document.createElement("label");
+    const cb = document.createElement("input");
+    cb.type = "checkbox"; cb.checked = !paOff.has(cat);
+    lab.appendChild(cb);
+    lab.appendChild(document.createTextNode(
+      " " + cat + " (" + paCategories[cat] + ")"));
+    const only = document.createElement("button");
+    only.type = "button"; only.className = "only-btn";
+    only.textContent = "only";
+    only.title = "Show only Plane-Alert: " + cat;
+    only.addEventListener("click", () => {
+      classOff = new Set(CLASS_IDS.filter(x => x !== "plane-alert"));
+      paOff = new Set(cats.filter(x => x !== cat));
+      syncClassFilterUI(); applyFilters(); saveState();
+    });
+    cb.addEventListener("change", () => {
+      if (cb.checked) paOff.delete(cat); else paOff.add(cat);
+      syncClassFilterUI(); applyFilters(); saveState();
+    });
+    row.appendChild(lab); row.appendChild(only);
+    wrap.appendChild(row);
+    paCatBoxes[cat] = cb;
+  }
+  syncClassFilterUI();
+}
+function validClassOff(list) {
+  if (!Array.isArray(list)) return null;
+  return new Set(list.filter(x => CLASS_IDS.includes(x)).slice(0, 50));
+}
+function validPaOff(list) {
+  if (!Array.isArray(list)) return null;
+  return new Set(list.filter(x => typeof x === "string" && x.length <= 80)
+                     .slice(0, 200));
+}
+/* Old state had fMilitary/fEmergency/fPlaneAlert "only" checkboxes
+   and a single fPaCategory dropdown. Migrate to the equivalent
+   isolate selection so existing views survive the redesign. */
+function applyClassState(state, controls) {
+  const off = validClassOff(state && state.classOff);
+  const pa = validPaOff(state && state.paOff);
+  if (off !== null || pa !== null) {
+    classOff = off || new Set();
+    paOff = pa || new Set();
+  } else if (controls && typeof controls === "object") {
+    const keep = [];
+    if (controls.fMilitary) keep.push("military");
+    if (controls.fEmergency) keep.push("emergency");
+    if (controls.fPlaneAlert || controls.fPaCategory)
+      keep.push("plane-alert");
+    if (keep.length) {
+      classOff = new Set(CLASS_IDS.filter(x => !keep.includes(x)));
+      paOff = new Set();
+      if (typeof controls.fPaCategory === "string" && controls.fPaCategory)
+        pendingPaOnlyCategory = controls.fPaCategory.slice(0, 80);
+    }
+  }
+  syncClassFilterUI();
+}
+function updateClassCounts() {
+  const counts = {};
+  for (const e of entries.values()) {
+    const ac = e.ac;
+    counts[ac.cls || "unknown"] = (counts[ac.cls || "unknown"] || 0) + 1;
+    if (isMilitary(ac) && ac.cls !== "military")
+      counts.military = (counts.military || 0) + 1;
+    if (isEmergency(ac)) counts.emergency = (counts.emergency || 0) + 1;
+    if (ac.pa) counts["plane-alert"] = (counts["plane-alert"] || 0) + 1;
+  }
+  for (const id of CLASS_IDS)
+    if (classCounts[id])
+      classCounts[id].textContent = counts[id] ? "(" + counts[id] + ")" : "";
+}
+
 /* ---------- filters ---------- */
 function textVal(id) {
   const el = $(id);
   return el ? String(el.value || "").trim().toUpperCase() : "";
 }
 function passes(ac) {
-  if ($("fMilitary").checked && !isMilitary(ac)) return false;
-  if ($("fEmergency").checked && !isEmergency(ac)) return false;
-  if ($("fPlaneAlert").checked && !ac.pa) return false;
-  const paCat = $("fPaCategory").value;
-  if (paCat && (!ac.pa || ac.pa.category !== paCat)) return false;
+  if (classOff.has(ac.cls || "unknown")) return false;
+  if (isMilitary(ac) && classOff.has("military")) return false;
+  if (isEmergency(ac) && classOff.has("emergency")) return false;
+  if (ac.pa && (classOff.has("plane-alert") ||
+                paOff.has(ac.pa.category))) return false;
   if ($("fWatchlist").checked && !isWatchlisted(ac)) return false;
   if ($("fInteresting").checked &&
       !interestingHexes.has(String(ac.hex || "").toLowerCase())) return false;
@@ -1312,8 +1495,7 @@ function passes(ac) {
   if (box && !box.checked) return false;   // unknown sources always pass
   return true;
 }
-const FILTER_DEFAULTS = {fMilitary: false, fEmergency: false,
-  fPlaneAlert: false, fPaCategory: "", fWatchlist: false,
+const FILTER_DEFAULTS = {fWatchlist: false,
   fInteresting: false, fRare: false, fType: "", fCallsign: "",
   fReg: "", fHex: "", fSquawk: "", fEmitter: "", fGround: "all",
   fAltMin: "", fAltMax: "", fGsMin: "", fGsMax: "",
@@ -1326,6 +1508,7 @@ function activeFilterCount() {
     if (val !== def) n++;
   }
   for (const s of SOURCES) if (sourceBoxes[s] && !sourceBoxes[s].checked) n++;
+  n += classOff.size + paOff.size;
   return n;
 }
 function updateFilterBadge(shown) {
@@ -1345,6 +1528,8 @@ function clearFilters() {
     if (el.type === "checkbox") el.checked = def; else el.value = def;
   }
   for (const s of SOURCES) if (sourceBoxes[s]) sourceBoxes[s].checked = true;
+  classOff = new Set(); paOff = new Set(); pendingPaOnlyCategory = "";
+  syncClassFilterUI();
   applyFilters(); saveState();
 }
 async function refreshMarkerSets(force) {
@@ -1385,6 +1570,7 @@ function applyFilters() {
   }
   updateNearest();
   updatePlaneAlertList();
+  updateClassCounts();
   updateFilterBadge([...entries.values()].filter(e => e.visible).length);
 }
 Object.keys(FILTER_DEFAULTS).forEach(id => {
@@ -1395,6 +1581,24 @@ Object.keys(FILTER_DEFAULTS).forEach(id => {
   $(id).addEventListener("input", applyFilters);
 });
 $("clearFilters").addEventListener("click", clearFilters);
+buildClassFilters();
+$("classAll").addEventListener("click", () => {
+  classOff = new Set(); paOff = new Set();
+  syncClassFilterUI(); applyFilters(); saveState();
+});
+$("classNone").addEventListener("click", () => {
+  classOff = new Set(CLASS_IDS);
+  paOff = new Set(Object.keys(paCategories));
+  syncClassFilterUI(); applyFilters(); saveState();
+});
+$("paCatAll").addEventListener("click", () => {
+  paOff = new Set(); syncClassFilterUI(); applyFilters(); saveState();
+});
+$("paCatNone").addEventListener("click", () => {
+  paOff = new Set(Object.keys(paCategories));
+  syncClassFilterUI(); applyFilters(); saveState();
+});
+$("paCatsDetails").addEventListener("toggle", saveState);
 ["lLabels", "lLabelMode", "lLabelZoom", "lColorMode",
  "lPlaneAlertBadges", "lWatchlistRing"].forEach(id =>
   $(id).addEventListener("change", () => {
@@ -2383,8 +2587,7 @@ function setPendingSelected(hex) {
   pendingSelectedUntil = Date.now() + 120000;
 }
 const VIEWS_KEY = "flightmap-views-v1";
-const CONTROL_IDS = ["fMilitary","fEmergency","fPlaneAlert","fPaCategory",
-  "fWatchlist","fInteresting","fRare","fType","fCallsign","fReg","fHex",
+const CONTROL_IDS = ["fWatchlist","fInteresting","fRare","fType","fCallsign","fReg","fHex",
   "fSquawk","fEmitter","fGround","fAltMin","fAltMax","fGsMin","fGsMax",
   "fVertical","fDistMax","fAgeMax",
   "lTrails","lLabels","lRings","lReceiverMarkers","lTerminator","lMetar",
@@ -2734,20 +2937,16 @@ function updatePlaneAlertList() {
 async function refreshPlaneAlertStatus() {
   try {
     const data = await getJSON("/api/plane-alert");
-    const sel = $("fPaCategory");
-    const current = pendingPaCategory || sel.value;
-    sel.innerHTML = "";
-    const all = document.createElement("option");
-    all.value = ""; all.textContent = "All categories";
-    sel.appendChild(all);
-    for (const [cat, count] of Object.entries(data.categories || {})) {
-      const opt = document.createElement("option");
-      opt.value = cat; opt.textContent = cat + " (" + count + ")";
-      sel.appendChild(opt);
+    paCategories = (data.categories && typeof data.categories === "object")
+      ? data.categories : {};
+    if (pendingPaOnlyCategory) {
+      /* legacy single-category selection -> hide every other category */
+      if (pendingPaOnlyCategory in paCategories)
+        paOff = new Set(Object.keys(paCategories)
+          .filter(c => c !== pendingPaOnlyCategory));
+      pendingPaOnlyCategory = "";
     }
-    if (current && [...sel.options].some(o => o.value === current))
-      sel.value = current;
-    pendingPaCategory = "";
+    buildPaCatFilters();
     const note = !data.enabled ? "Plane-Alert disabled on server"
       : data.count
         ? data.count.toLocaleString() + " listed aircraft" +
@@ -2759,8 +2958,9 @@ async function refreshPlaneAlertStatus() {
     $("paFilterNote").textContent = note;
     $("paStatusNote").textContent = note +
       " · SDR-Enthusiasts plane-alert-db (ODbL 1.0)";
-    $("fPlaneAlert").disabled = !data.enabled;
-    sel.disabled = !data.enabled;
+    if (classBoxes["plane-alert"])
+      classBoxes["plane-alert"].disabled = !data.enabled;
+    for (const cb of Object.values(paCatBoxes)) cb.disabled = !data.enabled;
     applyFilters();
   } catch (e) {
     $("paFilterNote").textContent = "Plane-Alert status unavailable";
@@ -2989,6 +3189,7 @@ function currentControls() {
   const c = map.getCenter();
   return {basemap: settings.basemap, iconScale: settings.iconScale,
           view: {lat: c.lat, lon: c.lng, zoom: map.getZoom()},
+          classOff: [...classOff], paOff: [...paOff],
           controls: controls, sources: sources};
 }
 function applyStateObject(state, opts) {
@@ -3009,8 +3210,6 @@ function applyStateObject(state, opts) {
       ? state.controls : {};
     for (const id of CONTROL_IDS) {
       if (!(id in controls)) continue;
-      if (id === "fPaCategory" && typeof controls[id] === "string")
-        pendingPaCategory = controls[id].slice(0, 80);
       const el = $(id), value = controls[id];
       if (!el) continue;
       if (el.type === "checkbox") el.checked = !!value;
@@ -3023,6 +3222,7 @@ function applyStateObject(state, opts) {
       else if (typeof value === "string" && (value === "" || isFinite(parseFloat(value))))
         el.value = value;
     }
+    applyClassState(state, controls);
     const sources = (state.sources && typeof state.sources === "object")
       ? state.sources : {};
     for (const [s, checked] of Object.entries(sources)) {
@@ -3102,10 +3302,10 @@ function updateUrl() {
     const flag = (id, key) => {
       if ($(id)) p.set(key, $(id).checked ? "1" : "0");
     };
-    flag("fMilitary", "mil"); flag("fEmergency", "emg");
-    flag("fPlaneAlert", "pa"); flag("fWatchlist", "watch");
+    p.set("classOff", [...classOff].join(","));
+    for (const cat of paOff) p.append("paOff", cat);
+    flag("fWatchlist", "watch");
     flag("fInteresting", "int"); flag("fRare", "rare");
-    p.set("pacat", $("fPaCategory").value);
     for (const [id, key] of [["fType","type"],["fCallsign","call"],
         ["fReg","reg"],["fHex","hex"],["fSquawk","sq"],["fEmitter","emit"],
         ["fGsMin","gsmin"],["fGsMax","gsmax"],["fVertical","vert"],
@@ -3144,10 +3344,13 @@ function parseUrlState() {
   if (![...p.keys()].length) { urlReady = true; return; }
   const controls = {};
   const flag = (key, id) => { if (p.has(key)) controls[id] = p.get(key) === "1"; };
-  flag("mil", "fMilitary"); flag("emg", "fEmergency");
-  flag("pa", "fPlaneAlert"); flag("watch", "fWatchlist");
-  flag("int", "fInteresting"); flag("rare", "fRare");
+  /* legacy share links: mil/emg/pa/pacat migrate in applyClassState */
+  if (p.has("mil")) controls.fMilitary = p.get("mil") === "1";
+  if (p.has("emg")) controls.fEmergency = p.get("emg") === "1";
+  if (p.has("pa")) controls.fPlaneAlert = p.get("pa") === "1";
   if (p.has("pacat")) controls.fPaCategory = p.get("pacat");
+  flag("watch", "fWatchlist");
+  flag("int", "fInteresting"); flag("rare", "fRare");
   for (const [key, id] of [["type","fType"],["call","fCallsign"],
       ["reg","fReg"],["hex","fHex"],["sq","fSquawk"],["emit","fEmitter"],
       ["gsmin","fGsMin"],["gsmax","fGsMax"],["vert","fVertical"],
@@ -3178,6 +3381,9 @@ function parseUrlState() {
   }
   const lat = numOrNull(p.get("lat")), lon = numOrNull(p.get("lon"));
   const state = {controls: controls, sources: sources,
+    classOff: p.has("classOff")
+      ? String(p.get("classOff")).split(",").filter(Boolean) : undefined,
+    paOff: p.has("paOff") ? p.getAll("paOff").slice(0, 200) : undefined,
     basemap: p.get("base") || undefined,
     iconScale: p.has("icon") ? (numOrNull(p.get("icon")) || 100) / 100 : undefined};
   if (lat !== null && lon !== null)
@@ -3286,9 +3492,13 @@ function toggleCheckbox(id) {
 function paletteActions() {
   const acts = [
     {label: "Focus search  ( / )", run: () => { $("panel").classList.remove("collapsed"); $("searchBox").focus(); }},
-    {label: "Toggle military only  (m)", run: () => toggleCheckbox("fMilitary")},
-    {label: "Toggle emergencies only  (e)", run: () => toggleCheckbox("fEmergency")},
-    {label: "Toggle Plane-Alert only", run: () => toggleCheckbox("fPlaneAlert")},
+    {label: "Toggle Military category  (m)", run: () => toggleClass("military")},
+    {label: "Toggle Emergencies category  (e)", run: () => toggleClass("emergency")},
+    {label: "Toggle Plane-Alert category", run: () => toggleClass("plane-alert")},
+    {label: "Show only military", run: () => onlyClass("military")},
+    {label: "Show all categories", run: () => {
+      classOff = new Set(); paOff = new Set();
+      syncClassFilterUI(); applyFilters(); saveState(); }},
     {label: "Toggle watchlist only", run: () => toggleCheckbox("fWatchlist")},
     {label: "Toggle interesting only", run: () => toggleCheckbox("fInteresting")},
     {label: "Toggle rare / first-seen only", run: () => toggleCheckbox("fRare")},
@@ -3386,8 +3596,8 @@ document.addEventListener("keydown", ev => {
   switch (ev.key) {
     case "/": ev.preventDefault();
       $("panel").classList.remove("collapsed"); $("searchBox").focus(); break;
-    case "m": toggleCheckbox("fMilitary"); break;
-    case "e": toggleCheckbox("fEmergency"); break;
+    case "m": toggleClass("military"); break;
+    case "e": toggleClass("emergency"); break;
     case "h": toggleCheckbox("lHeatmap"); break;
     case "t": toggleCheckbox("lTrails"); break;
     case "l": toggleCheckbox("lLabels"); break;
@@ -3497,10 +3707,8 @@ function applyFeatures() {
   if (!receiver && !receiversList.length) {
     $("lRings").disabled = true; $("lReceiverMarkers").disabled = true;
   }
-  if (f.plane_alert === false) {
-    $("fPlaneAlert").disabled = true;
-    $("fPaCategory").disabled = true;
-  }
+  if (f.plane_alert === false && classBoxes["plane-alert"])
+    classBoxes["plane-alert"].disabled = true;
 }
 async function init() {
   loadIcons();
