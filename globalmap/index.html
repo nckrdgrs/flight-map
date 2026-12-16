@@ -102,9 +102,59 @@
   .ac-popup .sect { margin-top: 7px; border-top: 1px solid #ddd; padding-top: 5px; }
   .ac-popup .msgs { max-height: 130px; overflow-y: auto; font-size: 12px; }
   .ac-popup button { margin-top: 7px; }
+
+  .mil-text { color: #e040fb; }
+  .chart { display: block; width: 100%; max-width: 280px; margin: 4px auto;
+           background: rgba(255,255,255,.04); border-radius: 6px; }
+  .sect-head { font-weight: 600; margin: 10px 0 2px; }
+  .feed-row { display: flex; align-items: center; gap: 6px; margin: 3px 0; }
+  .feed-name { flex: 0 0 86px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .spark { flex: 0 0 72px; background: rgba(255,255,255,.04); border-radius: 3px; }
+  .visitor-row { display: flex; align-items: center; gap: 8px; }
+  .visitor-thumb { width: 56px; height: 38px; object-fit: cover; border-radius: 4px;
+                   background: #232a33; flex: 0 0 56px; }
+  .watch-row { display: flex; align-items: center; gap: 8px; cursor: default; }
+  .watch-row span { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+  .watch-row .view-name { cursor: pointer; }
+  .watch-row button { padding: 2px 8px; }
+  .btn-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+  .btn-row a { background: #2b6cb0; color: #fff; border-radius: 4px;
+               padding: 5px 10px; text-decoration: none; }
+  #palette, #helpOverlay {
+    position: fixed; inset: 0; z-index: 2000; display: none;
+    background: rgba(0,0,0,.55); align-items: flex-start; justify-content: center;
+  }
+  #palette.on, #helpOverlay.on { display: flex; }
+  .palette-box { margin-top: 10vh; width: min(92vw, 480px);
+    background: rgba(18,22,28,.97); color: #e8eaed; border-radius: 10px;
+    padding: 12px; box-shadow: 0 8px 32px rgba(0,0,0,.6); max-height: 76vh; overflow-y: auto; }
+  .palette-box input { width: calc(100% - 14px); background: #232a33; color: #eee;
+    border: 1px solid #3a434f; border-radius: 4px; padding: 8px 6px; font-size: 15px; }
+  #paletteList li.palette-sel { background: #2b6cb0; color: #fff; }
+  .palette-box table { border-collapse: collapse; }
+  .palette-box td { padding: 3px 14px 3px 0; }
+  .palette-box kbd { background: #232a33; border: 1px solid #3a434f; border-radius: 3px;
+                     padding: 1px 6px; font-family: inherit; }
   @media (max-width: 700px) {
-    #status { top: auto; bottom: 28px; right: 10px; max-width: 86vw; }
-    #followbar { top: auto; bottom: 76px; }
+    /* panel becomes a bottom sheet; collapsed = handle only */
+    #panel { top: auto; bottom: 0; left: 0; right: 0; width: auto; max-width: none;
+             max-height: 55vh; border-radius: 14px 14px 0 0; }
+    #panel.collapsed { width: auto; }
+    #panelHead { min-height: 48px; cursor: pointer; }
+    #panelHead button, #legendHead button { min-width: 44px; min-height: 44px; }
+    #panel button, .btn-row a { min-height: 40px; padding: 8px 14px; }
+    #panel label { min-height: 40px; display: flex; align-items: center; gap: 8px;
+                   flex-wrap: wrap; }
+    #panel label.inline { display: inline-flex; margin-right: 12px; }
+    #panel input[type="checkbox"] { width: 22px; height: 22px; flex: 0 0 auto; }
+    #panel input[type="text"], #panel input[type="number"], #panel select {
+      min-height: 40px; font-size: 15px; }
+    #panel summary { min-height: 40px; display: flex; align-items: center; }
+    #panel .list li { min-height: 40px; display: flex; align-items: center; }
+    #legendPanel { top: 10px; right: 10px; max-height: 45vh; }
+    #status { bottom: 62px; right: 10px; max-width: 86vw; }
+    #followbar { bottom: 112px; }
+    #followbar button { min-height: 40px; }
   }
 </style>
 </head>
@@ -148,6 +198,8 @@
       <label><input type="checkbox" id="lTerminator"> Day/night terminator</label>
       <label><input type="checkbox" id="lMetar"> METAR / airports</label>
       <label><input type="checkbox" id="lHeatmap"> Heatmap (history)</label>
+      <label><input type="checkbox" id="lCorridors"> Corridors (7-day routes)</label>
+      <label><input type="checkbox" id="lPrediction"> Prediction cone (selected/followed)</label>
       <label>Heatmap shows
         <select id="heatKind">
           <option value="all" selected>All aircraft</option>
@@ -164,6 +216,75 @@
         </select>
       </label>
       <div class="muted" id="heatNote"></div>
+    </details>
+
+
+    <details id="receiverSection">
+      <summary>Receiver</summary>
+      <label id="receiverSelectWrap" style="display:none">Receiver
+        <select id="receiverSelect"></select>
+      </label>
+      <div class="sect-head">Coverage (30 days)</div>
+      <canvas id="coverageCanvas" class="chart" width="260" height="260"></canvas>
+      <div class="muted" id="coverageNote"></div>
+      <div class="sect-head">Receiver stats</div>
+      <div id="receiverStats" class="muted">loading…</div>
+      <canvas id="receiverSpark" class="chart" width="260" height="36"
+              title="message rate history"></canvas>
+      <div class="sect-head">Feed health</div>
+      <div id="feedHealth" class="muted">loading…</div>
+      <div class="sect-head">Traffic rhythm (7 days, hourly)</div>
+      <canvas id="rhythmCanvas" class="chart" width="260" height="110"></canvas>
+      <div class="muted"><span style="color:#29b6f6">■</span> civil
+        <span style="color:#e040fb">■</span> military · distinct aircraft/hour</div>
+    </details>
+
+    <details id="analysisSection">
+      <summary>Analysis</summary>
+      <div class="sect-head">Interesting aircraft</div>
+      <ul class="list" id="interestingList"><li class="muted">open to load…</li></ul>
+      <div class="sect-head">Rare / first-seen visitors</div>
+      <ul class="list" id="visitorsList"><li class="muted">open to load…</li></ul>
+      <div class="sect-head">Overhead passes</div>
+      <ul class="list" id="passesList"><li class="muted">open to load…</li></ul>
+      <div class="sect-head">Deviations</div>
+      <ul class="list" id="deviationsList"><li class="muted">open to load…</li></ul>
+      <div class="sect-head">Icon coverage (missing typecodes, 7 days)</div>
+      <ul class="list" id="iconCoverageList"><li class="muted">open to load…</li></ul>
+    </details>
+
+    <details id="watchlistSection">
+      <summary>Watchlist</summary>
+      <ul class="list" id="watchlistList"><li class="muted">loading…</li></ul>
+      <input type="text" id="watchInput" placeholder="hex / reg / callsign">
+      <button id="watchAdd" type="button">Add</button>
+      <div class="muted" id="watchMsg"></div>
+      <div class="muted">Entries from the server environment are read-only here.</div>
+    </details>
+
+    <details id="viewsSection">
+      <summary>Saved views, share &amp; export</summary>
+      <input type="text" id="viewName" placeholder="view name">
+      <button id="viewSave" type="button">Save view</button>
+      <ul class="list" id="savedViewsList"><li class="muted">no saved views yet</li></ul>
+      <div class="btn-row">
+        <button id="copyShare" type="button">Copy share link</button>
+      </div>
+      <div class="muted" id="viewMsg"></div>
+      <div class="sect-head">Export</div>
+      <div class="btn-row">
+        <a href="/api/export/aircraft.csv" download>Export aircraft CSV</a>
+        <a href="/api/export/aircraft.json" download>Export aircraft JSON</a>
+        <button id="exportHistory" type="button">Export history CSV (24 h)</button>
+        <button id="screenshotBtn" type="button">Screenshot PNG</button>
+      </div>
+      <div class="muted" id="shotNote">Screenshot composites the visible map
+        tiles with aircraft dots/labels. If the tile host blocks CORS, the
+        basemap is omitted and only dots/labels are saved.</div>
+      <div class="muted">Shortcuts: <b>/</b> search · <b>m</b> military ·
+        <b>e</b> emergencies · <b>h</b> heatmap · <b>t</b> trails ·
+        <b>l</b> labels · <b>r</b> rings · <b>?</b> help ·
+        <b>Ctrl/Cmd+K</b> command palette.</div>
     </details>
 
     <details id="settingsSection">
@@ -225,6 +346,27 @@
   </div>
 </div>
 
+
+<div id="palette"><div class="palette-box">
+  <input type="text" id="paletteInput" placeholder="Type an action… (↑↓ + Enter, Esc to close)">
+  <ul class="list" id="paletteList"></ul>
+</div></div>
+<div id="helpOverlay"><div class="palette-box">
+  <b>Keyboard shortcuts</b>
+  <table>
+    <tr><td><kbd>/</kbd></td><td>Focus search</td></tr>
+    <tr><td><kbd>m</kbd></td><td>Military only</td></tr>
+    <tr><td><kbd>e</kbd></td><td>Emergencies only</td></tr>
+    <tr><td><kbd>h</kbd></td><td>Heatmap</td></tr>
+    <tr><td><kbd>t</kbd></td><td>Trails</td></tr>
+    <tr><td><kbd>l</kbd></td><td>Labels</td></tr>
+    <tr><td><kbd>r</kbd></td><td>Receiver range rings</td></tr>
+    <tr><td><kbd>Ctrl/Cmd+K</kbd></td><td>Command palette</td></tr>
+    <tr><td><kbd>?</kbd></td><td>This help</td></tr>
+    <tr><td><kbd>Esc</kbd></td><td>Close palette / help</td></tr>
+  </table>
+  <div class="muted">Shortcuts don't fire while typing in a field. Click to close.</div>
+</div></div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 "use strict";
@@ -323,7 +465,7 @@ function saveState() {
     for (const id of ["fMilitary", "fEmergency", "fGround", "fAltMin",
                       "fAltMax", "lTrails", "lLabels", "lRings",
                       "lTerminator", "lMetar", "lHeatmap", "heatKind",
-                      "heatDetail", "pbWindow"]) {
+                      "heatDetail", "lCorridors", "lPrediction", "pbWindow"]) {
       const el = $(id);
       if (el) state.controls[id] =
         (el.type === "checkbox") ? el.checked : el.value;
@@ -331,6 +473,7 @@ function saveState() {
     for (const s of SOURCES)
       if (sourceBoxes[s]) state.sources[s] = sourceBoxes[s].checked;
     localStorage.setItem(STATE_KEY, JSON.stringify(state));
+    scheduleUrlUpdate();
   } catch (e) { /* storage unavailable: settings just won't persist */ }
 }
 function restoreState() {
@@ -372,8 +515,10 @@ function restoreState() {
     }
     const sources = (state.sources && typeof state.sources === "object")
       ? state.sources : {};
-    for (const [s, checked] of Object.entries(sources))
+    for (const [s, checked] of Object.entries(sources)) {
+      savedSourceState[s] = !!checked;
       if (sourceBoxes[s]) sourceBoxes[s].checked = !!checked;
+    }
     if (typeof state.panelCollapsed === "boolean")
       $("panel").classList.toggle("collapsed", state.panelCollapsed);
     if (typeof state.legendCollapsed === "boolean")
@@ -405,11 +550,13 @@ const selectedTrailLayer = L.layerGroup().addTo(map);
 const metarLayer = L.layerGroup().addTo(map);
 const aircraftLayer = L.layerGroup().addTo(map);
 const playbackLayer = L.layerGroup().addTo(map);
+const corridorLayer = L.layerGroup().addTo(map);
+const predictionLayer = L.layerGroup().addTo(map);
 
 /* ---------- state ---------- */
 const SOURCES = ["local", "adsbhub", "flyitaly", "adsblol", "airplanes", "adsbfi"];
 const EMERGENCY = new Set(["7500", "7600", "7700"]);
-let config = {receiver: {lat: null, lon: null},
+let config = {receiver: {lat: null, lon: null}, receivers: [],
               features: {history: true, alerts: true, metar: true, photo: true, route: true, airframes: true}};
 let receiver = null;                 // {lat, lon} or null
 const entries = new Map();           // hex -> {marker, ac, baseLat, baseLon, baseTime, iconKey, visible}
@@ -723,6 +870,8 @@ function setFollow(hex) {
   } else {
     bar.classList.remove("on");
   }
+  drawPrediction();
+  scheduleUrlUpdate();
 }
 $("stopFollow").addEventListener("click", () => setFollow(null));
 
@@ -746,6 +895,8 @@ function popupHtml(ac) {
     '<div class="sect" data-sect="route"></div>' +
     '<div class="sect" data-sect="photo"></div>' +
     '<div class="sect" data-sect="airframes"></div>' +
+    '<div class="sect" data-sect="profile"><b>Altitude / speed (6 h)</b><br>' +
+    '<canvas width="260" height="110" style="width:100%"></canvas></div>' +
     '<button type="button" data-follow="' + esc(ac.hex) + '">Follow</button></div>';
   return h;
 }
@@ -833,11 +984,15 @@ async function refreshSelectedTrail() {
 function showSelectedTrail(hex) {
   selectedHex = hex;
   refreshSelectedTrail();
+  drawPrediction();
+  scheduleUrlUpdate();
 }
 function clearSelectedTrail(hex) {
   if (hex && selectedHex !== hex) return;
   selectedHex = null;
   selectedTrailLayer.clearLayers();
+  drawPrediction();
+  scheduleUrlUpdate();
 }
 setInterval(refreshSelectedTrail, 15000);
 function bindAircraftPopup(entry) {
@@ -849,6 +1004,7 @@ function bindAircraftPopup(entry) {
     const btn = root.querySelector("[data-follow]");
     if (btn) btn.addEventListener("click", () => setFollow(entry.ac.hex));
     fillPopup(entry.ac, root);
+    fillProfile(entry.ac, root);
   });
   entry.marker.on("popupclose", () => clearSelectedTrail(entry.ac.hex));
 }
@@ -868,6 +1024,7 @@ async function refreshAircraft() {
     const now = Date.now();
     for (const ac of data.aircraft || []) {
       if (typeof ac.lat !== "number" || typeof ac.lon !== "number" || !ac.hex) continue;
+      if (ac.source) ensureSourceBox(String(ac.source));
       seen.add(ac.hex);
       let e = entries.get(ac.hex);
       if (!e) {
@@ -891,6 +1048,11 @@ async function refreshAircraft() {
       }
     }
     applyFilters();
+    if (pendingSelectedHex && entries.has(pendingSelectedHex)) {
+      showSelectedTrail(pendingSelectedHex);
+      pendingSelectedHex = null;
+    }
+    drawPrediction();
     const src = Object.entries(data.sources || {})
       .map(([k, v]) => k + ": " + (v.ok ? v.count : "ERR " + (v.error || "?"))).join(" · ");
     $("status").textContent =
@@ -956,20 +1118,28 @@ function updateNearest() {
 /* ---------- receiver & range rings ---------- */
 function drawReceiver() {
   ringLayer.clearLayers();
-  if (!receiver || !$("lRings").checked) return;
-  L.marker([receiver.lat, receiver.lon], {
-    icon: L.divIcon({className: "plane-icon",
-      html: '<div style="font-size:18px;text-align:center;text-shadow:0 0 3px #fff">📡</div>',
-      iconSize: [24, 24], iconAnchor: [12, 12]})
-  }).bindTooltip("local receiver").addTo(ringLayer);
-  for (const nm of [50, 100, 150, 200]) {
-    L.circle([receiver.lat, receiver.lon], {
-      radius: nm * 1852, color: "#c0392b", weight: 1, opacity: 0.55,
-      fill: false, dashArray: "4 4", interactive: false
-    }).addTo(ringLayer);
-    L.tooltip({permanent: true, direction: "center", className: "muted", opacity: 0.8})
-      .setLatLng([receiver.lat + nm / 60, receiver.lon])
-      .setContent(nm + " nm").addTo(ringLayer);
+  if (!$("lRings").checked) return;
+  const list = (typeof receiversList !== "undefined" && receiversList.length)
+    ? receiversList
+    : (receiver ? [{name: "local", lat: receiver.lat, lon: receiver.lon, primary: true}] : []);
+  for (const r of list) {
+    L.marker([r.lat, r.lon], {
+      icon: L.divIcon({className: "plane-icon",
+        html: '<div style="font-size:18px;text-align:center;text-shadow:0 0 3px #fff">📡</div>',
+        iconSize: [24, 24], iconAnchor: [12, 12]})
+    }).bindTooltip(esc(r.name) + (r.primary ? " (primary receiver)" : " (receiver)"))
+      .addTo(ringLayer);
+    L.tooltip({permanent: true, direction: "top", className: "muted", opacity: 0.85})
+      .setLatLng([r.lat, r.lon]).setContent(esc(r.name)).addTo(ringLayer);
+    for (const nm of [50, 100, 150, 200]) {
+      L.circle([r.lat, r.lon], {
+        radius: nm * 1852, color: r.primary ? "#c0392b" : "#1565c0",
+        weight: 1, opacity: 0.55, fill: false, dashArray: "4 4", interactive: false
+      }).addTo(ringLayer);
+      L.tooltip({permanent: true, direction: "center", className: "muted", opacity: 0.8})
+        .setLatLng([r.lat + nm / 60, r.lon])
+        .setContent(nm + " nm").addTo(ringLayer);
+    }
   }
 }
 $("lRings").addEventListener("change", drawReceiver);
@@ -1298,7 +1468,7 @@ $("legendToggle").addEventListener("click", saveState);
 /* Only user moves are saved: follow-mode pans, receiver centering and
    view restore set suppressMove and must not overwrite the saved view. */
 map.on("moveend", () => { if (!suppressMove) saveState(); });
-if (window.innerWidth < 700) $("panel").classList.add("collapsed");
+if (window.innerWidth <= 700) $("panel").classList.add("collapsed");
 
 /* ---------- map movement ---------- */
 let moveTimer = null, layerTimer = null;
@@ -1313,6 +1483,938 @@ map.on("moveend", () => {
   }, 600);
 });
 
+
+/* ---------- receivers, analysis, watchlist, views, share, export ---------- */
+let receiversList = [];            // [{name,lat,lon,primary}] from /api/config
+let pendingSelectedHex = null;
+const VIEWS_KEY = "flightmap-views-v1";
+const CONTROL_IDS = ["fMilitary","fEmergency","fGround","fAltMin","fAltMax",
+  "lTrails","lLabels","lRings","lTerminator","lMetar","lHeatmap","heatKind",
+  "heatDetail","lCorridors","lPrediction","pbWindow"];
+function numOrNull(v) { const n = (typeof v === "number") ? v : parseFloat(v);
+  return isFinite(n) ? n : null; }
+function sectionOpen(id) { const el = $(id); return !!(el && el.open); }
+function mutedNote(ul, msg) { if (ul) ul.innerHTML = '<li class="muted">' + esc(msg) + "</li>"; }
+function historyOffNote(e) {
+  return "unavailable (history may be disabled)" + (e && e.message ? " — " + e.message : "");
+}
+function gotoAircraft(hex, lat, lon) {
+  const e = hex && entries.get(hex);
+  if (e) { findAndFollow(e.ac); return; }
+  if (typeof lat === "number" && typeof lon === "number")
+    map.setView([lat, lon], Math.max(map.getZoom(), 9));
+  if (hex) { setFollow(hex); showSelectedTrail(hex); }
+}
+function listItem(text, onClick, cls) {
+  const li = document.createElement("li");
+  li.textContent = text;
+  if (cls) li.className = cls;
+  if (onClick) li.addEventListener("click", onClick);
+  return li;
+}
+
+/* dynamic source filter boxes (extra receivers appear as sources) */
+const savedSourceState = {};
+function ensureSourceBox(name) {
+  if (!name || typeof name !== "string" || sourceBoxes[name]) return;
+  if (!/^[A-Za-z0-9 _.-]{1,40}$/.test(name)) return;
+  const lab = document.createElement("label");
+  lab.className = "inline";
+  const cb = document.createElement("input");
+  cb.type = "checkbox";
+  cb.checked = savedSourceState[name] !== false;
+  cb.dataset.source = name;
+  lab.appendChild(cb);
+  lab.appendChild(document.createTextNode(" " + name));
+  $("sourceFilters").appendChild(lab);
+  sourceBoxes[name] = cb;
+  if (!SOURCES.includes(name)) SOURCES.push(name);
+  cb.addEventListener("change", () => { applyFilters(); saveState(); });
+}
+
+/* ----- receiver section: coverage polar, stats, feed health, rhythm ----- */
+function drawCoverage(data) {
+  const cv = $("coverageCanvas"); if (!cv) return;
+  const ctx = cv.getContext("2d"), W = cv.width, H = cv.height;
+  const cx = W / 2, cy = H / 2, R = Math.min(W, H) / 2 - 18;
+  ctx.clearRect(0, 0, W, H);
+  const sectors = (data && Array.isArray(data.sectors)) ? data.sectors : [];
+  let maxNm = numOrNull(data && data.max_nm) || 0;
+  for (const s of sectors) maxNm = Math.max(maxNm, numOrNull(s.max_nm) || 0);
+  if (!sectors.length || maxNm <= 0) {
+    ctx.fillStyle = "#9aa4b0"; ctx.font = "12px system-ui"; ctx.textAlign = "center";
+    ctx.fillText("no coverage data yet", cx, cy); return;
+  }
+  const ringStep = maxNm > 300 ? 100 : maxNm > 150 ? 50 : 25;
+  ctx.font = "10px system-ui"; ctx.textAlign = "left";
+  for (let nm = ringStep; nm <= maxNm; nm += ringStep) {
+    ctx.beginPath(); ctx.arc(cx, cy, R * nm / maxNm, 0, 2 * Math.PI);
+    ctx.strokeStyle = "rgba(154,164,176,.35)"; ctx.stroke();
+    ctx.fillStyle = "#9aa4b0"; ctx.fillText(nm + " nm", cx + 3, cy - R * nm / maxNm + 11);
+  }
+  ctx.fillStyle = "#cfd8dc"; ctx.textAlign = "center";
+  ctx.fillText("N", cx, 12); ctx.fillText("S", cx, H - 4);
+  ctx.fillText("E", W - 8, cy + 3); ctx.fillText("W", 8, cy + 3);
+  const maxCount = sectors.reduce((m, s) => Math.max(m, numOrNull(s.count) || 0), 1);
+  for (const s of sectors) {
+    const b = numOrNull(s.bearing_deg), nm = numOrNull(s.max_nm);
+    if (b === null || !nm) continue;
+    const half = 5 * Math.PI / 180;                 // 36 sectors = 10° each
+    const a0 = (b - 90) * Math.PI / 180 - half, a1 = (b - 90) * Math.PI / 180 + half;
+    const r = R * Math.min(1, nm / maxNm);
+    const alpha = 0.25 + 0.65 * Math.log1p(numOrNull(s.count) || 0) / Math.log1p(maxCount);
+    ctx.beginPath(); ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, r, a0, a1); ctx.closePath();
+    ctx.fillStyle = "rgba(41,182,246," + alpha.toFixed(3) + ")"; ctx.fill();
+    ctx.strokeStyle = "rgba(41,182,246,.7)"; ctx.stroke();
+  }
+  ctx.beginPath(); ctx.arc(cx, cy, 3, 0, 2 * Math.PI);
+  ctx.fillStyle = "#ff7043"; ctx.fill();
+}
+async function refreshCoverage() {
+  const sel = $("receiverSelect");
+  const name = sel && sel.value ? sel.value : "";
+  try {
+    const data = await getJSON("/api/coverage?days=30" +
+      (name ? "&receiver=" + encodeURIComponent(name) : ""));
+    drawCoverage(data);
+    $("coverageNote").textContent = "30-day max range by bearing" +
+      (data.receiver ? " · " + data.receiver : "") +
+      (data.points != null ? " · " + data.points + " points" : "") +
+      (data.max_nm != null ? " · max " + fmtNum(data.max_nm, 0) + " nm" : "");
+  } catch (e) {
+    drawCoverage(null);
+    $("coverageNote").textContent = historyOffNote(e);
+  }
+}
+function sparkline(canvas, values, color) {
+  const ctx = canvas.getContext("2d"), W = canvas.width, H = canvas.height;
+  ctx.clearRect(0, 0, W, H);
+  const vals = values.filter(v => typeof v === "number" && isFinite(v));
+  if (vals.length < 2) { ctx.fillStyle = "#9aa4b0"; ctx.font = "9px system-ui";
+    ctx.fillText("—", 2, H - 3); return; }
+  const lo = Math.min(...vals), hi = Math.max(...vals), span = (hi - lo) || 1;
+  ctx.beginPath();
+  vals.forEach((v, i) => {
+    const x = i / (vals.length - 1) * (W - 2) + 1;
+    const y = H - 2 - (v - lo) / span * (H - 4);
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  });
+  ctx.strokeStyle = color || "#29b6f6"; ctx.lineWidth = 1.2; ctx.stroke();
+}
+async function refreshReceiverStats() {
+  try {
+    const s = await getJSON("/api/receiver-stats");
+    const byType = s.local_by_type || {};
+    const typeBits = Object.entries(byType)
+      .map(([k, v]) => esc(k) + " " + esc(v)).join(" · ");
+    const bySrc = Object.entries(s.by_source || {})
+      .map(([k, v]) => esc(k) + ": " + esc(v)).join(" · ");
+    $("receiverStats").innerHTML =
+      "aircraft today " + esc(s.aircraft_today != null ? s.aircraft_today : "—") +
+      " · 7d " + esc(s.aircraft_7d != null ? s.aircraft_7d : "—") + "<br>" +
+      "msg rate " + (s.messages_rate != null ? fmtNum(s.messages_rate, 1) + "/s" : "—") +
+      " · max range " + (s.max_range_nm != null ? fmtNum(s.max_range_nm, 1) + " nm" : "—") +
+      " · record " + (s.max_range_record_nm != null ? fmtNum(s.max_range_record_nm, 1) + " nm" : "—") + "<br>" +
+      (typeBits ? "local by type: " + typeBits + "<br>" : "") +
+      (bySrc ? "by source: " + bySrc : "");
+    const samples = Array.isArray(s.samples) ? s.samples : [];
+    const cv = $("receiverSpark");
+    if (cv) sparkline(cv, samples.map(x => numOrNull(x && x.messages_rate)), "#2ecc71");
+  } catch (e) { $("receiverStats").textContent = historyOffNote(e); }
+}
+async function refreshFeedHealth() {
+  const box = $("feedHealth");
+  try {
+    const data = await getJSON("/api/feed-health");
+    const sources = (data && data.sources) || {};
+    const names = Object.keys(sources);
+    box.innerHTML = names.length ? "" : '<div class="muted">no feed data</div>';
+    for (const name of names) {
+      const s = sources[name] || {};
+      const row = document.createElement("div");
+      row.className = "feed-row";
+      const label = document.createElement("span");
+      label.className = "feed-name";
+      label.textContent = (s.ok ? "● " : "○ ") + name;
+      label.style.color = s.ok ? "#2ecc71" : "#ff6b6b";
+      const meta = document.createElement("span");
+      meta.className = "muted";
+      meta.textContent = (s.count != null ? s.count + " ac" : "") +
+        (s.uptime_pct != null ? " · up " + fmtNum(s.uptime_pct, 1) + "%" : "") +
+        (s.error ? " · " + s.error : "");
+      const cv = document.createElement("canvas");
+      cv.width = 72; cv.height = 18; cv.className = "spark";
+      const samples = Array.isArray(s.samples) ? s.samples : [];
+      sparkline(cv, samples.map(x => x && x.ok ? (numOrNull(x.count) || 0) : 0),
+                s.ok ? "#29b6f6" : "#ff6b6b");
+      row.appendChild(label); row.appendChild(cv); row.appendChild(meta);
+      box.appendChild(row);
+    }
+  } catch (e) { box.innerHTML = '<div class="muted">' + esc(historyOffNote(e)) + "</div>"; }
+}
+function drawRhythm(data) {
+  const cv = $("rhythmCanvas"); if (!cv) return;
+  const ctx = cv.getContext("2d"), W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  const buckets = (data && Array.isArray(data.buckets)) ? data.buckets : [];
+  if (!buckets.length) { ctx.fillStyle = "#9aa4b0"; ctx.font = "12px system-ui";
+    ctx.textAlign = "center"; ctx.fillText("no rhythm data yet", W / 2, H / 2); return; }
+  const max = buckets.reduce((m, b) =>
+    Math.max(m, (numOrNull(b.civil) || 0) + (numOrNull(b.military) || 0)), 1);
+  const bw = Math.max(1, (W - 8) / buckets.length), base = H - 16;
+  buckets.forEach((b, i) => {
+    const x = 4 + i * bw;
+    const civilH = (numOrNull(b.civil) || 0) / max * (base - 6);
+    const milH = (numOrNull(b.military) || 0) / max * (base - 6);
+    ctx.fillStyle = "#29b6f6"; ctx.fillRect(x, base - civilH, Math.max(1, bw - 1), civilH);
+    ctx.fillStyle = "#e040fb"; ctx.fillRect(x, base - civilH - milH, Math.max(1, bw - 1), milH);
+  });
+  ctx.fillStyle = "#9aa4b0"; ctx.font = "9px system-ui"; ctx.textAlign = "left";
+  const fmtDay = ts => new Date(ts * 1000).toLocaleDateString([], {month: "numeric", day: "numeric"});
+  if (buckets[0].ts) ctx.fillText(fmtDay(buckets[0].ts), 4, H - 4);
+  const last = buckets[buckets.length - 1];
+  if (last.ts) { ctx.textAlign = "right"; ctx.fillText(fmtDay(last.ts), W - 4, H - 4); }
+  ctx.textAlign = "left"; ctx.fillText("max " + max + "/h", 4, 10);
+}
+async function refreshRhythm() {
+  try { drawRhythm(await getJSON("/api/rhythm?days=7")); }
+  catch (e) { drawRhythm(null); }
+}
+function refreshReceiverSection() {
+  refreshCoverage(); refreshReceiverStats(); refreshFeedHealth(); refreshRhythm();
+}
+
+/* ----- analysis section ----- */
+async function refreshInteresting() {
+  const ul = $("interestingList");
+  try {
+    const data = await getJSON("/api/interesting");
+    const items = Array.isArray(data.items) ? data.items : [];
+    ul.innerHTML = items.length ? "" : '<li class="muted">nothing interesting right now</li>';
+    for (const it of items.slice(0, 40)) {
+      const kinds = Array.isArray(it.kinds) ? it.kinds.join(", ") : "";
+      const li = listItem(
+        (String(it.flight || "").trim() || it.r || String(it.hex || "").toUpperCase()) +
+        (it.t ? " · " + it.t : "") + (kinds ? " — " + kinds : "") +
+        (it.detail ? " · " + it.detail : "") +
+        (typeof it.alt_baro === "number" ? " · " + it.alt_baro.toLocaleString() + " ft" : ""),
+        () => gotoAircraft(it.hex, it.lat, it.lon),
+        it.military ? "mil-text" : "");
+      ul.appendChild(li);
+    }
+  } catch (e) { mutedNote(ul, historyOffNote(e)); }
+}
+const visitorPhotoCache = new Map();
+async function fillVisitorPhoto(hex, img) {
+  if (!hex || !config.features.photo) return;
+  if (visitorPhotoCache.has(hex)) {
+    const u = visitorPhotoCache.get(hex); if (u) img.src = u; else img.remove();
+    return;
+  }
+  try {
+    const data = await getJSON("/api/photo/" + encodeURIComponent(hex));
+    const ph = (data.photos || [])[0];
+    const thumb = ph && safeUrl(ph.thumbnail);
+    visitorPhotoCache.set(hex, thumb || "");
+    if (thumb && img.isConnected) img.src = thumb; else img.remove();
+  } catch (e) { visitorPhotoCache.set(hex, ""); img.remove(); }
+}
+async function refreshVisitors() {
+  const ul = $("visitorsList");
+  try {
+    const data = await getJSON("/api/visitors?limit=50");
+    const items = Array.isArray(data.visitors) ? data.visitors : [];
+    ul.innerHTML = items.length ? "" : '<li class="muted">no rare visitors recorded</li>';
+    items.slice(0, 30).forEach((v, i) => {
+      const li = document.createElement("li");
+      li.className = "visitor-row";
+      const img = document.createElement("img");
+      img.className = "visitor-thumb"; img.alt = ""; img.loading = "lazy";
+      const span = document.createElement("span");
+      span.textContent = (v.ts ? fmtTime(v.ts) + " " : "") +
+        (String(v.flight || "").trim() || v.r || String(v.hex || "").toUpperCase()) +
+        (v.t ? " · " + v.t : "") + " — " + (v.kind || "rare") +
+        (v.detail ? " · " + v.detail : "");
+      if (v.military) span.className = "mil-text";
+      li.appendChild(img); li.appendChild(span);
+      li.addEventListener("click", () => gotoAircraft(v.hex, v.lat, v.lon));
+      ul.appendChild(li);
+      if (i < 20) fillVisitorPhoto(v.hex, img); else img.remove();
+    });
+  } catch (e) { mutedNote(ul, historyOffNote(e)); }
+}
+async function refreshPasses() {
+  const ul = $("passesList");
+  try {
+    const data = await getJSON("/api/passes");
+    const items = Array.isArray(data.passes) ? data.passes : [];
+    ul.innerHTML = items.length ? "" : '<li class="muted">no overhead passes predicted</li>';
+    for (const p of items.slice(0, 30)) {
+      const eta = (typeof p.eta_s === "number") ? Math.round(p.eta_s / 60) : null;
+      ul.appendChild(listItem(
+        (String(p.flight || "").trim() || String(p.hex || "").toUpperCase()) +
+        (p.t ? " · " + p.t : "") +
+        (p.watchlist ? " ★" : "") + (p.military ? " · military" : "") +
+        " — closest " + fmtNum(p.closest_nm, 1) + " nm" +
+        (eta !== null ? " in ~" + eta + " min" : "") +
+        (typeof p.distance_nm === "number" ? " (now " + fmtNum(p.distance_nm, 0) + " nm)" : "") +
+        (typeof p.alt_baro === "number" ? " · " + p.alt_baro.toLocaleString() + " ft" : ""),
+        () => gotoAircraft(p.hex, p.lat, p.lon),
+        p.military ? "mil-text" : ""));
+    }
+  } catch (e) { mutedNote(ul, historyOffNote(e)); }
+}
+async function refreshDeviations() {
+  const ul = $("deviationsList");
+  try {
+    const data = await getJSON("/api/deviations");
+    const items = Array.isArray(data.items) ? data.items : [];
+    ul.innerHTML = items.length ? "" : '<li class="muted">no deviations detected</li>';
+    for (const d of items.slice(0, 30)) {
+      ul.appendChild(listItem(
+        (String(d.flight || "").trim() || String(d.hex || "").toUpperCase()) +
+        (d.t ? " · " + d.t : "") +
+        " — track " + fmtNum(d.track, 0) + "° vs expected " +
+        fmtNum(d.expected_bearing, 0) + "°" + (d.detail ? " · " + d.detail : ""),
+        () => gotoAircraft(d.hex, d.lat, d.lon)));
+    }
+  } catch (e) { mutedNote(ul, historyOffNote(e)); }
+}
+async function refreshIconCoverage() {
+  const ul = $("iconCoverageList");
+  try {
+    const data = await getJSON("/api/icon-coverage?days=7");
+    const missing = Array.isArray(data.missing) ? data.missing.slice() : [];
+    missing.sort((a, b) => (b.count || 0) - (a.count || 0));
+    ul.innerHTML = "";
+    ul.appendChild(listItem(
+      "covered " + (data.covered_count != null ? data.covered_count : "—") +
+      " typecodes · unknown-type reports " +
+      (data.unknown_type_count != null ? data.unknown_type_count : "—"), null, "muted"));
+    if (!missing.length)
+      ul.appendChild(listItem("no missing icons in the last 7 days", null, "muted"));
+    for (const m of missing.slice(0, 40)) {
+      ul.appendChild(listItem(
+        String(m.t || "?") + " — " + (m.count != null ? m.count : "?") + " reports" +
+        (m.last_seen ? " · last " + new Date(m.last_seen * 1000).toLocaleString() : ""),
+        null));
+    }
+  } catch (e) { mutedNote(ul, historyOffNote(e)); }
+}
+function refreshAnalysis() {
+  refreshInteresting(); refreshVisitors(); refreshPasses();
+  refreshDeviations(); refreshIconCoverage();
+}
+
+/* ----- corridors + prediction cone ----- */
+async function refreshCorridors() {
+  if (!$("lCorridors") || !$("lCorridors").checked) return;
+  try {
+    const data = await getJSON("/api/corridors?days=7");
+    const edges = (Array.isArray(data.edges) ? data.edges : [])
+      .filter(e => Array.isArray(e.from) && Array.isArray(e.to) &&
+        e.from.every(v => typeof v === "number") &&
+        e.to.every(v => typeof v === "number"))
+      .sort((a, b) => (b.count || 0) - (a.count || 0)).slice(0, 500);
+    corridorLayer.clearLayers();
+    const max = edges.reduce((m, e) => Math.max(m, e.count || 0), 1);
+    for (const e of edges) {
+      const ratio = Math.log1p(e.count || 0) / Math.log1p(max);
+      L.polyline([e.from, e.to], {color: "#ffb300", interactive: false,
+        weight: 1 + 5 * ratio, opacity: 0.15 + 0.65 * ratio})
+        .bindTooltip((e.count || 0) + " transits").addTo(corridorLayer);
+    }
+    /* tooltip needs interactivity; re-enable hit area via invisible twin is
+       overkill — keep lines non-interactive so aircraft stay clickable. */
+  } catch (e) { /* keep old corridors on error */ }
+}
+function destinationPoint(lat, lon, bearingDegVal, distNm) {
+  const rad = Math.PI / 180, R = 3440.065, d = distNm / R;
+  const br = bearingDegVal * rad, la1 = lat * rad, lo1 = lon * rad;
+  const la2 = Math.asin(Math.sin(la1) * Math.cos(d) +
+    Math.cos(la1) * Math.sin(d) * Math.cos(br));
+  const lo2 = lo1 + Math.atan2(Math.sin(br) * Math.sin(d) * Math.cos(la1),
+    Math.cos(d) - Math.sin(la1) * Math.sin(la2));
+  return [la2 / rad, normLon(lo2 / rad)];
+}
+function drawPrediction() {
+  predictionLayer.clearLayers();
+  const box = $("lPrediction");
+  if (!box || !box.checked || playback.active) return;
+  const hex = followHex || selectedHex;
+  const e = hex && entries.get(hex);
+  if (!e) return;
+  const ac = e.ac;
+  if (typeof ac.gs !== "number" || ac.gs <= 0 || typeof ac.track !== "number" ||
+      typeof ac.lat !== "number" || typeof ac.lon !== "number") return;
+  const origin = e.marker.getLatLng();
+  const pts = [1, 5, 10].map(min => ({
+    min: min,
+    p: destinationPoint(origin.lat, origin.lng, ac.track, ac.gs * min / 60)
+  }));
+  /* widening cone: half-angle grows with horizon */
+  const left = [], right = [];
+  for (const {min} of pts) {
+    const dist = ac.gs * min / 60, half = 4 + min * 1.2;   // degrees
+    left.push(destinationPoint(origin.lat, origin.lng, ac.track - half, dist));
+    right.push(destinationPoint(origin.lat, origin.lng, ac.track + half, dist));
+  }
+  L.polygon([[origin.lat, origin.lng]].concat(left, right.reverse()), {
+    color: "#ff9100", weight: 1, opacity: 0.7,
+    fillColor: "#ff9100", fillOpacity: 0.12, interactive: false
+  }).addTo(predictionLayer);
+  L.polyline([[origin.lat, origin.lng]].concat(pts.map(x => x.p)), {
+    color: "#ff9100", weight: 2, dashArray: "5 5", interactive: false
+  }).addTo(predictionLayer);
+  for (const {min, p} of pts) {
+    L.circleMarker(p, {radius: 4, color: "#ff9100", weight: 2,
+      fillColor: "#fff", fillOpacity: 0.9, interactive: false})
+      .bindTooltip("+" + min + " min", {permanent: true, direction: "top",
+        className: "muted", opacity: 0.85})
+      .addTo(predictionLayer);
+  }
+}
+
+/* ----- altitude / speed profile in popup ----- */
+function drawProfile(canvas, points) {
+  const ctx = canvas.getContext("2d"), W = canvas.width, H = canvas.height;
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, H);
+  const pts = points.filter(p => p && typeof p.ts === "number");
+  const alt = p => (typeof p.alt === "number" ? p.alt
+    : (typeof p.alt_baro === "number" ? p.alt_baro : null));
+  const gs = p => (typeof p.gs === "number" ? p.gs : null);
+  const withAlt = pts.filter(p => alt(p) !== null);
+  if (pts.length < 2 || !withAlt.length) {
+    ctx.fillStyle = "#666"; ctx.font = "11px system-ui"; ctx.textAlign = "center";
+    ctx.fillText("no recorded track in the last 6 h", W / 2, H / 2); return;
+  }
+  const t0 = pts[0].ts, t1 = pts[pts.length - 1].ts, tSpan = (t1 - t0) || 1;
+  const padL = 34, padR = 30, padT = 8, padB = 16;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  const series = (get, color) => {
+    const vals = pts.map(get).filter(v => v !== null);
+    if (vals.length < 2) return null;
+    const lo = Math.min(...vals), hi = Math.max(...vals), span = (hi - lo) || 1;
+    ctx.beginPath(); let started = false;
+    for (const p of pts) {
+      const v = get(p); if (v === null) { started = false; continue; }
+      const x = padL + (p.ts - t0) / tSpan * plotW;
+      const y = padT + plotH - (v - lo) / span * plotH;
+      if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = color; ctx.lineWidth = 1.6; ctx.stroke();
+    return {lo: lo, hi: hi};
+  };
+  ctx.strokeStyle = "#ccc"; ctx.lineWidth = 1;
+  ctx.strokeRect(padL, padT, plotW, plotH);
+  const a = series(alt, "#1565c0"), g = series(gs, "#e65100");
+  ctx.font = "9px system-ui";
+  if (a) { ctx.fillStyle = "#1565c0"; ctx.textAlign = "right";
+    ctx.fillText(Math.round(a.hi / 1000) + "k ft", padL - 3, padT + 8);
+    ctx.fillText(Math.round(a.lo / 1000) + "k", padL - 3, padT + plotH); }
+  if (g) { ctx.fillStyle = "#e65100"; ctx.textAlign = "left";
+    ctx.fillText(Math.round(g.hi) + " kt", padL + plotW + 3, padT + 8);
+    ctx.fillText(Math.round(g.lo) + "", padL + plotW + 3, padT + plotH); }
+  ctx.fillStyle = "#666"; ctx.textAlign = "left";
+  ctx.fillText(fmtTime(t0), padL, H - 4);
+  ctx.textAlign = "right"; ctx.fillText(fmtTime(t1), padL + plotW, H - 4);
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#1565c0"; ctx.fillText("alt", padL + plotW / 2 - 18, padT + 8);
+  ctx.fillStyle = "#e65100"; ctx.fillText("gs", padL + plotW / 2 + 14, padT + 8);
+}
+async function fillProfile(ac, root) {
+  const sect = root.querySelector('[data-sect="profile"]');
+  if (!sect) return;
+  const canvas = sect.querySelector("canvas");
+  const now = Math.floor(Date.now() / 1000);
+  const base = "/api/history/" + encodeURIComponent(ac.hex);
+  let points = [];
+  try {
+    let data;
+    try { data = await getJSON(base + "?from=" + (now - 21600) + "&to=" + now); }
+    catch (e) { data = await getJSON(base); }
+    points = Array.isArray(data) ? data
+      : (data.points || data.history || data.track || []);
+    if (!Array.isArray(points)) points = [];
+    points = points.filter(p => p && typeof p.ts === "number" &&
+      p.ts >= now - 21600).sort((x, y) => x.ts - y.ts);
+  } catch (e) { points = []; }
+  if (canvas && canvas.isConnected) drawProfile(canvas, points);
+}
+
+/* ----- watchlist ----- */
+async function refreshWatchlist() {
+  const ul = $("watchlistList");
+  try {
+    const data = await getJSON("/api/watchlist");
+    const mine = Array.isArray(data.watchlist) ? data.watchlist : [];
+    const env = Array.isArray(data.env_watchlist) ? data.env_watchlist : [];
+    ul.innerHTML = "";
+    if (!mine.length && !env.length)
+      ul.appendChild(listItem("watchlist empty — add a hex, registration or callsign", null, "muted"));
+    for (const entry of mine) {
+      const li = document.createElement("li");
+      li.className = "watch-row";
+      const span = document.createElement("span"); span.textContent = String(entry);
+      const btn = document.createElement("button");
+      btn.type = "button"; btn.textContent = "✕"; btn.title = "Remove " + entry;
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        try {
+          const r = await fetch("/api/watchlist?entry=" + encodeURIComponent(entry),
+                                {method: "DELETE"});
+          if (!r.ok) throw new Error("HTTP " + r.status);
+          refreshWatchlist();
+        } catch (e) { btn.disabled = false; $("watchMsg").textContent = "delete failed: " + e.message; }
+      });
+      li.appendChild(span); li.appendChild(btn); ul.appendChild(li);
+    }
+    for (const entry of env) {
+      ul.appendChild(listItem(String(entry) + " (from server env, read-only here)",
+                              null, "muted"));
+    }
+  } catch (e) { mutedNote(ul, historyOffNote(e)); }
+}
+async function addWatchlist() {
+  const input = $("watchInput"), entry = input.value.trim();
+  if (!entry) return;
+  try {
+    const r = await fetch("/api/watchlist", {method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({entry: entry})});
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    input.value = ""; $("watchMsg").textContent = "";
+    refreshWatchlist();
+  } catch (e) { $("watchMsg").textContent = "add failed: " + e.message; }
+}
+
+/* ----- saved views ----- */
+function loadViews() {
+  try {
+    const v = JSON.parse(localStorage.getItem(VIEWS_KEY) || "[]");
+    if (!Array.isArray(v)) return [];
+    return v.filter(x => x && typeof x === "object" &&
+      typeof x.name === "string" && x.name.length <= 60).slice(0, 50);
+  } catch (e) { return []; }
+}
+function storeViews(views) {
+  try { localStorage.setItem(VIEWS_KEY, JSON.stringify(views)); } catch (e) {}
+}
+function currentControls() {
+  const controls = {};
+  for (const id of CONTROL_IDS) {
+    const el = $(id);
+    if (el) controls[id] = (el.type === "checkbox") ? el.checked : el.value;
+  }
+  const sources = {};
+  for (const s of SOURCES) if (sourceBoxes[s]) sources[s] = sourceBoxes[s].checked;
+  const c = map.getCenter();
+  return {basemap: settings.basemap, iconScale: settings.iconScale,
+          view: {lat: c.lat, lon: c.lng, zoom: map.getZoom()},
+          controls: controls, sources: sources};
+}
+function applyStateObject(state) {
+  /* Untrusted (saved view / URL): validate every field, never throw. */
+  if (!state || typeof state !== "object") return;
+  try {
+    if (state.basemap && BASEMAPS[state.basemap]) {
+      settings.basemap = state.basemap;
+      $("sBasemap").value = state.basemap; setBasemap(state.basemap);
+    }
+    if (typeof state.iconScale === "number" && isFinite(state.iconScale)) {
+      settings.iconScale = Math.min(2.5, Math.max(0.5, state.iconScale));
+      $("sIconSize").value = Math.round(settings.iconScale * 100);
+      $("sIconSizeVal").textContent = Math.round(settings.iconScale * 100) + "%";
+      refreshIcons();
+    }
+    const controls = (state.controls && typeof state.controls === "object")
+      ? state.controls : {};
+    for (const id of CONTROL_IDS) {
+      if (!(id in controls)) continue;
+      const el = $(id), value = controls[id];
+      if (!el) continue;
+      if (el.type === "checkbox") el.checked = !!value;
+      else if (el.tagName === "SELECT") {
+        if ([...el.options].some(o => o.value === String(value))) el.value = String(value);
+      } else if (typeof value === "number" && isFinite(value)) el.value = value;
+      else if (typeof value === "string" && (value === "" || isFinite(parseFloat(value))))
+        el.value = value;
+    }
+    const sources = (state.sources && typeof state.sources === "object")
+      ? state.sources : {};
+    for (const [s, checked] of Object.entries(sources)) {
+      savedSourceState[s] = !!checked;
+      ensureSourceBox(s);
+      if (sourceBoxes[s]) sourceBoxes[s].checked = !!checked;
+    }
+    const v = state.view;
+    if (v && typeof v === "object" &&
+        typeof v.lat === "number" && isFinite(v.lat) && Math.abs(v.lat) <= 90 &&
+        typeof v.lon === "number" && isFinite(v.lon) && Math.abs(v.lon) <= 180) {
+      const zoom = (typeof v.zoom === "number" && isFinite(v.zoom))
+        ? Math.min(19, Math.max(0, v.zoom)) : map.getZoom();
+      savedView = {lat: v.lat, lon: v.lon, zoom: zoom};
+      map.setView([v.lat, v.lon], zoom);
+    }
+    applyFilters(); drawReceiver(); drawTerminator();
+    if ($("lTrails").checked) refreshTrails(); else trailLayer.clearLayers();
+    if ($("lMetar").checked) refreshMetar(); else metarLayer.clearLayers();
+    if ($("lHeatmap").checked) refreshHeatmap(); else heatLayer.clearLayers();
+    if ($("lCorridors") && $("lCorridors").checked) refreshCorridors();
+    else corridorLayer.clearLayers();
+    drawPrediction();
+    saveState();
+  } catch (e) { /* keep current state on any bad field */ }
+}
+function renderSavedViews() {
+  const ul = $("savedViewsList");
+  const views = loadViews();
+  ul.innerHTML = views.length ? "" : '<li class="muted">no saved views yet</li>';
+  views.forEach((v, i) => {
+    const li = document.createElement("li");
+    li.className = "watch-row";
+    const span = document.createElement("span");
+    span.textContent = v.name; span.className = "view-name";
+    span.title = "Apply view";
+    span.addEventListener("click", () => applyStateObject(v.state));
+    const btn = document.createElement("button");
+    btn.type = "button"; btn.textContent = "✕"; btn.title = "Delete view " + v.name;
+    btn.addEventListener("click", () => {
+      const cur = loadViews(); cur.splice(i, 1);
+      storeViews(cur); renderSavedViews();
+    });
+    li.appendChild(span); li.appendChild(btn); ul.appendChild(li);
+  });
+}
+function saveCurrentView() {
+  const name = $("viewName").value.trim().slice(0, 60);
+  if (!name) { $("viewMsg").textContent = "name the view first"; return; }
+  const views = loadViews().filter(v => v.name !== name);
+  views.push({name: name, state: currentControls()});
+  storeViews(views.slice(-50));
+  $("viewName").value = ""; $("viewMsg").textContent = "saved “" + name + "”";
+  renderSavedViews();
+}
+
+/* ----- shareable URL state (hash; takes precedence over localStorage) ----- */
+let urlTimer = null, urlReady = false;
+function scheduleUrlUpdate() {
+  if (!urlReady) return;
+  clearTimeout(urlTimer);
+  urlTimer = setTimeout(updateUrl, 400);
+}
+function updateUrl() {
+  try {
+    const c = map.getCenter(), p = new URLSearchParams();
+    p.set("lat", c.lat.toFixed(5)); p.set("lon", c.lng.toFixed(5));
+    p.set("z", String(map.getZoom()));
+    p.set("base", settings.basemap);
+    p.set("icon", String(Math.round(settings.iconScale * 100)));
+    const flag = (id, key) => { if ($(id) && $(id).checked) p.set(key, "1"); };
+    flag("fMilitary", "mil"); flag("fEmergency", "emg");
+    flag("lTrails", "trails"); flag("lTerminator", "term");
+    flag("lMetar", "metar"); flag("lHeatmap", "heat");
+    flag("lCorridors", "corr"); flag("lPrediction", "pred");
+    if ($("lLabels") && !$("lLabels").checked) p.set("labels", "0");
+    if ($("lRings") && !$("lRings").checked) p.set("rings", "0");
+    if ($("fGround").value !== "all") p.set("ground", $("fGround").value);
+    if ($("fAltMin").value) p.set("altmin", $("fAltMin").value);
+    if ($("fAltMax").value) p.set("altmax", $("fAltMax").value);
+    if ($("heatKind").value !== "all") p.set("heatKind", $("heatKind").value);
+    if ($("heatDetail").value !== "auto") p.set("heatDetail", $("heatDetail").value);
+    const off = SOURCES.filter(s => sourceBoxes[s] && !sourceBoxes[s].checked);
+    if (off.length) p.set("srcOff", off.join(","));
+    const sel = followHex || selectedHex;
+    if (sel) p.set("sel", sel);
+    history.replaceState(null, "", location.pathname + location.search + "#" + p.toString());
+  } catch (e) { /* URL state is best-effort */ }
+}
+function parseUrlState() {
+  let raw = location.hash.replace(/^#/, "");
+  if (!raw && location.search) raw = location.search.replace(/^\?/, "");
+  if (!raw) { urlReady = true; return; }
+  let p;
+  try { p = new URLSearchParams(raw); } catch (e) { urlReady = true; return; }
+  if (![...p.keys()].length) { urlReady = true; return; }
+  const controls = {};
+  const flag = (key, id) => { if (p.has(key)) controls[id] = p.get(key) === "1"; };
+  flag("mil", "fMilitary"); flag("emg", "fEmergency");
+  flag("trails", "lTrails"); flag("term", "lTerminator");
+  flag("metar", "lMetar"); flag("heat", "lHeatmap");
+  flag("corr", "lCorridors"); flag("pred", "lPrediction");
+  flag("labels", "lLabels"); flag("rings", "lRings");
+  if (p.has("ground")) controls.fGround = p.get("ground");
+  if (p.has("altmin")) controls.fAltMin = p.get("altmin");
+  if (p.has("altmax")) controls.fAltMax = p.get("altmax");
+  if (p.has("heatKind")) controls.heatKind = p.get("heatKind");
+  if (p.has("heatDetail")) controls.heatDetail = p.get("heatDetail");
+  const sources = {};
+  if (p.has("srcOff")) {
+    for (const s of String(p.get("srcOff")).split(",").slice(0, 30))
+      if (/^[A-Za-z0-9 _.-]{1,40}$/.test(s)) sources[s] = false;
+  }
+  const lat = numOrNull(p.get("lat")), lon = numOrNull(p.get("lon"));
+  const state = {controls: controls, sources: sources,
+    basemap: p.get("base") || undefined,
+    iconScale: p.has("icon") ? (numOrNull(p.get("icon")) || 100) / 100 : undefined};
+  if (lat !== null && lon !== null)
+    state.view = {lat: lat, lon: lon, zoom: numOrNull(p.get("z"))};
+  applyStateObject(state);
+  const sel = p.get("sel");
+  if (sel && /^[0-9a-fA-F]{1,12}$/.test(sel)) {
+    pendingSelectedHex = sel.toLowerCase();
+    selectedHex = pendingSelectedHex;
+  }
+  urlReady = true;
+}
+async function copyShareLink() {
+  updateUrl();
+  const url = location.href;
+  try {
+    await navigator.clipboard.writeText(url);
+    $("viewMsg").textContent = "share link copied";
+  } catch (e) {
+    const ta = document.createElement("textarea");
+    ta.value = url; document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand("copy"); $("viewMsg").textContent = "share link copied"; }
+    catch (e2) { $("viewMsg").textContent = url; }
+    ta.remove();
+  }
+}
+
+/* ----- export + screenshot ----- */
+function exportHistory() {
+  const now = Math.floor(Date.now() / 1000);
+  const a = document.createElement("a");
+  a.href = "/api/export/history.csv?from=" + (now - 86400) + "&to=" + now;
+  a.download = "history.csv";
+  document.body.appendChild(a); a.click(); a.remove();
+}
+async function takeScreenshot() {
+  const note = $("shotNote");
+  note.textContent = "composing screenshot…";
+  const size = map.getSize();
+  const canvas = document.createElement("canvas");
+  canvas.width = size.x; canvas.height = size.y;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#10151c"; ctx.fillRect(0, 0, size.x, size.y);
+  const mapRect = map.getContainer().getBoundingClientRect();
+  const tiles = [...document.querySelectorAll(".leaflet-tile-loaded, .leaflet-tile")]
+    .filter(img => img.src && img.getBoundingClientRect().width > 0);
+  let tilesDrawn = 0, tilesFailed = 0;
+  await Promise.all(tiles.map(img => new Promise(resolve => {
+    const r = img.getBoundingClientRect();
+    const x = r.left - mapRect.left, y = r.top - mapRect.top;
+    const copy = new Image();
+    copy.crossOrigin = "anonymous";       // only succeeds if tile host sends CORS
+    copy.onload = () => { try { ctx.drawImage(copy, x, y, r.width, r.height); tilesDrawn++; }
+                          catch (e) { tilesFailed++; } resolve(); };
+    copy.onerror = () => { tilesFailed++; resolve(); };
+    copy.src = img.src;
+  })));
+  let drawn = 0;
+  for (const e of entries.values()) {
+    if (!e.visible) continue;
+    const pt = map.latLngToContainerPoint(e.marker.getLatLng());
+    if (pt.x < -20 || pt.y < -20 || pt.x > size.x + 20 || pt.y > size.y + 20) continue;
+    ctx.beginPath(); ctx.arc(pt.x, pt.y, 4, 0, 2 * Math.PI);
+    ctx.fillStyle = colorFor(e.ac); ctx.fill();
+    ctx.strokeStyle = "#111"; ctx.lineWidth = 1; ctx.stroke();
+    if (labelsVisible()) {
+      ctx.font = "600 11px system-ui"; ctx.fillStyle = "#111";
+      ctx.shadowColor = "#fff"; ctx.shadowBlur = 3;
+      ctx.fillText(labelFor(e.ac), pt.x + 7, pt.y + 4);
+      ctx.shadowBlur = 0;
+    }
+    drawn++;
+  }
+  ctx.fillStyle = "rgba(18,22,28,.85)";
+  ctx.fillRect(8, size.y - 30, 330, 22);
+  ctx.fillStyle = "#eee"; ctx.font = "12px system-ui";
+  ctx.fillText("flight map · " + new Date().toLocaleString() + " · " + drawn + " aircraft",
+               14, size.y - 15);
+  try {
+    const blob = await new Promise(res => canvas.toBlob(res, "image/png"));
+    if (!blob) throw new Error("canvas export failed");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "flight-map-" + new Date().toISOString().replace(/[:.]/g, "-") + ".png";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    note.textContent = tilesDrawn
+      ? "screenshot saved (" + tilesDrawn + " tiles" +
+        (tilesFailed ? ", " + tilesFailed + " tiles blocked by CORS and omitted" : "") + ")"
+      : "screenshot saved without basemap tiles (tile host blocks CORS) — aircraft dots/labels only";
+  } catch (e) {
+    note.textContent = "screenshot failed: " + e.message;
+  }
+}
+
+/* ----- keyboard shortcuts + command palette + help ----- */
+function toggleCheckbox(id) {
+  const el = $(id); if (!el || el.disabled) return;
+  el.checked = !el.checked;
+  el.dispatchEvent(new Event("change", {bubbles: true}));
+}
+function paletteActions() {
+  const acts = [
+    {label: "Focus search  ( / )", run: () => { $("panel").classList.remove("collapsed"); $("searchBox").focus(); }},
+    {label: "Toggle military only  (m)", run: () => toggleCheckbox("fMilitary")},
+    {label: "Toggle emergencies only  (e)", run: () => toggleCheckbox("fEmergency")},
+    {label: "Toggle heatmap  (h)", run: () => toggleCheckbox("lHeatmap")},
+    {label: "Toggle trails  (t)", run: () => toggleCheckbox("lTrails")},
+    {label: "Toggle labels  (l)", run: () => toggleCheckbox("lLabels")},
+    {label: "Toggle receiver rings  (r)", run: () => toggleCheckbox("lRings")},
+    {label: "Toggle corridors", run: () => toggleCheckbox("lCorridors")},
+    {label: "Toggle prediction cone", run: () => toggleCheckbox("lPrediction")},
+    {label: "Toggle METAR", run: () => toggleCheckbox("lMetar")},
+    {label: "Toggle terminator", run: () => toggleCheckbox("lTerminator")},
+    {label: "Stop following", run: () => setFollow(null)},
+    {label: "Copy share link", run: copyShareLink},
+    {label: "Screenshot PNG", run: takeScreenshot},
+    {label: "Export aircraft CSV", run: () => { location.href = "/api/export/aircraft.csv"; }},
+    {label: "Export aircraft JSON", run: () => { location.href = "/api/export/aircraft.json"; }},
+    {label: "Export history CSV (24 h)", run: exportHistory},
+    {label: "Refresh receiver + analysis", run: () => { refreshReceiverSection(); refreshAnalysis(); }},
+    {label: "Keyboard shortcuts  (?)", run: () => toggleHelp(true)}
+  ];
+  for (const name of Object.keys(BASEMAPS)) {
+    acts.push({label: "Basemap: " + name, run: () => {
+      settings.basemap = name; $("sBasemap").value = name;
+      setBasemap(name); saveState();
+    }});
+  }
+  for (const v of loadViews())
+    acts.push({label: "Saved view: " + v.name, run: () => applyStateObject(v.state)});
+  return acts;
+}
+let paletteIndex = 0, paletteFiltered = [];
+function renderPalette() {
+  const q = $("paletteInput").value.trim().toLowerCase();
+  paletteFiltered = paletteActions().filter(a => a.label.toLowerCase().includes(q));
+  paletteIndex = Math.min(paletteIndex, Math.max(0, paletteFiltered.length - 1));
+  const ul = $("paletteList");
+  ul.innerHTML = paletteFiltered.length ? "" : '<li class="muted">no matching action</li>';
+  paletteFiltered.forEach((a, i) => {
+    const li = listItem(a.label, () => runPalette(i), i === paletteIndex ? "palette-sel" : "");
+    ul.appendChild(li);
+  });
+}
+function runPalette(i) {
+  const a = paletteFiltered[i];
+  togglePalette(false);
+  if (a) a.run();
+}
+function togglePalette(show) {
+  const el = $("palette");
+  const on = (show !== undefined) ? show : !el.classList.contains("on");
+  el.classList.toggle("on", on);
+  if (on) { $("paletteInput").value = ""; paletteIndex = 0; renderPalette();
+            $("paletteInput").focus(); }
+}
+function toggleHelp(show) {
+  const el = $("helpOverlay");
+  el.classList.toggle("on", (show !== undefined) ? show : !el.classList.contains("on"));
+}
+document.addEventListener("keydown", ev => {
+  const t = ev.target;
+  const typing = t && (t.tagName === "INPUT" || t.tagName === "SELECT" ||
+                       t.tagName === "TEXTAREA" || t.isContentEditable);
+  if ((ev.ctrlKey || ev.metaKey) && String(ev.key).toLowerCase() === "k") {
+    ev.preventDefault(); togglePalette(); return;
+  }
+  if (ev.key === "Escape") { togglePalette(false); toggleHelp(false); return; }
+  if ($("palette").classList.contains("on")) {
+    if (ev.key === "ArrowDown") { ev.preventDefault();
+      paletteIndex = Math.min(paletteIndex + 1, paletteFiltered.length - 1); renderPalette(); }
+    else if (ev.key === "ArrowUp") { ev.preventDefault();
+      paletteIndex = Math.max(paletteIndex - 1, 0); renderPalette(); }
+    else if (ev.key === "Enter") { ev.preventDefault(); runPalette(paletteIndex); }
+    return;
+  }
+  if (typing || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+  switch (ev.key) {
+    case "/": ev.preventDefault();
+      $("panel").classList.remove("collapsed"); $("searchBox").focus(); break;
+    case "m": toggleCheckbox("fMilitary"); break;
+    case "e": toggleCheckbox("fEmergency"); break;
+    case "h": toggleCheckbox("lHeatmap"); break;
+    case "t": toggleCheckbox("lTrails"); break;
+    case "l": toggleCheckbox("lLabels"); break;
+    case "r": toggleCheckbox("lRings"); break;
+    case "?": toggleHelp(); break;
+  }
+});
+
+/* ----- wiring for the new sections ----- */
+function wireNewSections() {
+  $("receiverSelect").addEventListener("change", refreshCoverage);
+  $("lCorridors").addEventListener("change", () => {
+    if ($("lCorridors").checked) refreshCorridors(); else corridorLayer.clearLayers();
+  });
+  $("lPrediction").addEventListener("change", drawPrediction);
+  $("watchAdd").addEventListener("click", addWatchlist);
+  $("watchInput").addEventListener("keydown", ev => { if (ev.key === "Enter") addWatchlist(); });
+  $("viewSave").addEventListener("click", saveCurrentView);
+  $("viewName").addEventListener("keydown", ev => { if (ev.key === "Enter") saveCurrentView(); });
+  $("copyShare").addEventListener("click", copyShareLink);
+  $("exportHistory").addEventListener("click", exportHistory);
+  $("screenshotBtn").addEventListener("click", takeScreenshot);
+  $("paletteInput").addEventListener("input", () => { paletteIndex = 0; renderPalette(); });
+  $("palette").addEventListener("click", ev => { if (ev.target === $("palette")) togglePalette(false); });
+  $("helpOverlay").addEventListener("click", () => toggleHelp(false));
+  for (const id of ["receiverSection", "analysisSection"]) {
+    const el = $(id);
+    if (el) el.addEventListener("toggle", () => {
+      if (!el.open) return;
+      if (id === "receiverSection") refreshReceiverSection(); else refreshAnalysis();
+    });
+  }
+  /* any panel control change also updates the share URL */
+  for (const el of document.querySelectorAll("#panel input, #panel select"))
+    el.addEventListener("change", scheduleUrlUpdate);
+  map.on("moveend", scheduleUrlUpdate);
+  /* mobile bottom-sheet handle: tap the header (not the button) to expand */
+  $("panelHead").addEventListener("click", ev => {
+    if (window.innerWidth <= 700 && ev.target !== $("panelToggle")) {
+      $("panel").classList.toggle("collapsed"); saveState();
+    }
+  });
+  renderSavedViews();
+  /* 60 s refresh, only while the section is open (cheap otherwise) */
+  setInterval(() => { if (sectionOpen("receiverSection")) refreshReceiverSection(); }, 60000);
+  setInterval(() => { if (sectionOpen("analysisSection")) refreshAnalysis(); }, 60000);
+  setInterval(() => { if ($("lCorridors").checked) refreshCorridors(); }, 300000);
+}
+function applyReceiversFromConfig(cfg) {
+  receiversList = [];
+  if (cfg && Array.isArray(cfg.receivers)) {
+    for (const r of cfg.receivers) {
+      if (r && typeof r.lat === "number" && typeof r.lon === "number")
+        receiversList.push({name: String(r.name || "receiver"),
+                            lat: r.lat, lon: r.lon, primary: !!r.primary});
+    }
+  }
+  if (!receiversList.length && receiver)
+    receiversList = [{name: "local", lat: receiver.lat, lon: receiver.lon, primary: true}];
+  const sel = $("receiverSelect");
+  sel.innerHTML = "";
+  for (const r of receiversList) {
+    const opt = document.createElement("option");
+    opt.value = r.name; opt.textContent = r.name + (r.primary ? " (primary)" : "");
+    sel.appendChild(opt);
+    ensureSourceBox(r.name);
+  }
+  const primary = receiversList.find(r => r.primary) || receiversList[0];
+  if (primary) sel.value = primary.name;
+  $("receiverSelectWrap").style.display = receiversList.length > 1 ? "" : "none";
+  drawReceiver();
+}
+
+
 /* ---------- init ---------- */
 function applyFeatures() {
   const f = config.features;
@@ -1325,7 +2427,7 @@ function applyFeatures() {
   if (!f.history) heatLayer.clearLayers();
   $("pbToggle").disabled = !f.history;
   if (!f.alerts) $("alertsSection").style.display = "none";
-  if (!receiver) $("lRings").disabled = true;
+  if (!receiver && !receiversList.length) $("lRings").disabled = true;
 }
 async function init() {
   loadIcons();
@@ -1333,7 +2435,9 @@ async function init() {
   try {
     const cfg = await getJSON("/api/config");
     if (cfg && cfg.receiver) config.receiver = cfg.receiver;
+    if (cfg && Array.isArray(cfg.receivers)) config.receivers = cfg.receivers;
     if (cfg && cfg.features) config.features = Object.assign({}, config.features, cfg.features);
+    config._raw = cfg;
   } catch (e) { /* defaults: all features on, no receiver */ }
   if (typeof config.receiver.lat === "number" && typeof config.receiver.lon === "number") {
     receiver = {lat: config.receiver.lat, lon: config.receiver.lon};
@@ -1345,8 +2449,14 @@ async function init() {
       setTimeout(() => { suppressMove = false; }, 500);
     }
   }
+  applyReceiversFromConfig(config._raw || config);
   applyFeatures();
   drawReceiver();
+  if ($("lCorridors").checked) refreshCorridors();
+  drawPrediction();
+  refreshWatchlist();
+  if (sectionOpen("receiverSection")) refreshReceiverSection();
+  if (sectionOpen("analysisSection")) refreshAnalysis();
   drawTerminator();
   refreshTrails(); refreshMetar(); refreshHeatmap();
   updateNearest();
@@ -1355,7 +2465,9 @@ async function init() {
   setInterval(refreshAircraft, 5000);
   refreshAircraft();
 }
+wireNewSections();
 restoreState();
+parseUrlState();
 init();
 </script>
 </body>
