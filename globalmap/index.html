@@ -1208,12 +1208,13 @@ function watchKeys(ac) {
     .map(v => v.trim().toUpperCase());
 }
 function starStateFor(ac) {
-  if (!watchState) return {on: false, envOnly: false, mine: []};
+  if (!watchState) return {on: false, envOnly: false, mine: [], env: []};
   const keys = watchKeys(ac);
   const mine = keys.filter(k => watchState.mine.has(k));
   const env = keys.filter(k => watchState.env.has(k));
   return {on: mine.length > 0 || env.length > 0,
-          envOnly: mine.length === 0 && env.length > 0, mine: mine};
+          envOnly: mine.length === 0 && env.length > 0,
+          mine: mine, env: env};
 }
 function paintStar(ac) {
   const btn = $("detailStar");
@@ -1246,6 +1247,13 @@ async function toggleStar(ac) {
   btn.disabled = true;
   try {
     if (!watchState) await ensureWatchState(ac);
+    if (!watchState) {
+      // Toggling blind could add a duplicate hex for an airframe
+      // already watchlisted by registration/callsign, or fight an
+      // env entry we cannot see. Refuse and let the user retry.
+      msg.textContent = "couldn't load the watchlist — try again";
+      return;
+    }
     const st = starStateFor(ac);
     if (st.envOnly) {
       msg.textContent = "On the watchlist from server env " +
@@ -1274,6 +1282,9 @@ async function toggleStar(ac) {
         env: new Set((data.env_watchlist || []).map(x => String(x).toUpperCase()))};
       else if (watchState) watchState.mine.add(entry);
     }
+    if (st.on && st.env.length && detailHex === ac.hex)
+      msg.textContent = "removed your entry, but it is still on " +
+        "the watchlist from server env (ALERT_WATCHLIST)";
     refreshWatchlist();
   } catch (e) {
     if (detailHex === ac.hex)
@@ -2373,9 +2384,9 @@ async function refreshWatchlist() {
 async function addWatchlist() {
   const input = $("watchInput"), entry = input.value.trim().toUpperCase();
   if (!entry) return;
-  if (!/^[A-Z0-9-]{1,16}$/.test(entry)) {
+  if (!/^~?[A-Z0-9-]{1,16}$/.test(entry)) {
     $("watchMsg").textContent =
-      "entry must be 1-16 letters, digits or hyphens (hex, registration or callsign)";
+      "entry must be 1-16 letters, digits or hyphens (hex, registration or callsign; ~hex for non-ICAO)";
     return;
   }
   try {

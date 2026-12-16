@@ -977,6 +977,22 @@ class FrontendPersistenceTest(unittest.TestCase):
         self.assertIn("detailHex !== ac.hex", html)
         self.assertIn('body: JSON.stringify({entry: entry})', html)
         self.assertIn("read-only here", html)
+        # blind toggle refused when watchlist state failed to load;
+        # env+UI overlap explained after removing the UI entry
+        self.assertIn("couldn't load the watchlist", html)
+        self.assertIn("still on", html)
+        # non-ICAO ~hex entries accepted by the manual add form
+        self.assertIn(r"/^~?[A-Z0-9-]{1,16}$/", html)
+
+    def test_watchlist_re_non_icao_hex(self):
+        # Feeds carry non-ICAO hexes as ~a1b2c3; the star posts the
+        # full hex and alert matching compares it whole, so the
+        # entry validator must accept the tilde form.
+        self.assertTrue(app.WATCHLIST_RE.match("~A1B2C3"))
+        self.assertTrue(app.WATCHLIST_RE.match("A1B2C3"))
+        self.assertFalse(app.WATCHLIST_RE.match("~"))
+        self.assertFalse(app.WATCHLIST_RE.match("~~A1B2C3"))
+        self.assertFalse(app.WATCHLIST_RE.match("A1~B2"))
 
     def test_feature_off_layers_do_not_fetch_or_draw(self):
         # Restored-on METAR/heatmap with the feature disabled used to

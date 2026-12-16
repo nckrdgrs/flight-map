@@ -523,7 +523,9 @@ EMERGENCY_SQUAWKS = {"7500", "7600", "7700"}
 _watchlist_ui = None  # lazily loaded set from WATCHLIST_FILE
 _watchlist_lock = threading.Lock()
 WATCHLIST_MAX = 1000
-WATCHLIST_RE = re.compile(r"[A-Za-z0-9-]{1,16}\Z")
+# Optional leading ~ : non-ICAO hexes from the feeds carry it
+# (e.g. ~a1b2c3) and alert matching compares the full hex.
+WATCHLIST_RE = re.compile(r"~?[A-Za-z0-9-]{1,16}\Z")
 
 
 def watchlist_ui():
@@ -2777,7 +2779,8 @@ class Handler(BaseHTTPRequestHandler):
             entry = raw.strip().upper() if isinstance(raw, str) else ""
             if not WATCHLIST_RE.match(entry):
                 self.send_json(
-                    {"error": "bad entry: 1-16 letters/digits/hyphens"},
+                    {"error": "bad entry: 1-16 letters/digits/hyphens, "
+                     "optional leading ~ for non-ICAO hex"},
                     400)
                 return
             with _watchlist_lock:
