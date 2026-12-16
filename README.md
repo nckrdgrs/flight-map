@@ -226,7 +226,10 @@ history DB and degrades gracefully if history is disabled.
   emergencies, `h` heatmap, `t` trails, `l` labels, `r` rings,
   `?` help, Ctrl/Cmd+K command palette.
 - **Saved views** — named map position + filters + layers +
-  basemap, stored in the browser.
+  basemap, stored in the browser. The Dark/Light (CARTO) styles
+  need a free CARTO API key in `CARTO_API_KEY` (.env; request at
+  carto.com/basemaps/apikey, no account needed) — CARTO no longer
+  serves raster tiles without one. OSM/satellite/topo need no key.
 - **Shareable URL** — view/filters/selected aircraft encoded in
   the URL; "Copy share link" button. URL state wins over saved
   browser state on load, without overwriting it.

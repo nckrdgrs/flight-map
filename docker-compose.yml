@@ -100,6 +100,9 @@ services:
       # Feeder Pro (free once FlyItalyADSB sees your feed) or paid Pro
       # is required for the whole-world radius request.
       FIA_API_KEY: ${FIA_API_KEY:-}
+      # CARTO basemap key (dark/light styles); free at
+      # carto.com/basemaps/apikey. Browser-visible in tile URLs.
+      CARTO_API_KEY: ${CARTO_API_KEY:-}
       # Server polling: local every 1 s, FlyItaly every 10 s
       # (259k req/month, well inside feeder Pro's 10M).
       # adsb.fi snapshot stays at its 30 s rate limit.

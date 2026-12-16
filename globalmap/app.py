@@ -140,6 +140,7 @@ PHOTO_MAX_BYTES = 2 * 1024 * 1024
 # User icon overrides (SVG) live here; builtin icons ship in icons/.
 CUSTOM_ICONS_DIR = os.environ.get("CUSTOM_ICONS_DIR", "/data/icons")
 AIRFRAMES_KEY = os.environ.get("AIRFRAMES_API_KEY", "").strip()
+CARTO_API_KEY = os.environ.get("CARTO_API_KEY", "").strip()
 AIRFRAMES_BASE = os.environ.get("AIRFRAMES_API_BASE",
                                 "https://api.airframes.io/v1").rstrip("/")
 
@@ -2535,6 +2536,8 @@ def config():
             "compaction": HISTORY_COMPACT_ENABLE,
         },
         "sources_enabled": sorted(source_status.keys()),
+        # Browser-visible by design: it rides in CARTO tile URLs.
+        "carto_api_key": CARTO_API_KEY,
     }
 
 

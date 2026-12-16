@@ -475,11 +475,11 @@ const BASEMAPS = {
         options: {maxZoom: 19,
                   attribution: "&copy; OpenStreetMap contributors | " +
                                FLIGHT_ATTRIBUTION}},
-  dark: {url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
+  dark: {url: "https://{s}.basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}{r}.png",
          options: {maxZoom: 20, subdomains: "abcd",
                    attribution: "&copy; OpenStreetMap contributors " +
                      "&copy; CARTO | " + FLIGHT_ATTRIBUTION}},
-  light: {url: "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png",
+  light: {url: "https://{s}.basemaps.cartocdn.com/rastertiles/light_all/{z}/{x}/{y}{r}.png",
           options: {maxZoom: 20, subdomains: "abcd",
                     attribution: "&copy; OpenStreetMap contributors " +
                       "&copy; CARTO | " + FLIGHT_ATTRIBUTION}},
@@ -495,11 +495,17 @@ const BASEMAPS = {
                      FLIGHT_ATTRIBUTION}}
 };
 let baseLayer = null;
+let cartoApiKey = "";
 function setBasemap(name) {
   const def = Object.prototype.hasOwnProperty.call(BASEMAPS, name)
     ? BASEMAPS[name] : BASEMAPS.osm;
   if (baseLayer) map.removeLayer(baseLayer);
-  baseLayer = L.tileLayer(def.url, def.options).addTo(map);
+  let url = def.url;
+  /* CARTO raster basemaps require a free API key (CARTO_API_KEY in
+     .env, served via /api/config); without it tiles show a notice. */
+  if (cartoApiKey && url.includes("basemaps.cartocdn.com"))
+    url += "?key=" + encodeURIComponent(cartoApiKey);
+  baseLayer = L.tileLayer(url, def.options).addTo(map);
   baseLayer.bringToBack();
 }
 setBasemap("osm");
@@ -2867,6 +2873,11 @@ async function init() {
     if (cfg && cfg.receiver) config.receiver = cfg.receiver;
     if (cfg && Array.isArray(cfg.receivers)) config.receivers = cfg.receivers;
     if (cfg && cfg.features) config.features = Object.assign({}, config.features, cfg.features);
+    if (cfg && typeof cfg.carto_api_key === "string" && cfg.carto_api_key) {
+      cartoApiKey = cfg.carto_api_key;
+      if (settings.basemap === "dark" || settings.basemap === "light")
+        setBasemap(settings.basemap);
+    }
     config._raw = cfg;
   } catch (e) { /* defaults: all features on, no receiver */ }
   if (typeof config.receiver.lat === "number" && typeof config.receiver.lon === "number") {
