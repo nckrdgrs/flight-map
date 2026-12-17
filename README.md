@@ -172,8 +172,9 @@ The global map (`:8081`) includes:
   dashed; the detail panel shows span and per-source counts.
   Upstream 404/429/network failure degrades to own-history-only.
   Controls: `TRAIL_BACKFILL_ENABLE` (default true),
-  `TRAIL_BACKFILL_HOURS` (24), `TRAIL_BACKFILL_CACHE_S` (300,
-  per-hex upstream cache), `TRAIL_BACKFILL_MAX_POINTS` (3000,
+  `TRAIL_BACKFILL_HOURS` (24, clamped 1–72),
+  `TRAIL_BACKFILL_CACHE_S` (300, minimum 30, per-hex upstream
+  cache), `TRAIL_BACKFILL_MAX_POINTS` (3000, clamped 100–10000,
   downsample cap). Non-ICAO (`~`) hexes use own history only.
 - **Map UI:** aircraft trails (the Trails layer shows all; clicking
   an aircraft always shows its own trail in orange, independent of

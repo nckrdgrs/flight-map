@@ -1,7 +1,11 @@
+import json
 import sys
+import threading
 import time
 import unittest
 import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -123,6 +127,176 @@ class TrailBackfillTest(unittest.TestCase):
         self.assertIn("non-ICAO", out["upstream_error"])
 
 
+class TrailAuditRegressionTest(unittest.TestCase):
+    """Post-build audit fixes (842ad2b2): stampede, cache window,
+    leg trim, bounds, graceful history failure."""
+
+    def setUp(self):
+        app._trail_cache.clear()
+        app._trail_inflight.clear()
+        app.trails.clear()
+        self._history = app.history
+        app.history = None
+
+    def tearDown(self):
+        app.history = self._history
+        app._trail_cache.clear()
+        app._trail_inflight.clear()
+        app.trails.clear()
+
+    def pt(self, ts, lat=40.0, lon=-74.0, src="own", **kw):
+        return {"ts": ts, "lat": lat, "lon": lon, "alt": None,
+                "gs": None, "src": src, **kw}
+
+    def test_new_leg_flag_trims_turnaround(self):
+        payload = {"timestamp": 1000, "trace": [
+            [0, 40.0, -74.0, 1000, 200, 90, 0],
+            [1200, 40.0, -74.0, "ground", 0, 90, 0],
+            [2400, 40.0, -74.0, "ground", 0, 90, 2],  # new leg
+            [3000, 41.0, -73.0, 9000, 280, 90, 0]]}
+        merged = app.merge_trail_points(
+            [], app.parse_adsblol_trace(payload))
+        self.assertEqual([p["ts"] for p in merged], [3400, 4000])
+
+    def test_stale_new_leg_marker_carries_to_next_fix(self):
+        payload = {"timestamp": 1000, "trace": [
+            [0, 40.0, -74.0, 1000, 200, 90, 0],
+            [600, 40.0, -74.0, 1000, 200, 90, 3],  # stale + new leg
+            [1200, 41.0, -73.0, 9000, 280, 90, 0]]}
+        merged = app.merge_trail_points(
+            [], app.parse_adsblol_trace(payload))
+        self.assertEqual([p["ts"] for p in merged], [2200])
+
+    def test_gap_trim_one_point_last_segment(self):
+        merged = app.merge_trail_points(
+            [], [self.pt(0, src="adsblol"), self.pt(60, src="adsblol"),
+                 self.pt(10000, src="adsblol")])
+        self.assertEqual([p["ts"] for p in merged], [10000])
+
+    def test_dedupe_antimeridian_and_alt_gs_leg_fill(self):
+        own = [self.pt(100, lon=179.999)]
+        up = [self.pt(101, lon=-179.999, src="adsblol",
+                      alt=10000, gs=300, leg=True)]
+        merged = app.merge_trail_points(own, up)
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(merged[0]["src"], "own")
+        self.assertEqual(merged[0]["alt"], 10000)
+        self.assertEqual(merged[0]["gs"], 300)
+        self.assertTrue(merged[0]["leg"])
+        self.assertNotIn("leg", own[0])     # no input mutation
+
+    def test_concurrent_same_hex_one_upstream_fetch(self):
+        calls = []
+        barrier = threading.Barrier(5)
+
+        def slow_fetch(hex_id):
+            calls.append(hex_id)
+            time.sleep(0.3)
+            now = time.time()
+            return {"timestamp": now - 100, "trace": [
+                [0, 40.0, -74.0, 1, 1, 0, 0],
+                [50, 40.1, -73.9, 1, 1, 0, 0]]}
+
+        def worker():
+            barrier.wait()
+            app.trail_backfill("abc123")
+
+        with mock.patch.object(app, "fetch_adsblol_trace",
+                               side_effect=slow_fetch):
+            threads = [threading.Thread(target=worker)
+                       for _ in range(5)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual(len(calls), 1)
+
+    def test_cache_hit_refiltered_to_sliding_window(self):
+        now = 1000000.0
+        payload = {"timestamp": now - 86400, "trace": [
+            [100, 40.0, -74.0, 1, 1, 0, 0],
+            [3600, 40.5, -73.5, 1, 1, 0, 0],
+            [7200, 41.0, -73.0, 1, 1, 0, 0]]}
+        with mock.patch.object(app, "fetch_adsblol_trace",
+                               return_value=payload) as fetch:
+            app.trail_backfill("abc123", now=now)
+            out = app.trail_backfill("abc123", now=now + 200)
+        self.assertEqual(fetch.call_count, 1)
+        self.assertTrue(all(p["ts"] >= now + 200 - 86400
+                            for p in out["points"]))
+
+    def test_empty_trace_negative_cached_briefly(self):
+        now = time.time()
+        payload = {"timestamp": now, "trace": []}
+        with mock.patch.object(app, "fetch_adsblol_trace",
+                               return_value=payload) as fetch:
+            app.trail_backfill("abc123", now=now)
+            app.trail_backfill("abc123", now=now + 30)
+            self.assertEqual(fetch.call_count, 1)
+            app.trail_backfill("abc123", now=now + 61)
+            self.assertEqual(fetch.call_count, 2)
+
+    def test_huge_trace_bounded_in_cache(self):
+        now = 1000000.0
+        big = {"timestamp": now - 80000, "trace": [
+            [i * 1.6, 40.0, -74.0, 1, 1, 0, 0]
+            for i in range(50000)]}
+        with mock.patch.object(app, "fetch_adsblol_trace",
+                               return_value=big):
+            out = app.trail_backfill("abc123", now=now)
+        cached = app._trail_cache["abc123"][1]
+        self.assertLessEqual(len(cached),
+                             app._TRAIL_CACHE_MAX_PER_HEX + 1)
+        self.assertEqual(cached[-1]["ts"], now - 80000 + 49999 * 1.6)
+        self.assertLessEqual(len(out["points"]),
+                             app.TRAIL_BACKFILL_MAX_POINTS)
+
+    def test_history_failure_degrades_to_mem_and_upstream(self):
+        class BadHistory:
+            enabled = True
+
+            def query(self, **kw):
+                raise RuntimeError("db corrupt")
+
+        now = time.time()
+        app.history = BadHistory()
+        app.trails["abc123"] = [[40.0, -74.0, now - 60],
+                                [40.1, -73.9, now - 30]]
+        payload = {"timestamp": now - 3600, "trace": [
+            [0, 39.0, -75.0, 9000, 280, 90, 0],
+            [1800, 39.5, -74.5, 9500, 290, 90, 0]]}
+        with mock.patch.object(app, "fetch_adsblol_trace",
+                               return_value=payload):
+            out = app.trail_backfill("abc123", now=now)
+        self.assertEqual(out["counts"], {"own": 2, "adsblol": 2})
+
+    def test_trail_endpoint_non_icao_own_only(self):
+        now = time.time()
+        app.trails["~abc12"] = [[40.0, -74.0, now - 60],
+                                [40.1, -73.9, now - 30]]
+        server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        thread = threading.Thread(target=server.serve_forever,
+                                  daemon=True)
+        thread.start()
+        base = "http://127.0.0.1:%d" % server.server_address[1]
+        try:
+            with mock.patch.object(app, "fetch_adsblol_trace") as f:
+                with urllib.request.urlopen(
+                        base + "/api/trail/%7Eabc12",
+                        timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    out = json.loads(resp.read())
+                f.assert_not_called()
+            self.assertEqual(out["counts"]["own"], 2)
+            for bad in ("/api/trail/bad%20hex", "/api/trail/..%2fetc"):
+                with self.assertRaises(urllib.error.HTTPError) as cm:
+                    urllib.request.urlopen(base + bad, timeout=5)
+                self.assertEqual(cm.exception.code, 400)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
 class FrontendTrailTest(unittest.TestCase):
     def test_frontend_backfill_wiring(self):
         html = (Path(__file__).parent.parent / "globalmap" /
@@ -131,6 +305,14 @@ class FrontendTrailTest(unittest.TestCase):
         self.assertIn("dashArray", html)
         self.assertIn('data-sect="trail"', html)
         self.assertIn("selectedTrailSeq", html)   # race guard
+        # Switching aircraft clears the previous trail at once;
+        # closing invalidates in-flight fetches; antimeridian
+        # longitudes are unwrapped before drawing.
+        self.assertIn("if (selectedHex !== hex) "
+                      "selectedTrailLayer.clearLayers();", html)
+        self.assertIn("selectedTrailSeq++;", html)
+        self.assertIn("while (lon - prevLon > 180) lon -= 360;",
+                      html)
 
 
 if __name__ == "__main__":

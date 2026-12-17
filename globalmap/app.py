@@ -3947,6 +3947,13 @@ def trails_snapshot(bbox=None, limit=500, hex_id=None):
 # src="adsblol" (frontend draws them dashed), own src="own".
 _trail_cache = {}       # hex -> (expires, points, error)
 _trail_cache_lock = threading.Lock()
+_trail_inflight = {}    # hex -> Event: one upstream fetch per hex
+# Bounds so a huge/hostile trace (32 MB fetch cap can hold ~400k
+# points) or clicking hundreds of aircraft cannot grow the cache
+# without limit in the 1G container. Per-hex downsampling is far
+# above the merge cap, so the drawn trail is unaffected.
+_TRAIL_CACHE_MAX_PER_HEX = 20000
+_TRAIL_CACHE_MAX_TOTAL = 250000
 
 
 def parse_adsblol_trace(payload, frm=None, to=None):
@@ -3965,6 +3972,7 @@ def parse_adsblol_trace(payload, frm=None, to=None):
     if not _finite_number(base) or not isinstance(trace, list):
         return []
     out = []
+    pending_leg = False
     for pt in trace:
         if not isinstance(pt, (list, tuple)) or len(pt) < 3:
             continue
@@ -3973,6 +3981,10 @@ def parse_adsblol_trace(payload, frm=None, to=None):
             continue
         flags = pt[6] if len(pt) > 6 and _finite_number(pt[6]) else 0
         if int(flags) & 1:      # stale position, not a real fix
+            # A stale new-leg marker still starts a leg: carry it
+            # to the next real fix instead of losing the boundary.
+            if int(flags) & 2:
+                pending_leg = True
             continue
         ts = base + offset
         if frm is not None and ts < frm:
@@ -3981,10 +3993,14 @@ def parse_adsblol_trace(payload, frm=None, to=None):
             continue
         alt = pt[3] if len(pt) > 3 else None
         gs = pt[4] if len(pt) > 4 else None
-        out.append({"ts": ts, "lat": lat, "lon": lon,
-                    "alt": alt if _finite_number(alt) else None,
-                    "gs": gs if _finite_number(gs) else None,
-                    "src": "adsblol"})
+        point = {"ts": ts, "lat": lat, "lon": lon,
+                 "alt": alt if _finite_number(alt) else None,
+                 "gs": gs if _finite_number(gs) else None,
+                 "src": "adsblol"}
+        if int(flags) & 2 or pending_leg:
+            point["leg"] = True   # first fix of a new leg/flight
+        pending_leg = False
+        out.append(point)
     out.sort(key=lambda r: r["ts"])
     return out
 
@@ -3998,32 +4014,75 @@ def fetch_adsblol_trace(hex_id):
                       max_bytes=32 * 1024 * 1024)
 
 
+def _bound_trail_points(points, cap=_TRAIL_CACHE_MAX_PER_HEX):
+    """Evenly downsample to cap, keeping first/last and the last
+    new-leg marker (merge leg-trim depends on it)."""
+    if len(points) <= cap:
+        return points
+    step = (len(points) - 1) / float(cap - 1)
+    keep = {round(i * step) for i in range(cap)}
+    keep.add(len(points) - 1)
+    leg = [i for i, p in enumerate(points) if p.get("leg")]
+    if leg:
+        keep.add(leg[-1])
+    return [points[i] for i in sorted(keep)]
+
+
 def _adsblol_trace_points(hex_id, frm, to, now=None):
     """Cached upstream trace points + error string ('' on success).
-    Positive cache TRAIL_BACKFILL_CACHE_S, negative 60 s so a 404 /
-    429 does not hammer the metered quota on every click/refresh."""
+    Positive cache TRAIL_BACKFILL_CACHE_S; errors and empty traces
+    cache 60 s (or CACHE_S if shorter) so a 404 / 429 / not-yet-
+    traced aircraft does not hammer the metered quota on every
+    click/refresh, but also does not stay empty for the full TTL.
+    Concurrent requests for the same hex share one upstream fetch:
+    rapid clicking / multiple tabs / the 15 s panel refresh used
+    to stampede the metered quota with duplicate requests."""
     now = time.time() if now is None else now
-    with _trail_cache_lock:
-        hit = _trail_cache.get(hex_id)
-        if hit and hit[0] > now:
-            return list(hit[1]), hit[2]
+    while True:
+        with _trail_cache_lock:
+            hit = _trail_cache.get(hex_id)
+            if hit and hit[0] > now:
+                # Re-filter to this request's window: cached points
+                # were filtered to the fetching request's window,
+                # which slides forward while the entry lives.
+                return [p for p in hit[1] if frm <= p["ts"] <= to], \
+                    hit[2]
+            event = _trail_inflight.get(hex_id)
+            if event is None:
+                event = threading.Event()
+                _trail_inflight[hex_id] = event
+                break           # this thread is the fetcher
+        event.wait()            # fetcher always sets it (finally)
     points, error = [], ""
     try:
-        points = parse_adsblol_trace(
-            fetch_adsblol_trace(hex_id), frm=frm, to=to)
-    except Exception as exc:  # 404 no trace, 429 quota, network...
-        code = getattr(exc, "code", None)
-        error = ("adsb.lol trace HTTP %s" % code) if code else \
-            ("adsb.lol trace unavailable: %s" % exc)
-    ttl = TRAIL_BACKFILL_CACHE_S if not error else 60.0
-    with _trail_cache_lock:
-        if len(_trail_cache) >= 512:   # bound: clicks are unbounded
+        try:
+            points = _bound_trail_points(parse_adsblol_trace(
+                fetch_adsblol_trace(hex_id), frm=frm, to=to))
+        except Exception as exc:  # 404 no trace, 429 quota, network...
+            code = getattr(exc, "code", None)
+            error = ("adsb.lol trace HTTP %s" % code) if code else \
+                ("adsb.lol trace unavailable: %s" % exc)
+        ttl = TRAIL_BACKFILL_CACHE_S if points and not error else \
+            min(60.0, TRAIL_BACKFILL_CACHE_S)
+        with _trail_cache_lock:
             for k in [k for k, v in _trail_cache.items()
                       if v[0] <= now]:
                 del _trail_cache[k]
-            while len(_trail_cache) >= 512:
-                _trail_cache.pop(next(iter(_trail_cache)))
-        _trail_cache[hex_id] = (now + ttl, list(points), error)
+            _trail_cache[hex_id] = (now + ttl, list(points), error)
+            # Bound entries and total cached points; evict oldest
+            # first, never the entry just stored.
+            total = sum(len(v[1]) for v in _trail_cache.values())
+            while len(_trail_cache) > 1 and (
+                    len(_trail_cache) > 512
+                    or total > _TRAIL_CACHE_MAX_TOTAL):
+                oldest = next(k for k in _trail_cache
+                              if k != hex_id)
+                total -= len(_trail_cache.pop(oldest)[1])
+    finally:
+        with _trail_cache_lock:
+            if _trail_inflight.get(hex_id) is event:
+                del _trail_inflight[hex_id]
+        event.set()
     return points, error
 
 
@@ -4037,12 +4096,18 @@ def _own_trail_points(hex_id, frm, to):
     except Exception:
         rows = None
     if rows is None:
-        rows = history.query(frm=frm, to=to, hex_id=hex_id,
-                             limit=50000) \
-            if history is not None and history.enabled else []
+        try:
+            rows = history.query(frm=frm, to=to, hex_id=hex_id,
+                                 limit=50000) \
+                if history is not None and history.enabled else []
+        except Exception:
+            # A locked/corrupt history DB must not take the whole
+            # trail (in-memory + upstream backfill) down with it.
+            rows = []
     out = []
     for r in rows or []:
-        if _finite_number(r.get("ts")) and _valid_lat_lon(
+        if isinstance(r, dict) and _finite_number(r.get("ts")) \
+                and _valid_lat_lon(
                 r.get("lat"), r.get("lon")):
             out.append({"ts": r["ts"], "lat": r["lat"],
                         "lon": r["lon"],
@@ -4070,20 +4135,45 @@ def merge_trail_points(own, upstream, max_points=None):
     merged = []
     for pt in sorted(list(own) + list(upstream),
                      key=lambda r: r["ts"]):
+        # Longitude difference wraps at the antimeridian.
+        lon_diff = abs((pt["lon"] - merged[-1]["lon"] + 540) % 360
+                       - 180) if merged else 999
         if merged and pt["ts"] - merged[-1]["ts"] <= 2.0 and \
                 abs(pt["lat"] - merged[-1]["lat"]) < 0.01 and \
-                abs(pt["lon"] - merged[-1]["lon"]) < 0.01:
-            if merged[-1]["src"] != "own" and pt["src"] == "own":
-                merged[-1] = pt     # same fix: prefer own record
+                lon_diff < 0.01:
+            # Same fix: prefer the own record, but keep upstream
+            # alt/gs and any new-leg marker the own record lacks.
+            # Copy, never mutate: upstream dicts are cache-owned.
+            keep, other = (pt, merged[-1]) \
+                if pt["src"] == "own" else (merged[-1], pt)
+            if keep.get("alt") is None and other.get("alt") is not None \
+                    or keep.get("gs") is None \
+                    and other.get("gs") is not None \
+                    or other.get("leg") and not keep.get("leg"):
+                keep = dict(keep)
+                if keep.get("alt") is None:
+                    keep["alt"] = other.get("alt")
+                if keep.get("gs") is None:
+                    keep["gs"] = other.get("gs")
+                if other.get("leg"):
+                    keep["leg"] = True
+            merged[-1] = keep
             continue
         merged.append(pt)
-    # Current flight only: a >1 h gap means a previous leg/flight
-    # (readsb traces span the whole day). Keep the last segment.
+    # Current flight only. Two boundaries, later one wins: the
+    # upstream new-leg marker (catches a <1 h turnaround, where
+    # ground points keep the trace continuous), and a >1 h gap
+    # (readsb traces span the whole day). A one-point last segment
+    # still cuts: keeping the previous flight connected across
+    # the gap misattributes it to the current one.
     cut = 0
     for i in range(1, len(merged)):
         if merged[i]["ts"] - merged[i - 1]["ts"] > 3600:
             cut = i
-    if cut and len(merged) - cut >= 2:
+    for i, pt in enumerate(merged):
+        if pt.get("leg"):
+            cut = max(cut, i)
+    if cut:
         merged = merged[cut:]
     if len(merged) > max_points and max_points >= 2:
         step = (len(merged) - 1) / float(max_points - 1)
@@ -4326,7 +4416,12 @@ class Handler(BaseHTTPRequestHandler):
                 parse_bbox(qs), hex_id=qs.get("hex", [None])[0]))
         elif path.startswith("/api/trail/"):
             hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1])
-            if not re.fullmatch(r"~?[0-9a-fA-F]{6}", hex_id or ""):
+            # Accept every id normalize() can put on the map
+            # (~-prefixed and other non-ICAO forms included);
+            # trail_backfill serves those own-history-only and
+            # only sends exact 6-hex ICAO ids upstream.
+            if not re.fullmatch(r"~?[0-9a-zA-Z-]{1,16}",
+                                hex_id or ""):
                 self.send_json({"error": "bad hex"}, 400)
             else:
                 self.send_json(trail_backfill(hex_id.lower()))

@@ -2247,7 +2247,7 @@ function drawSelectedTrail(points) {
      it is obvious which part this stack recorded itself. Segment
      boundaries are shared so the line stays continuous. */
   selectedTrailLayer.clearLayers();
-  let seg = [], segSrc = null;
+  let seg = [], segSrc = null, prevLon = null;
   const flush = () => {
     if (seg.length >= 2)
       L.polyline(seg, {color: "#ff9100", weight: 3,
@@ -2256,11 +2256,19 @@ function drawSelectedTrail(points) {
         interactive: false}).addTo(selectedTrailLayer);
   };
   for (const p of points) {
+    /* Unwrap longitude across the antimeridian so a Pacific
+       crossing draws the short way, not across the whole map. */
+    let lon = p.lon;
+    if (prevLon !== null) {
+      while (lon - prevLon > 180) lon -= 360;
+      while (lon - prevLon < -180) lon += 360;
+    }
+    prevLon = lon;
     if (segSrc !== null && p.src !== segSrc) {
-      seg.push([p.lat, p.lon]); flush();
-      seg = [[p.lat, p.lon]]; segSrc = p.src;
+      seg.push([p.lat, lon]); flush();
+      seg = [[p.lat, lon]]; segSrc = p.src;
     } else {
-      seg.push([p.lat, p.lon]); segSrc = p.src;
+      seg.push([p.lat, lon]); segSrc = p.src;
     }
   }
   flush();
@@ -2278,7 +2286,9 @@ async function refreshSelectedTrail() {
       .map(p => ({lat: p.lat, lon: p.lon,
                   src: p.src === "adsblol" ? "adsblol" : "own"}));
     const e = entries.get(hex);
-    if (e && typeof e.ac.lat === "number")
+    if (e && typeof e.ac.lat === "number" &&
+        typeof e.ac.lon === "number" &&
+        isFinite(e.ac.lat) && isFinite(e.ac.lon))
       pts.push({lat: e.ac.lat, lon: e.ac.lon, src: "own"});
     drawSelectedTrail(pts);
     const sect = $("detailBody") &&
@@ -2297,6 +2307,10 @@ async function refreshSelectedTrail() {
   } catch (err) { /* keep old selected trail on error */ }
 }
 function showSelectedTrail(hex) {
+  /* Switching aircraft: drop the previous trail immediately, so
+     a slow/failed fetch cannot leave aircraft A's trail drawn
+     as if it were aircraft B's. Same-hex refresh keeps it. */
+  if (selectedHex !== hex) selectedTrailLayer.clearLayers();
   selectedHex = hex;
   refreshSelectedTrail();
   drawPrediction();
@@ -2305,6 +2319,7 @@ function showSelectedTrail(hex) {
 function clearSelectedTrail(hex) {
   if (hex && selectedHex !== hex) return;
   selectedHex = null;
+  selectedTrailSeq++;   // invalidate any in-flight trail fetch
   selectedTrailLayer.clearLayers();
   drawPrediction();
   scheduleUrlUpdate();
