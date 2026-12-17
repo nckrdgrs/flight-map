@@ -1387,6 +1387,27 @@ class PGStore:
         return self._execute(
             sql, (hex_id, when, when, lat_n, lon_n)) is True
 
+    def get_sighting(self, hex):
+        """Sightings summary row for one hex, or None (absent/down).
+
+        Epoch-second timestamps, same contract as query_events.
+        Note the coordinator only upserts on visitor events
+        (first-seen / rare return), so this count is a floor, not
+        a visit count -- callers merge it with SQLite seen_aircraft
+        rather than trusting it alone (see app.detail_depth)."""
+        row = self._execute(
+            "SELECT hex, first_seen, last_seen, sighting_count,"
+            " last_lat, last_lon FROM sightings WHERE hex = %s",
+            (_clean_str(hex, 16).lower(),), fetch="one")
+        if not row:
+            return None
+        return {"hex": row.get("hex"),
+                "first_ts": _ts_value(row.get("first_seen")),
+                "last_ts": _ts_value(row.get("last_seen")),
+                "sightings": row.get("sighting_count"),
+                "last_lat": row.get("last_lat"),
+                "last_lon": row.get("last_lon")}
+
     # -- geofences ------------------------------------------------------
     def create_geofence(self, name, geojson, alert_rules=None,
                         enabled=True):
@@ -1555,6 +1576,37 @@ class PGStore:
             row["ts"] = _ts_value(row.get("ts"))
         return rows
 
+    def geofence_event_counts(self):
+        """{geofence_id: {entry, exit, last_ts}} from stored events.
+
+        Only geofence_entry/geofence_exit count (a geofence_test
+        test-fire event must not inflate them). {} when Postgres
+        is down/absent -- callers show counts as unavailable, not
+        as a misleading zero, by checking schema_ready first."""
+        rows = self._execute(
+            "SELECT geofence_id, kind, COUNT(*) AS n, MAX(ts) AS last_ts"
+            " FROM events WHERE geofence_id IS NOT NULL"
+            " AND kind IN ('geofence_entry', 'geofence_exit')"
+            " GROUP BY geofence_id, kind", fetch="all")
+        out = {}
+        for row in rows or []:
+            fid = row.get("geofence_id")
+            if fid is None:
+                continue
+            entry = out.setdefault(
+                fid, {"entry": 0, "exit": 0, "last_ts": None})
+            key = "entry" if row.get("kind") == "geofence_entry" \
+                else "exit"
+            try:
+                entry[key] = int(row.get("n") or 0)
+            except (TypeError, ValueError):
+                pass
+            last = _ts_value(row.get("last_ts"))
+            if last is not None and (entry["last_ts"] is None
+                                     or last > entry["last_ts"]):
+                entry["last_ts"] = last
+        return out
+
     def backup(self, dest_path, pg_dump_bin="pg_dump", timeout=300):
         """pg_dump to dest_path. Returns {ok, path, error}; the DSN
         is passed to pg_dump only, never echoed in the report."""
@@ -1716,12 +1768,27 @@ def _rules_match(rules, row):
     allowlist, on_entry/on_exit bools (checked by the caller)."""
     if not rules:
         return True
-    klass = row["class"]
+    # Class set, not just the primary class: a military helicopter
+    # has primary class "helicopter" plus the military flag, and a
+    # fence filtered to classes=["military"] must still catch it
+    # (same semantics as the frontend category filters, where an
+    # aircraft carries primary + flag classes). Emergency and
+    # plane-alert ride in flags the same way.
+    klass_set = {str(row.get("class") or "unknown").lower()}
+    klass_set |= {str(f).lower() for f in (row.get("flags") or ())
+                  if str(f).lower() in ("military", "emergency",
+                                        "plane-alert")}
+    if row.get("military"):
+        klass_set.add("military")
+    if row.get("squawk") in EMERGENCY_SQUAWKS:
+        klass_set.add("emergency")
     classes = rules.get("classes")
-    if classes and klass not in {str(c).lower() for c in classes}:
+    if classes and not (klass_set
+                        & {str(c).lower() for c in classes}):
         return False
     excluded = rules.get("exclude_classes")
-    if excluded and klass in {str(c).lower() for c in excluded}:
+    if excluded and (klass_set
+                     & {str(c).lower() for c in excluded}):
         return False
     flags = rules.get("flags")
     if flags and not (set(str(f).lower() for f in flags)

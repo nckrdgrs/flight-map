@@ -411,6 +411,25 @@ history DB and degrades gracefully if history is disabled.
   count, so you know which `<typecode>.svg` files to add next.
 - **Altitude profile** — clicking an aircraft charts altitude and
   ground speed over its recorded track in the detail panel.
+- **Detail panel depth** — the altitude/speed profile draws the
+  selected trail (6 h own-history until the trail lands) and is
+  synced with trail scrub both ways: hovering/dragging the profile
+  or its slider moves the map scrub marker, and hovering/tapping
+  the trail moves the profile cursor, readout and slider. When
+  adsbdb knows the callsign route (best-effort, labelled, may be
+  stale) and the destination airport has coordinates, the panel
+  shows distance flown along the trail, great-circle distance
+  remaining, progress % (needs origin coordinates too) and an ETA
+  from current ground speed (hidden below 50 kt); with no known
+  route or no destination coordinates the progress/ETA block is
+  hidden rather than guessed. Squawk history lists code changes
+  with times from own recorded history (`/api/detail/<hex>`;
+  recorded at history intervals, so a time is when the change was
+  first recorded). Sightings summary shows first/last seen, visit
+  count and distinct days, merging Postgres sightings with SQLite
+  `seen_aircraft` (the Postgres count only grows on visitor
+  events, so the largest count wins and the source is labelled);
+  either store being down degrades to the other, then to nothing.
 - **Prediction cone** (Layers) — 1/5/10-minute projected positions
   with widening uncertainty for the selected/followed aircraft,
   straight-line from current track/speed.
@@ -445,9 +464,17 @@ history DB and degrades gracefully if history is disabled.
   explain they must be removed in `.env`. Note: the UI endpoints have no authentication, like the
   rest of this personal LAN map — do not expose globalmap to the
   internet.
-- **Mobile layout** — on narrow screens the left menu, right Info
-  panel, and aircraft detail panel become bottom sheets with larger
-  tap targets.
+- **Mobile layout** — on narrow screens the left menu, Filters,
+  Layers, right Info panel, and aircraft detail panel become
+  bottom sheets, one at a time (opening one closes the others;
+  detail stacks above filters/layers above settings above info),
+  with ≥40 px touch targets, a top rail clear of the notch,
+  safe-area insets for the home indicator (`viewport-fit=cover`),
+  `100dvh` sizing for iOS Safari's collapsing chrome, a
+  landscape-phone sheet height, and touch alternatives for trail scrub
+  (tap the trail, drag the profile, or use its slider). Verified
+  by CSS/static checks only — no real device was available for
+  this pass, so check on your phone after pulling.
 
 **Data / robustness**:
 
@@ -486,6 +513,29 @@ token), so never commit it or share it.
 - `ALERT_COOLDOWN_S` (default 1800) is the minimum time between
   repeat alerts for the same aircraft, so a circling aircraft does
   not spam the webhook.
+- **Alert tuning UI** (left menu → Alert tuning, `/api/alert-tuning`)
+  — alert radius, global cooldown, overhead-pass radius/ETA
+  window, per-rule toggles (emergency, military, watchlist,
+  plane-alert, interesting, overhead-pass, geofence, visitor) with
+  optional per-rule cooldowns, and mutes by hex and/or rule with
+  optional expiry (1 h / 24 h / 7 days / never; Recent alerts also
+  has a per-alert "Mute hex 24 h"). Tuning is **persisted
+  server-side** to `data/globalmap/alert-tuning.json`
+  (`ALERT_TUNING_FILE`), written atomically, so the webhook engine
+  honours it with no browser open and across restarts. Blank fields
+  use the `.env` defaults above (`ALERT_RADIUS_NM`,
+  `ALERT_COOLDOWN_S`, `PASS_ALERT_RADIUS_NM`, `PASS_ALERT_ETA_MIN`);
+  Reset returns to them. Rule toggles only silence — the env
+  opt-ins (`PLANE_ALERT_ALERT_ENABLE`, `INTERESTING_WEBHOOK`,
+  `PASS_ALERT_ENABLE`) are still required, and geofence/visitor
+  alerts only gain a cooldown if you set a per-rule one (they had
+  none before). Muted/disabled alerts are neither recorded nor
+  webhooked; detector panels and the geofence event log still show
+  what happened. A corrupt tuning file is ignored (env defaults
+  apply, error shown in the UI) until a valid save replaces it.
+  No authentication, like the watchlist and geofences: anyone who
+  can reach the map can retune alerts — do not expose globalmap
+  to the internet.
 
 ## Extra sources
 
@@ -605,7 +655,21 @@ overhead-pass, geofence) to PostGIS; raw positions never go
 there. The registry/airports tables exist in the schema but are
 not populated yet. Geofences are user-drawn
 polygons with entry/exit detection, per-fence alert rules, and a
-spatially queryable event log.
+spatially queryable event log. The geofence list/editor support
+duplicate (copies geometry, rules, colour and enabled state under
+a "… copy" name), rename (list button, or edit the name and save;
+rename alone never rebuilds geometry), per-fence aircraft-class
+filters (matched against the aircraft's whole class set, so a
+military helicopter matches both "military" and "helicopter";
+unknown class/flag names are rejected), entry/exit counts from
+stored events (shown as unavailable, not zero, when Postgres or
+the count query is down), and a **Test webhook** button that —
+only on an explicit click, after a confirm — sends one payload
+labelled TEST in every format (generic payloads carry
+`test: true` / `event: flight_alert_test`), bypassing alert
+tuning/mutes so a muted fence can still prove delivery, and
+records a `geofence_test` event that entry/exit counts ignore.
+With no `ALERT_WEBHOOK_URL` set it sends nothing and says so.
 
 **Retention and downsampling.** The hot window is full-rate for
 every aircraft — no 10 s/60 s sampling compromise. Downsampling

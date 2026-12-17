@@ -19,12 +19,12 @@ land per push.
 - [x] 7. Follow mode polish — smooth centering, trail framing,
       exit on manual pan
 - [x] 8. Label declutter + optional clustering at low zoom
-- [ ] 9. Detail panel depth — profile/trail sync, route progress
+- [x] 9. Detail panel depth — profile/trail sync, route progress
       + ETA, squawk history, sightings summary
-- [ ] 10. Alert tuning UI — cooldowns/radius/rules, mute hex/rule
-- [ ] 11. Geofence polish — duplicate/rename, class filters,
+- [x] 10. Alert tuning UI — cooldowns/radius/rules, mute hex/rule
+- [x] 11. Geofence polish — duplicate/rename, class filters,
       entry/exit counts, test-fire webhook
-- [ ] 12. Mobile pass — bottom-sheet stacking, touch targets
+- [x] 12. Mobile pass — bottom-sheet stacking, touch targets
 - [ ] 13. Coverage polar over time — week comparison, per-source,
       dead-sector alerts
 - [ ] 14. Interesting detector tuning — sensitivity, scoring

@@ -194,6 +194,7 @@ services:
       WIKIPEDIA_IMAGE_ENABLE: ${WIKIPEDIA_IMAGE_ENABLE:-true}
       WIKIPEDIA_IMAGE_TTL_DAYS: ${WIKIPEDIA_IMAGE_TTL_DAYS:-30}
       WATCHLIST_FILE: ${WATCHLIST_FILE:-/data/watchlist.json}
+      ALERT_TUNING_FILE: ${ALERT_TUNING_FILE:-/data/alert-tuning.json}
       # History rollup compaction + scheduled backups.
       HISTORY_COMPACT_ENABLE: ${HISTORY_COMPACT_ENABLE:-true}
       HISTORY_ROLLUP_RETENTION_DAYS: ${HISTORY_ROLLUP_RETENTION_DAYS:-365}

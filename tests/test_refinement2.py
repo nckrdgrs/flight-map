@@ -177,7 +177,7 @@ class WiringTest(unittest.TestCase):
         self.assertIn("trailSegmentStyle(points[i - 1], points[i]",
                       HTML)
         self.assertIn("weight: 16, opacity: 0", HTML)  # hover hit line
-        self.assertIn('hit.on("mouseover mousemove"', HTML)
+        self.assertIn('hit.on("mouseover mousemove click"', HTML)
         self.assertIn("nearestTrailIndex(items, pt.x, pt.y, 28)", HTML)
         # item 9 hook: live state + event + driver
         self.assertIn("window.flightMapTrailScrub", HTML)
@@ -224,7 +224,7 @@ class WiringTest(unittest.TestCase):
         for item in ("5. Staleness", "6. Trail", "7. Follow",
                      "8. Label"):
             self.assertIn("- [x] " + item, CHECKLIST, item)
-        self.assertIn("- [ ] 9. Detail", CHECKLIST)
+        self.assertIn("- [x] 9. Detail", CHECKLIST)  # bundle 3
 
 
 if __name__ == "__main__":

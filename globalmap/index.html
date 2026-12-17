@@ -2,11 +2,14 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Global flight map</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <style>
-  html, body, #map { height: 100%; margin: 0; }
+  html, body, #map { height: 100%; height: 100dvh; margin: 0; }
+  body { overscroll-behavior: none;
+         -webkit-tap-highlight-color: transparent; }
+  button, summary, label, .list li { touch-action: manipulation; }
   body { font: 13px system-ui, -apple-system, "Segoe UI", sans-serif; }
   /* Right side is a docked window, not an overlay: the map shrinks
      beside it (344px open, 48px rail when collapsed). */
@@ -258,6 +261,22 @@
   .palette-box td { padding: 3px 14px 3px 0; }
   .palette-box kbd { background: #232a33; border: 1px solid #3a434f; border-radius: 3px;
                      padding: 1px 6px; font-family: inherit; }
+  /* detail depth (item 9): profile scrub + route progress */
+  .profile-canvas { touch-action: pan-y; cursor: crosshair; }
+  .profile-readout { min-height: 16px; }
+  .profile-scrub { width: 100%; min-height: 28px; }
+  .route-progress { height: 8px; border-radius: 4px; margin: 4px 0 2px;
+    background: #232a33; overflow: hidden; }
+  .route-progress > div { height: 100%; background: #29b6f6; }
+  .squawk-history { margin: 2px 0; padding-left: 16px; }
+  /* alert tuning (item 10) */
+  .alert-rule-row { display: flex; align-items: center; gap: 6px;
+    margin: 3px 0; }
+  .alert-rule-row label { flex: 1; min-width: 0; margin: 0; }
+  .alert-rule-row input[type="number"] { width: 64px; flex: 0 0 auto; }
+  .mute-row { display: flex; align-items: center; gap: 8px;
+    cursor: default; }
+  .mute-row span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   /* geofences / event log / storage */
   .geofence-label { background: rgba(18,22,28,.82); color: #fff;
     border: 0; box-shadow: none; font-weight: 700; font-size: 11px;
@@ -286,6 +305,8 @@
   .fence-main { flex: 1; display: flex; flex-direction: column; }
   .fence-name { cursor: pointer; overflow-wrap: anywhere; }
   .fence-row button { padding: 2px 8px; }
+  .fence-actions { display: flex; flex-wrap: wrap; gap: 4px;
+    justify-content: flex-end; }
   .event-row { flex-direction: column; align-items: flex-start; gap: 0; }
   .event-row span { overflow-wrap: anywhere; }
   #gfEditor { border-top: 1px solid #333a44; margin-top: 6px; padding-top: 4px; }
@@ -296,19 +317,42 @@
   #evHex { width: calc(100% - 14px); }
   #storageBox { overflow-wrap: anywhere; }
   @media (max-width: 700px) {
-    /* panel becomes a bottom sheet; collapsed = handle only */
+    /* Bottom-sheet stacking (item 12): one sheet at a time on
+       phones -- opening one closes the others (closeMobileSheets
+       in JS) -- with a deliberate z-order if they ever overlap:
+       detail (1006) > filters/layers (1005) > settings panel
+       (1004) > info (1003) > rail (1002) > follow/draw bars.
+       Safe-area insets keep sheets and the rail clear of the
+       iPhone home indicator / notch (viewport-fit=cover). */
     .side-panel { top: auto; bottom: 0; left: 0; right: 0; width: auto; max-width: none;
-             max-height: 55vh; border-radius: 14px 14px 0 0; }
+             max-height: 55vh; max-height: 55dvh;
+             border-radius: 14px 14px 0 0;
+             padding-bottom: env(safe-area-inset-bottom, 0px); }
     .side-panel.collapsed { width: auto; }
     .side-head { min-height: 48px; cursor: pointer; }
     .side-head button, #infoHead button { min-width: 44px; min-height: 44px; }
-    .side-panel button, .btn-row a { min-height: 40px; padding: 8px 14px; }
+    .side-panel button, .btn-row a { min-height: 40px; min-width: 40px;
+                   padding: 8px 14px; }
+    .class-row .only-btn, .fence-row button, .watch-row button,
+    .mute-row button { min-height: 40px; min-width: 40px; }
+    #detailStar { min-width: 44px; min-height: 44px; }
+    .side-panel input[type="color"] { min-width: 48px; min-height: 40px; }
+    .side-panel input[type="range"] { min-height: 40px; }
+    .profile-scrub { min-height: 44px; }
+    .profile-canvas { min-height: 110px; }
+    .leaflet-bar a { width: 40px; height: 40px; line-height: 40px; }
+    .vertex-dot { width: 22px; height: 22px;
+                  transform: translate(-4px, -4px); }
+    .palette-box li { min-height: 40px; display: flex;
+                      align-items: center; }
+    #searchResults li { min-height: 40px; display: flex;
+                        align-items: center; }
     .side-panel label { min-height: 40px; display: flex; align-items: center; gap: 8px;
                    flex-wrap: wrap; }
     .side-panel label.inline { display: inline-flex; margin-right: 12px; }
     .side-panel input[type="checkbox"] { width: 22px; height: 22px; flex: 0 0 auto; }
     .side-panel input[type="text"], .side-panel input[type="number"], .side-panel select {
-      min-height: 40px; font-size: 15px; }
+      min-height: 40px; font-size: 16px; }  /* 16px: no iOS focus zoom */
     .side-panel summary { min-height: 40px; display: flex; align-items: center; }
     .side-panel .list li { min-height: 40px; display: flex; align-items: center; }
     /* small screens: right window becomes a bottom sheet, map full width */
@@ -316,24 +360,47 @@
     body.right-open #followbar { left: 50%; }
     #infoPanel, #detailPanel { top: auto; bottom: 0; left: 0; right: 0;
                  width: auto; max-width: none; height: auto;
-                 max-height: 55vh; border-radius: 14px 14px 0 0;
+                 max-height: 55vh; max-height: 55dvh;
+                 border-radius: 14px 14px 0 0;
                  border-left: 0; }
-    #detailPanel { max-height: 62vh; z-index: 1003; }
+    #infoPanel { z-index: 1003; }
+    #detailPanel { max-height: 72vh; max-height: 72dvh; z-index: 1006; }
     #infoPanel.collapsed { width: auto; }
     #infoPanel.collapsed .side-head b { display: block; }
     .cat-handle { padding: 8px 12px; }
-    #menuRail { flex-direction: row; top: 10px; left: 10px; }
+    /* Rail becomes a top row, clear of the notch; the wide
+       settings button shrinks so all three fit a 360px phone. */
+    #menuRail { flex-direction: row; flex-wrap: wrap;
+      top: calc(10px + env(safe-area-inset-top, 0px));
+      left: calc(10px + env(safe-area-inset-left, 0px));
+      right: calc(10px + env(safe-area-inset-right, 0px)); }
     #menuRail button { width: 48px; min-height: 48px; }
+    #menuRail button.rail-wide { width: auto; padding: 0 10px; }
     #panel, #filtersPanel, #layersPanel {
       left: 0; right: 0; bottom: 0; top: auto; width: auto;
     }
-    #panel { max-height: 55vh; }
-    #filtersPanel, #layersPanel { max-height: 62vh; z-index: 1003; }
-    #followbar { bottom: 112px; }
-    #drawBar { top: 66px; }
+    #panel { max-height: 62vh; max-height: 62dvh; z-index: 1004; }
+    #filtersPanel, #layersPanel {
+      max-height: 68vh; max-height: 68dvh; z-index: 1005; }
+    #followbar { bottom: calc(112px +
+      env(safe-area-inset-bottom, 0px)); max-width: 94vw;
+      flex-wrap: wrap; justify-content: center; }
+    #drawBar { top: calc(66px + env(safe-area-inset-top, 0px)); }
     #drawBar button { min-height: 40px; padding: 8px 14px; }
     .fence-row input[type="checkbox"] { width: 22px; height: 22px; }
     #followbar button { min-height: 40px; }
+  }
+  @media (max-width: 700px) and (max-height: 500px) {
+    /* Landscape phone: sheets may use most of the short height,
+       rail stays a single top row. */
+    .side-panel, #panel, #filtersPanel, #layersPanel,
+    #infoPanel, #detailPanel {
+      max-height: 86vh; max-height: 86dvh; }
+    #menuRail button { width: 44px; min-height: 44px; }
+  }
+  @media (max-width: 380px) {
+    #menuRail button.rail-wide { font-size: 13px; padding: 0 8px; }
+    .side-body { padding: 0 8px 10px; }
   }
 </style>
 </head>
@@ -564,9 +631,16 @@
         </div>
         <div class="btn-row">
           <button id="gfSave" type="button">Create geofence</button>
+          <button id="gfDuplicate" type="button" style="display:none">Duplicate</button>
+          <button id="gfTest" type="button" style="display:none"
+                  title="Send one clearly labelled TEST webhook for this fence">Test webhook</button>
           <button id="gfDelete" type="button" style="display:none">Delete</button>
           <button id="gfCancel" type="button">Cancel</button>
         </div>
+        <div class="muted">Rename by editing the name above and saving,
+          or use Rename in the fence list. Duplicate copies geometry,
+          rules, colour and enabled state. Test webhook sends one
+          payload labelled TEST — only when you click it.</div>
       </div>
       <div class="muted" id="gfMsg" role="status"></div>
     </details>
@@ -578,6 +652,57 @@
       <button id="watchAdd" type="button">Add</button>
       <div class="muted" id="watchMsg"></div>
       <div class="muted">Entries from the server environment are read-only here.</div>
+    </details>
+
+    <details id="alertTuningSection" data-cat="alerts">
+      <summary>Alert tuning</summary>
+      <div class="muted">Radius, cooldowns, rule toggles and mutes for
+        the alert webhook engine. Saved on the server
+        (<span id="atFileNote">alert-tuning.json</span>) so they apply
+        with no browser open; blank fields use the .env defaults.
+        Rule toggles only silence — env opt-ins (plane-alert /
+        interesting / overhead-pass webhooks) are still required.
+        No authentication, like the watchlist and geofences: anyone
+        who can reach this map can retune alerts.</div>
+      <div class="muted" id="atStatus">loading…</div>
+      <label>Alert radius (nm, blank = env)
+        <input type="number" id="atRadius" min="0" max="2000" step="1"></label>
+      <label>Cooldown (minutes, blank = env)
+        <input type="number" id="atCooldown" min="0" max="10080" step="1"></label>
+      <label>Overhead-pass radius (nm, blank = env)
+        <input type="number" id="atPassRadius" min="0" max="500" step="1"></label>
+      <label>Overhead-pass ETA window (minutes, blank = env)
+        <input type="number" id="atPassEta" min="0" max="240" step="1"></label>
+      <div class="menu-subhead">Rules (cooldown minutes per rule, blank = global)</div>
+      <div id="atRules"></div>
+      <div class="btn-row">
+        <button id="atSave" type="button">Save alert tuning</button>
+        <button id="atReset" type="button">Reset to env defaults</button>
+        <button id="atRefresh" type="button">Refresh</button>
+      </div>
+      <div class="menu-subhead">Mutes</div>
+      <div class="muted">Mute one hex, one rule, or both, optionally
+        until an expiry. Muted alerts are neither recorded nor
+        webhooked (a geofence test-fire still sends, labelled TEST).</div>
+      <ul class="list" id="atMutes"><li class="muted">loading…</li></ul>
+      <label>Mute hex (optional)
+        <input type="text" class="full" id="atMuteHex" maxlength="17"
+               placeholder="e.g. abc123"></label>
+      <label>Rule
+        <select id="atMuteRule">
+          <option value="">any rule</option>
+        </select></label>
+      <label>Expires
+        <select id="atMuteExpiry">
+          <option value="3600">in 1 hour</option>
+          <option value="86400" selected>in 24 hours</option>
+          <option value="604800">in 7 days</option>
+          <option value="">never</option>
+        </select></label>
+      <div class="btn-row">
+        <button id="atMuteAdd" type="button">Add mute</button>
+      </div>
+      <div class="muted" id="atMsg" role="status"></div>
     </details>
 
     <details id="viewsSection" data-cat="views">
@@ -968,14 +1093,42 @@ function syncRightDock() {
     setTimeout(resize, 220);
   }
 }
+/* Mobile bottom sheets (item 12): one sheet at a time. Opening
+   filters/layers/settings/info/detail on a phone closes the
+   others instead of stacking bottom sheets over each other
+   (the CSS z-order is only a backstop). Desktop is untouched:
+   left menus, right window and detail coexist there. */
+function isMobileSheet() { return window.innerWidth <= 700; }
+function closeMobileSheets(except) {
+  if (!isMobileSheet()) return;
+  for (const which of ["filters", "layers"]) {
+    if (except === which) continue;
+    $(which + "Panel").classList.remove("open");
+    $(which + "Panel").setAttribute("aria-hidden", "true");
+    $("rail" + (which === "filters" ? "Filters" : "Layers"))
+      .setAttribute("aria-expanded", "false");
+  }
+  if (except !== "panel") {
+    $("panel").classList.add("collapsed");
+    syncPanelToggle();
+  }
+  if (except !== "info") $("infoPanel").classList.add("collapsed");
+  if (except !== "detail" &&
+      $("detailPanel").classList.contains("open"))
+    closeAircraftDetail();
+  syncRightDock();
+}
 function toggleInfoPanel() {
   $("infoPanel").classList.toggle("collapsed");
+  if (!$("infoPanel").classList.contains("collapsed"))
+    closeMobileSheets("info");
   syncRightDock(); saveState();
 }
 function setMenuOpen(which, open, persist) {
   const panel = $(which + "Panel"), btn = $("rail" + (which === "filters" ? "Filters" : "Layers"));
   if (!panel) return;
   if (open) {
+    closeMobileSheets(which);
     const other = which === "filters" ? "layers" : "filters";
     $(other + "Panel").classList.remove("open");
     $(other + "Panel").setAttribute("aria-hidden", "true");
@@ -1423,6 +1576,98 @@ function planClusters(items, zoom, enabled) {
   return {singles: singles, clusters: clusters};
 }
 /* marker-display-logic:end */
+
+/* detail-depth-logic:start -- pure detail-panel depth logic
+   (refinement bundle 3, item 9); the regression test extracts
+   this block and runs it under node. No DOM, no Leaflet. */
+function detailNum(v) {
+  return (typeof v === "number" && isFinite(v)) ? v : null;
+}
+function detailHaversineNm(lat1, lon1, lat2, lon2) {
+  const rad = Math.PI / 180, R = 3440.065;
+  const dLat = (lat2 - lat1) * rad, dLon = (lon2 - lon1) * rad;
+  const a = Math.sin(dLat / 2) ** 2 +
+    Math.cos(lat1 * rad) * Math.cos(lat2 * rad) *
+    Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+function airportCoords(ap) {
+  if (!ap || typeof ap !== "object") return null;
+  const lat = detailNum(ap.lat !== undefined ? ap.lat : ap.latitude);
+  const lon = detailNum(ap.lon !== undefined ? ap.lon : ap.longitude);
+  if (lat === null || lon === null ||
+      Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+  return {lat: lat, lon: lon};
+}
+/* Distance flown along the selected trail (current leg only --
+   the backend already trims to it). Segments spanning a >1 h
+   gap or a >750 nm jump are not counted: that is a data gap or
+   a different leg, not distance this aircraft flew on camera.
+   Returns null with fewer than 2 usable points. */
+function trailDistanceNm(points) {
+  const pts = (points || []).filter(p => p &&
+    detailNum(p.lat) !== null && detailNum(p.lon) !== null);
+  if (pts.length < 2) return null;
+  let total = 0, counted = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const dt = (detailNum(pts[i].ts) !== null &&
+                detailNum(pts[i - 1].ts) !== null)
+      ? pts[i].ts - pts[i - 1].ts : null;
+    if (dt !== null && (dt < 0 || dt > 3600)) continue;
+    const d = detailHaversineNm(pts[i - 1].lat, pts[i - 1].lon,
+                                pts[i].lat, pts[i].lon);
+    if (d > 750) continue;
+    total += d; counted++;
+  }
+  return counted ? total : null;
+}
+/* Route progress + ETA, only when the route is known AND the
+   destination airport has coordinates (adsbdb best-effort --
+   callers label it as such). Returns null to hide the whole
+   block otherwise. flownNm comes from the trail (null when no
+   trail), remainingNm is great-circle to the destination,
+   progressPct needs origin coords too (flown / (flown +
+   remaining), so it never claims more than the data supports),
+   etaS needs a plausible ground speed (>50 kt: below that the
+   aircraft is on the ground / in the pattern and a straight-
+   line ETA is fiction). */
+function routeProgress(route, ac, trailPoints, nowS) {
+  if (!route || !ac) return null;
+  const dest = airportCoords(route.destination);
+  const lat = detailNum(ac.lat), lon = detailNum(ac.lon);
+  if (!dest || lat === null || lon === null) return null;
+  const remainingNm = detailHaversineNm(lat, lon, dest.lat, dest.lon);
+  const flownNm = trailDistanceNm(trailPoints);
+  const origin = airportCoords(route.origin);
+  let progressPct = null;
+  if (origin && flownNm !== null && flownNm + remainingNm > 1)
+    progressPct = Math.min(100, Math.max(0,
+      flownNm / (flownNm + remainingNm) * 100));
+  const gs = detailNum(ac.gs);
+  const etaS = (gs !== null && gs > 50)
+    ? remainingNm / gs * 3600 : null;
+  return {flownNm: flownNm, remainingNm: remainingNm,
+          progressPct: progressPct, etaS: etaS,
+          etaTs: (etaS !== null && detailNum(nowS) !== null)
+            ? nowS + etaS : null,
+          destination: dest, origin: origin};
+}
+/* Index of the point nearest in time to ts, or -1. Profile and
+   trail point sets differ (history sampling vs backfill), so
+   profile<->trail scrub sync maps through timestamps. */
+function nearestIndexByTs(points, ts) {
+  if (!points || !points.length || detailNum(ts) === null) return -1;
+  let best = -1, bestD = Infinity;
+  for (let i = 0; i < points.length; i++) {
+    const t = points[i] && detailNum(points[i].ts);
+    if (t === null) continue;
+    const d = Math.abs(t - ts);
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  return best;
+}
+/* detail-depth-logic:end */
+
 
 
 /* Custom icons by aircraft type: builtin SVGs in globalmap/icons/,
@@ -2442,12 +2687,21 @@ function detailHtml(ac) {
     (ac.pa ? '<div class="sect" data-sect="planealert"></div>' : "") +
     '<div class="sect" data-sect="info"></div>' +
     '<div class="sect" data-sect="route"></div>' +
+    '<div class="sect" data-sect="sightings"></div>' +
+    '<div class="sect" data-sect="squawk"></div>' +
     '<div class="sect" data-sect="photo"></div>' +
     '<div class="sect" data-sect="airframes"></div>' +
     '<div class="sect" data-sect="trail"></div>' +
     '<div class="sect" data-sect="prediction"></div>' +
-    '<div class="sect" data-sect="profile"><b>Altitude / speed (6 h)</b><br>' +
-    '<canvas width="260" height="110" style="width:100%"></canvas></div>' +
+    '<div class="sect" data-sect="profile">' +
+    '<b data-profile-title>Altitude / speed</b><br>' +
+    '<canvas class="profile-canvas" width="260" height="110" ' +
+    'style="width:100%"></canvas>' +
+    '<div class="profile-readout muted" data-profile-readout>' +
+    'hover, drag or use the slider to scrub the trail</div>' +
+    '<input type="range" class="profile-scrub" data-profile-scrub ' +
+    'min="0" max="0" step="1" value="0" ' +
+    'aria-label="Scrub altitude and speed profile"></div>' +
     '<button type="button" data-follow="' + esc(ac.hex) + '">Follow</button></div>';
   return h;
 }
@@ -2502,17 +2756,67 @@ async function fillDetail(ac, root) {
     else if (sect("info")) sect("info").remove();
   } catch (e) { if (sect("info")) sect("info").remove(); }
 
-  /* route */
+  /* route + progress/ETA (item 9): only when adsbdb knows the
+     route; progress/ETA only when the destination airport has
+     coordinates. Labelled best-effort either way. */
   if (config.features.route && flight) {
     try {
       const rt = await getJSON("/api/route/" + encodeURIComponent(flight));
-      const place = p => p ? esc([p.iata || p.icao || "", p.name || p.municipality || ""]
-        .filter(Boolean).join(" ")) : "?";
-      if (sect("route")) sect("route").innerHTML =
-        "<b>" + place(rt.origin) + " → " + place(rt.destination) + "</b>" +
-        '<br><span class="muted">route best-effort, may be stale</span>';
+      if (sect("route")) {
+        detailRoute = {hex: ac.hex, route: rt, ac: ac,
+                       sect: sect("route")};
+        renderRouteProgress();
+      }
     } catch (e) { if (sect("route")) sect("route").remove(); }
   } else if (sect("route")) sect("route").remove();
+
+  /* squawk history + sightings summary (item 9), fire-and-forget
+     so a slow history DB never delays the photo chain */
+  (async () => {
+    try {
+      const d = await getJSON("/api/detail/" + hex);
+      if (sect("sightings")) {
+        const sg = d && d.sightings;
+        if (sg && (sg.first_ts || sg.last_ts)) {
+          const bits = [];
+          if (sg.first_ts) bits.push("first seen " + fmtDateTime(sg.first_ts));
+          if (sg.last_ts) bits.push("last seen " + fmtDateTime(sg.last_ts));
+          if (typeof sg.sightings === "number")
+            bits.push(sg.sightings.toLocaleString() + " visit" +
+                      (sg.sightings === 1 ? "" : "s"));
+          if (typeof sg.days === "number" && sg.days > 0)
+            bits.push("on " + sg.days + " day" + (sg.days === 1 ? "" : "s"));
+          sect("sightings").innerHTML = "<b>Sightings</b><br>" +
+            esc(bits.join(" · ")) +
+            (sg.source ? '<br><span class="muted">source: ' +
+              esc(sg.source) + "</span>" : "");
+        } else sect("sightings").remove();
+      }
+      if (sect("squawk")) {
+        const changes = (d && Array.isArray(d.squawk_history))
+          ? d.squawk_history : [];
+        if (!changes.length) {
+          sect("squawk").innerHTML = "<b>Squawk history</b><br>" +
+            '<span class="muted">none recorded in own history</span>';
+        } else {
+          const shown = changes.slice(-12);
+          sect("squawk").innerHTML = "<b>Squawk history</b> " +
+            '<span class="muted">(own history)</span>' +
+            '<ul class="squawk-history">' + shown.map(c =>
+              "<li>" + esc(fmtDateTime(c.ts)) + " — " +
+              (EMERGENCY.has(String(c.squawk))
+                ? '<span class="emerg-text">' + esc(c.squawk) + "</span>"
+                : esc(c.squawk)) + "</li>").join("") + "</ul>" +
+            ((d.squawk_truncated || changes.length > shown.length)
+              ? '<span class="muted">earlier changes not shown</span>'
+              : "");
+        }
+      }
+    } catch (e) {
+      if (sect("sightings")) sect("sightings").remove();
+      if (sect("squawk")) sect("squawk").remove();
+    }
+  })();
 
   /* Image fallback chain: Planespotters (cached) -> plane-alert
      plane_images -> Wikipedia type/operator lead image. */
@@ -2635,6 +2939,7 @@ function predictionText(ac) {
   return h;
 }
 function openDetailPanel(title, html) {
+  closeMobileSheets("detail");
   $("detailTitle").textContent = title;
   $("detailBody").innerHTML = html;
   const panel = $("detailPanel");
@@ -2738,9 +3043,55 @@ async function toggleStar(ac) {
     paintStar(ac);   // guarded: won't paint over another aircraft
   }
 }
+let detailRoute = null;   // {hex, route, ac, sect} for progress/ETA
+function fmtDateTime(epoch) {
+  if (typeof epoch !== "number" || !isFinite(epoch)) return "—";
+  return new Date(epoch * 1000).toLocaleString([], {
+    month: "short", day: "numeric",
+    hour: "2-digit", minute: "2-digit"});
+}
+function renderRouteProgress() {
+  const dr = detailRoute;
+  if (!dr || !dr.sect || !dr.sect.isConnected ||
+      detailHex !== dr.hex) return;
+  const rt = dr.route;
+  const place = p => p ? esc([p.iata || p.icao || "",
+    p.name || p.municipality || ""].filter(Boolean).join(" ")) : "?";
+  let h = "<b>" + place(rt.origin) + " → " +
+          place(rt.destination) + "</b>";
+  const live = entries.get(dr.hex);
+  const ac = live ? live.ac : dr.ac;
+  const trail = (selectedHex === dr.hex) ? selectedTrailPoints : [];
+  const prog = routeProgress(rt, ac, trail, Date.now() / 1000);
+  if (prog) {
+    const bits = [];
+    if (prog.flownNm !== null)
+      bits.push(Math.round(prog.flownNm).toLocaleString() +
+                " nm flown (trail)");
+    bits.push(Math.round(prog.remainingNm).toLocaleString() +
+              " nm to destination");
+    if (prog.progressPct !== null)
+      bits.push(Math.round(prog.progressPct) + "% of the way");
+    if (prog.etaS !== null)
+      bits.push("ETA ~" + fmtTime(prog.etaTs) + " (" +
+                formatAge(prog.etaS) + " at current ground speed)");
+    if (prog.progressPct !== null)
+      h += '<div class="route-progress"><div style="width:' +
+           prog.progressPct.toFixed(1) + '%"></div></div>';
+    h += "<br>" + esc(bits.join(" · "));
+  }
+  h += '<br><span class="muted">route best-effort (adsbdb), may ' +
+       "be stale" + (prog ? "; progress/ETA from trail + current " +
+       "ground speed, straight-line" :
+       "; progress/ETA unavailable (no destination coordinates)") +
+       "</span>";
+  dr.sect.innerHTML = h;
+}
 function openAircraftDetail(ac) {
   if (!ac || !ac.hex) return;
   detailHex = ac.hex;
+  detailRoute = null;
+  detailProfile = null;
   showSelectedTrail(ac.hex);   // selected trail while open, Trails toggle or not
   const root = openDetailPanel(labelFor(ac), detailHtml(ac));
   const pred = root.querySelector('[data-sect="prediction"]');
@@ -2764,6 +3115,8 @@ function closeAircraftDetail() {
   if (!detailHex && !$("detailPanel").classList.contains("open")) return;
   const hex = detailHex;
   detailHex = null;
+  detailRoute = null;
+  detailProfile = null;
   $("detailPanel").classList.remove("open");
   $("detailPanel").setAttribute("aria-hidden", "true");
   syncRightDock();
@@ -2792,6 +3145,7 @@ function refreshDetailLive() {
     const txt = predictionText(ac);
     if (txt) pred.innerHTML = txt;
   }
+  renderRouteProgress();
 }
 setInterval(() => { if (detailHex) refreshDetailLive(); }, 5000);
 let selectedHex = null;   // aircraft whose trail is shown on click
@@ -2913,7 +3267,7 @@ function drawSelectedTrail(points) {
         map.latLngToContainerPoint([p.lat, p.drawLon]));
       setTrailScrub(nearestTrailIndex(items, pt.x, pt.y, 28), "map");
     };
-    hit.on("mouseover mousemove", ev => scrubTo(ev.latlng));
+    hit.on("mouseover mousemove click", ev => scrubTo(ev.latlng));
     hit.on("mouseout", () => setTrailScrub(-1, "map"));
   }
   if (prevScrub >= 0 && prevScrub < points.length)
@@ -2950,6 +3304,10 @@ async function refreshSelectedTrail() {
                 gs: (typeof e.ac.gs === "number") ? e.ac.gs : null,
                 src: "own"});
     drawSelectedTrail(pts);
+    if (detailHex === hex) {
+      updateDetailProfileFromTrail(pts);
+      renderRouteProgress();
+    }
     const sect = $("detailBody") &&
       $("detailBody").querySelector('[data-sect="trail"]');
     if (sect && detailHex === hex) {
@@ -3458,8 +3816,20 @@ async function refreshAlerts() {
     for (const a of alerts.slice(0, 30)) {
       const li = document.createElement("li");
       li.textContent = fmtTime(a.ts) + " " + (a.flight || a.hex || "") +
-        " — " + (a.message || a.rule || "");
+        " — " + (a.message || a.rule || "") +
+        (a.test ? " [TEST]" : "");
       li.title = a.rule || "";
+      if (a.hex && !a.test) {
+        const mute = document.createElement("button");
+        mute.type = "button"; mute.textContent = "Mute hex 24 h";
+        mute.title = "Mute alerts for " + a.hex + " for 24 hours";
+        mute.addEventListener("click", ev => {
+          ev.stopPropagation();
+          muteAlertHex(a.hex, 86400);
+        });
+        li.appendChild(document.createTextNode(" "));
+        li.appendChild(mute);
+      }
       li.addEventListener("click", () => {
         if (typeof a.lat === "number" && typeof a.lon === "number")
           map.setView([a.lat, a.lon], Math.max(map.getZoom(), 9));
@@ -3469,6 +3839,206 @@ async function refreshAlerts() {
       ul.appendChild(li);
     }
   } catch (e) { $("alertsList").innerHTML = '<li class="muted">alerts unavailable</li>'; }
+}
+
+/* ---------- alert tuning (item 10) ----------
+   Server-persisted (see app.py): this UI edits the whole tuning
+   document; blank numeric fields mean "env default". */
+const ALERT_RULE_LABELS = [
+  ["emergency", "Emergency squawk"], ["military", "Military nearby"],
+  ["watchlist", "Watchlist nearby"], ["plane-alert", "Plane-Alert nearby"],
+  ["interesting", "Interesting detector"],
+  ["overhead-pass", "Overhead pass"], ["geofence", "Geofence entry/exit"],
+  ["visitor", "First-seen / rare visitor"]];
+let alertTuningState = null;   // last /api/alert-tuning payload
+function atNumOrNull(id, scale) {
+  const v = $(id).value.trim();
+  if (v === "") return null;
+  const n = Number(v);
+  if (!isFinite(n) || n < 0) throw new Error(id + " must be 0 or more");
+  return n * (scale || 1);
+}
+function collectAlertTuning() {
+  const rules = {};
+  for (const [id] of ALERT_RULE_LABELS) {
+    const box = document.querySelector(
+      '.at-rule-enabled[data-rule="' + id + '"]');
+    const cd = document.querySelector(
+      '.at-rule-cooldown[data-rule="' + id + '"]');
+    let cooldown = null;
+    if (cd && cd.value.trim() !== "") {
+      const mins = Number(cd.value);
+      if (!isFinite(mins) || mins < 0)
+        throw new Error(id + " cooldown must be 0 or more minutes");
+      cooldown = mins * 60;
+    }
+    rules[id] = {enabled: box ? box.checked : true,
+                 cooldown_s: cooldown};
+  }
+  return {
+    radius_nm: atNumOrNull("atRadius"),
+    cooldown_s: atNumOrNull("atCooldown", 60),
+    pass_radius_nm: atNumOrNull("atPassRadius"),
+    pass_eta_min: atNumOrNull("atPassEta"),
+    rules: rules,
+    mutes: alertTuningState
+      ? (alertTuningState.tuning.mutes || []).slice() : []
+  };
+}
+function renderAlertTuning(data) {
+  alertTuningState = data;
+  const t = data.tuning || {}, eff = data.effective || {};
+  const env = data.env_defaults || {};
+  const setNum = (id, v, scale) => {
+    $(id).value = (v === null || v === undefined)
+      ? "" : String(v / (scale || 1));
+  };
+  setNum("atRadius", t.radius_nm);
+  setNum("atCooldown", t.cooldown_s, 60);
+  setNum("atPassRadius", t.pass_radius_nm);
+  setNum("atPassEta", t.pass_eta_min);
+  $("atRadius").placeholder = "env: " + env.radius_nm;
+  $("atCooldown").placeholder = "env: " + (env.cooldown_s / 60);
+  $("atPassRadius").placeholder = "env: " + env.pass_radius_nm;
+  $("atPassEta").placeholder = "env: " + env.pass_eta_min;
+  $("atStatus").textContent =
+    "In force: radius " + eff.radius_nm + " nm · cooldown " +
+    Math.round(eff.cooldown_s / 60) + " min · pass " +
+    eff.pass_radius_nm + " nm / " + eff.pass_eta_min + " min · " +
+    (data.webhook_configured
+      ? "webhook configured" : "no webhook configured (alerts " +
+        "are recorded in Recent alerts only)") +
+    (data.error ? " · " + data.error : "");
+  const wrap = $("atRules");
+  wrap.innerHTML = "";
+  for (const [id, label] of ALERT_RULE_LABELS) {
+    const cfg = (t.rules && t.rules[id]) || {enabled: true};
+    const row = document.createElement("div");
+    row.className = "alert-rule-row";
+    const lab = document.createElement("label");
+    const box = document.createElement("input");
+    box.type = "checkbox"; box.className = "at-rule-enabled";
+    box.dataset.rule = id; box.checked = cfg.enabled !== false;
+    lab.appendChild(box);
+    lab.appendChild(document.createTextNode(" " + label));
+    const cd = document.createElement("input");
+    cd.type = "number"; cd.min = "0"; cd.max = "10080"; cd.step = "1";
+    cd.className = "at-rule-cooldown"; cd.dataset.rule = id;
+    cd.placeholder = "global";
+    cd.title = label + " cooldown in minutes (blank = global)";
+    cd.setAttribute("aria-label", cd.title);
+    if (cfg.cooldown_s !== null && cfg.cooldown_s !== undefined)
+      cd.value = String(cfg.cooldown_s / 60);
+    row.appendChild(lab); row.appendChild(cd);
+    wrap.appendChild(row);
+  }
+  const ruleSel = $("atMuteRule");
+  if (ruleSel.options.length <= 1)
+    for (const [id, label] of ALERT_RULE_LABELS) {
+      const opt = document.createElement("option");
+      opt.value = id; opt.textContent = label;
+      ruleSel.appendChild(opt);
+    }
+  const ul = $("atMutes");
+  ul.innerHTML = "";
+  const mutes = t.mutes || [];
+  if (!mutes.length)
+    ul.appendChild(listItem("no mutes", null, "muted"));
+  mutes.forEach((m, i) => {
+    const li = document.createElement("li");
+    li.className = "mute-row";
+    const span = document.createElement("span");
+    span.textContent =
+      (m.hex ? String(m.hex).toUpperCase() : "any hex") + " · " +
+      (m.rule || "any rule") + " · " +
+      (m.expires_at ? "until " + fmtDateTime(m.expires_at)
+                    : "no expiry");
+    const btn = document.createElement("button");
+    btn.type = "button"; btn.textContent = "✕";
+    btn.title = "Remove mute";
+    btn.addEventListener("click", async () => {
+      try {
+        const doc = collectAlertTuning();
+        doc.mutes.splice(i, 1);
+        renderAlertTuning(await apiJSON(
+          "PUT", "/api/alert-tuning", doc));
+        $("atMsg").textContent = "mute removed";
+      } catch (e) { $("atMsg").textContent = "failed: " + e.message; }
+    });
+    li.appendChild(span); li.appendChild(btn);
+    ul.appendChild(li);
+  });
+}
+async function refreshAlertTuning() {
+  try {
+    renderAlertTuning(await getJSON("/api/alert-tuning"));
+  } catch (e) {
+    $("atStatus").textContent =
+      "alert tuning unavailable — " + e.message;
+  }
+}
+async function saveAlertTuningFromUI() {
+  try {
+    const doc = collectAlertTuning();
+    renderAlertTuning(await apiJSON("PUT", "/api/alert-tuning", doc));
+    $("atMsg").textContent =
+      "saved — the webhook engine uses these values now";
+  } catch (e) { $("atMsg").textContent = "save failed: " + e.message; }
+}
+async function muteAlertHex(hex, seconds) {
+  try {
+    if (!alertTuningState) await refreshAlertTuning();
+    if (!alertTuningState)
+      throw new Error("couldn't load alert tuning — try again");
+    const doc = collectAlertTuning();
+    doc.mutes.push({hex: String(hex).toLowerCase(), rule: null,
+                    expires_at: Math.floor(Date.now() / 1000) + seconds});
+    renderAlertTuning(await apiJSON("PUT", "/api/alert-tuning", doc));
+    $("atMsg").textContent = "muted " + String(hex).toUpperCase() +
+      " for " + Math.round(seconds / 3600) + " h";
+  } catch (e) { $("atMsg").textContent = "mute failed: " + e.message; }
+}
+function wireAlertTuning() {
+  $("atSave").addEventListener("click", saveAlertTuningFromUI);
+  $("atRefresh").addEventListener("click", refreshAlertTuning);
+  $("atReset").addEventListener("click", async () => {
+    if (!window.confirm("Reset alert tuning to the .env defaults " +
+          "(clears rule toggles, cooldowns and mutes)?")) return;
+    try {
+      renderAlertTuning(await apiJSON(
+        "POST", "/api/alert-tuning/reset", {}));
+      $("atMsg").textContent = "reset to env defaults";
+    } catch (e) { $("atMsg").textContent = "reset failed: " + e.message; }
+  });
+  $("atMuteAdd").addEventListener("click", async () => {
+    const hex = $("atMuteHex").value.trim().toLowerCase();
+    const rule = $("atMuteRule").value || null;
+    if (!hex && !rule) {
+      $("atMsg").textContent = "give a hex, a rule, or both";
+      return;
+    }
+    if (hex && !/^~?[0-9a-z-]{1,16}$/.test(hex)) {
+      $("atMsg").textContent = "bad hex";
+      return;
+    }
+    try {
+      if (!alertTuningState) await refreshAlertTuning();
+      if (!alertTuningState)
+        throw new Error("couldn't load alert tuning — try again");
+      const doc = collectAlertTuning();
+      const expiry = $("atMuteExpiry").value;
+      doc.mutes.push({hex: hex || null, rule: rule,
+        expires_at: expiry
+          ? Math.floor(Date.now() / 1000) + parseInt(expiry, 10)
+          : null});
+      renderAlertTuning(await apiJSON("PUT", "/api/alert-tuning", doc));
+      $("atMuteHex").value = "";
+      $("atMsg").textContent = "mute added";
+    } catch (e) { $("atMsg").textContent = "mute failed: " + e.message; }
+  });
+  $("alertTuningSection").addEventListener("toggle", () => {
+    if ($("alertTuningSection").open) refreshAlertTuning();
+  });
 }
 
 /* ---------- playback ---------- */
@@ -3631,6 +4201,8 @@ function syncPanelToggle() {
 }
 function togglePanel(force) {
   $("panel").classList.toggle("collapsed", force);
+  if (!$("panel").classList.contains("collapsed"))
+    closeMobileSheets("panel");
   syncPanelToggle(); saveState();
 }
 $("panelToggle").addEventListener("click", () => togglePanel());
@@ -4215,7 +4787,7 @@ function drawPrediction() {
 }
 
 /* ----- altitude / speed profile in popup ----- */
-function drawProfile(canvas, points) {
+function drawProfile(canvas, points, cursorIndex) {
   const ctx = canvas.getContext("2d"), W = canvas.width, H = canvas.height;
   ctx.clearRect(0, 0, W, H);
   ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, H);
@@ -4255,6 +4827,17 @@ function drawProfile(canvas, points) {
   if (g) { ctx.fillStyle = "#e65100"; ctx.textAlign = "left";
     ctx.fillText(Math.round(g.hi) + " kt", padL + plotW + 3, padT + 8);
     ctx.fillText(Math.round(g.lo) + "", padL + plotW + 3, padT + plotH); }
+  /* scrub cursor (item 9): synced with the map trail marker */
+  if (typeof cursorIndex === "number" && cursorIndex >= 0 &&
+      cursorIndex < pts.length &&
+      typeof pts[cursorIndex].ts === "number") {
+    const cx = padL + (pts[cursorIndex].ts - t0) / tSpan * plotW;
+    ctx.strokeStyle = "#111"; ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.moveTo(cx, padT);
+    ctx.lineTo(cx, padT + plotH); ctx.stroke();
+    ctx.fillStyle = "#111";
+    ctx.beginPath(); ctx.arc(cx, padT + 4, 3, 0, 7); ctx.fill();
+  }
   ctx.fillStyle = "#666"; ctx.textAlign = "left";
   ctx.fillText(fmtTime(t0), padL, H - 4);
   ctx.textAlign = "right"; ctx.fillText(fmtTime(t1), padL + plotW, H - 4);
@@ -4262,10 +4845,125 @@ function drawProfile(canvas, points) {
   ctx.fillStyle = "#1565c0"; ctx.fillText("alt", padL + plotW / 2 - 18, padT + 8);
   ctx.fillStyle = "#e65100"; ctx.fillText("gs", padL + plotW / 2 + 14, padT + 8);
 }
+/* Profile <-> trail scrub sync (item 9). The profile draws the
+   selected trail itself when it has landed (same points, same
+   order as the map scrub), falling back to 6 h own-history
+   before that / when backfill is off. Hover, drag (touch), or
+   the slider drives window.flightMapSetTrailScrub (bundle-2
+   hook) so the map marker moves; map trail hover fires
+   flightmap:trail-scrub and moves the profile cursor/readout/
+   slider here. Mapping between the two point sets is by
+   timestamp (nearestIndexByTs). */
+let detailProfile = null;
+let profileSyncing = false;
+function profilePointText(p) {
+  if (!p) return "hover, drag or use the slider to scrub the trail";
+  const alt = (typeof p.alt === "number" && isFinite(p.alt))
+    ? Math.round(p.alt).toLocaleString() + " ft" : "alt —";
+  const gs = (typeof p.gs === "number" && isFinite(p.gs))
+    ? Math.round(p.gs) + " kt" : "gs —";
+  return fmtTime(p.ts) + " · " + alt + " · " + gs +
+    (p.src === "adsblol" ? " · adsb.lol backfill" : " · own history");
+}
+function setProfileCursor(index, source) {
+  const dp = detailProfile;
+  if (!dp || !dp.canvas.isConnected) return;
+  const p = (index >= 0 && index < dp.points.length)
+    ? dp.points[index] : null;
+  dp.cursor = p ? index : -1;
+  drawProfile(dp.canvas, dp.points, dp.cursor);
+  if (dp.readout) dp.readout.textContent = profilePointText(p);
+  if (dp.slider && p) dp.slider.value = String(index);
+  if (source === "profile" && !profileSyncing) {
+    /* drive the map marker (bundle-2 hook) */
+    let trailIndex = -1;
+    if (p && selectedHex === dp.hex)
+      trailIndex = (dp.source === "trail")
+        ? index : nearestIndexByTs(selectedTrailPoints, p.ts);
+    profileSyncing = true;
+    try { window.flightMapSetTrailScrub(trailIndex); }
+    finally { profileSyncing = false; }
+  }
+}
+function setProfilePoints(points, source) {
+  const dp = detailProfile;
+  if (!dp) return;
+  const cursorTs = (dp.cursor >= 0 && dp.points[dp.cursor])
+    ? dp.points[dp.cursor].ts : null;
+  dp.points = (points || []).filter(p => p &&
+    typeof p.ts === "number" && isFinite(p.ts))
+    .slice().sort((a, b) => a.ts - b.ts);
+  dp.source = source;
+  if (dp.title) dp.title.textContent =
+    "Altitude / speed (" +
+    (source === "trail" ? "selected trail" : "6 h history") + ")";
+  if (dp.slider) {
+    dp.slider.max = String(Math.max(0, dp.points.length - 1));
+    dp.slider.disabled = dp.points.length < 2;
+  }
+  dp.cursor = cursorTs !== null
+    ? nearestIndexByTs(dp.points, cursorTs) : -1;
+  drawProfile(dp.canvas, dp.points, dp.cursor);
+  if (dp.readout && dp.cursor >= 0)
+    dp.readout.textContent = profilePointText(dp.points[dp.cursor]);
+  if (dp.slider && dp.cursor >= 0)
+    dp.slider.value = String(dp.cursor);
+}
+function updateDetailProfileFromTrail(points) {
+  const dp = detailProfile;
+  if (!dp || detailHex !== dp.hex || !dp.canvas.isConnected) return;
+  if (points && points.length >= 2) setProfilePoints(points, "trail");
+}
+document.addEventListener("flightmap:trail-scrub", ev => {
+  /* Map trail hover -> profile cursor. Our own profile-driven
+     scrub already set the cursor; re-setting by timestamp is
+     idempotent and keeps slider/readout honest. */
+  const dp = detailProfile;
+  if (!dp || profileSyncing || !dp.canvas.isConnected) return;
+  const d = ev && ev.detail;
+  if (!d || (d.hex && d.hex !== dp.hex)) return;
+  if (d.index < 0 || !d.point) { setProfileCursor(-1, "map"); return; }
+  const idx = (dp.source === "trail")
+    ? d.index : nearestIndexByTs(dp.points, d.point.ts);
+  setProfileCursor(idx, "map");
+});
 async function fillProfile(ac, root) {
   const sect = root.querySelector('[data-sect="profile"]');
   if (!sect) return;
   const canvas = sect.querySelector("canvas");
+  if (!canvas) return;
+  detailProfile = {hex: ac.hex, points: [], source: "history",
+                   cursor: -1, canvas: canvas,
+                   readout: sect.querySelector("[data-profile-readout]"),
+                   slider: sect.querySelector("[data-profile-scrub]"),
+                   title: sect.querySelector("[data-profile-title]")};
+  const dp = detailProfile;
+  if (dp.slider) dp.slider.addEventListener("input", () =>
+    setProfileCursor(parseInt(dp.slider.value, 10), "profile"));
+  const scrubFromEvent = ev => {
+    if (!dp.points.length) return;
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width) return;
+    /* canvas is drawn at 260px wide, CSS-scaled to the panel;
+       plot area is padL..W-padR in drawProfile (34..230) */
+    const x = (ev.clientX - rect.left) / rect.width * canvas.width;
+    const frac = Math.min(1, Math.max(0, (x - 34) / (260 - 34 - 30)));
+    const t0 = dp.points[0].ts;
+    const t1 = dp.points[dp.points.length - 1].ts;
+    setProfileCursor(
+      nearestIndexByTs(dp.points, t0 + frac * (t1 - t0)), "profile");
+  };
+  canvas.addEventListener("pointermove", ev => {
+    if (ev.pointerType === "mouse" || ev.buttons) scrubFromEvent(ev);
+  });
+  canvas.addEventListener("pointerdown", scrubFromEvent);
+  canvas.addEventListener("pointerleave", ev => {
+    if (ev.pointerType === "mouse") setProfileCursor(-1, "profile");
+  });
+  if (selectedHex === ac.hex && selectedTrailPoints.length >= 2) {
+    setProfilePoints(selectedTrailPoints, "trail");
+    return;
+  }
   const now = Math.floor(Date.now() / 1000);
   const base = "/api/history/" + encodeURIComponent(ac.hex);
   let points = [];
@@ -4279,7 +4977,12 @@ async function fillProfile(ac, root) {
     points = points.filter(p => p && typeof p.ts === "number" &&
       p.ts >= now - 21600).sort((x, y) => x.ts - y.ts);
   } catch (e) { points = []; }
-  if (canvas && canvas.isConnected) drawProfile(canvas, points);
+  /* The trail may have landed while history was fetching; it
+     wins (exact scrub sync), and a switched aircraft's profile
+     must not be painted over. */
+  if (detailProfile !== dp || !canvas.isConnected) return;
+  if (dp.source === "trail" && dp.points.length >= 2) return;
+  setProfilePoints(points, "history");
 }
 
 /* ----- watchlist ----- */
@@ -4797,7 +5500,14 @@ function normalizeFence(f) {
     rules: {classes: strList(rules.classes),
             flags: strList(rules.flags), alert: !!rules.alert},
     enabled: f.enabled !== false,
-    color: validColor(f.color || rules.color)
+    color: validColor(f.color || rules.color),
+    counts: (f.counts && typeof f.counts === "object" &&
+             typeof f.counts.entry === "number" &&
+             typeof f.counts.exit === "number")
+      ? {entry: f.counts.entry, exit: f.counts.exit,
+         last_ts: (typeof f.counts.last_ts === "number")
+           ? f.counts.last_ts : null}
+      : null
   };
 }
 function fenceBody(f) {
@@ -4813,6 +5523,9 @@ function fenceRulesSummary(f) {
   if (f.rules.alert) bits.push("webhook alert");
   if (f.rules.flags.length) bits.push(f.rules.flags.join("+"));
   if (f.rules.classes.length) bits.push(f.rules.classes.join(", "));
+  if (f.counts) bits.push(f.counts.entry + " in · " +
+                          f.counts.exit + " out");
+  else bits.push("entry/exit counts unavailable");
   if (!f.vertices.length) bits.push("invalid geometry");
   return bits.join(" · ");
 }
@@ -4885,8 +5598,24 @@ function renderFenceList() {
     const edit = document.createElement("button");
     edit.type = "button"; edit.textContent = "Edit";
     edit.addEventListener("click", () => openFenceEditor(f));
+    const actions = document.createElement("span");
+    actions.className = "fence-actions";
+    const dup = document.createElement("button");
+    dup.type = "button"; dup.textContent = "Duplicate";
+    dup.title = "Copy this geofence (geometry, rules, colour)";
+    dup.addEventListener("click", () => duplicateFence(f));
+    const ren = document.createElement("button");
+    ren.type = "button"; ren.textContent = "Rename";
+    ren.addEventListener("click", () => renameFence(f));
+    const test = document.createElement("button");
+    test.type = "button"; test.textContent = "Test webhook";
+    test.title = "Send one clearly labelled TEST webhook for " +
+                 "this fence (only on click)";
+    test.addEventListener("click", () => testFenceWebhook(f));
+    actions.appendChild(edit); actions.appendChild(dup);
+    actions.appendChild(ren); actions.appendChild(test);
     li.appendChild(sw); li.appendChild(main);
-    li.appendChild(on); li.appendChild(edit);
+    li.appendChild(on); li.appendChild(actions);
     ul.appendChild(li);
   }
 }
@@ -4909,6 +5638,55 @@ async function refreshGeofences() {
     geofencesError = e.message || "request failed";
   }
   renderFenceList(); drawGeofences();
+}
+async function duplicateFence(f) {
+  if (f.id === null || fenceBusy) return;
+  fenceBusy = true;
+  try {
+    const data = await apiJSON("POST",
+      "/api/geofences/" + encodeURIComponent(f.id) + "/duplicate", {});
+    await refreshGeofences();
+    $("gfMsg").textContent = "duplicated as “" +
+      ((data.geofence && data.geofence.name) || (f.name + " copy")) + "”";
+  } catch (e) {
+    $("gfMsg").textContent = "duplicate failed: " + e.message;
+  } finally { fenceBusy = false; }
+}
+async function renameFence(f) {
+  if (f.id === null || fenceBusy) return;
+  const name = window.prompt("Rename geofence", f.name);
+  if (name === null || !name.trim() || name.trim() === f.name) return;
+  fenceBusy = true;
+  try {
+    await apiJSON("POST",
+      "/api/geofences/" + encodeURIComponent(f.id) + "/rename",
+      {name: name.trim().slice(0, 120)});
+    await refreshGeofences();
+    if (fenceEditorOpen && String(fenceEditorId) === String(f.id))
+      $("gfName").value = name.trim().slice(0, 120);
+    $("gfMsg").textContent = "renamed to “" + name.trim() + "”";
+  } catch (e) {
+    $("gfMsg").textContent = "rename failed: " + e.message;
+  } finally { fenceBusy = false; }
+}
+async function testFenceWebhook(f) {
+  if (f.id === null || fenceBusy) return;
+  /* Explicit click + confirm: this is the only path that sends
+     a test payload, and it is labelled TEST in every format. */
+  if (!window.confirm("Send one TEST webhook for geofence “" +
+        f.name + "”? It is labelled TEST and does not mean an " +
+        "aircraft entered or left.")) return;
+  fenceBusy = true;
+  try {
+    const data = await apiJSON("POST",
+      "/api/geofences/" + encodeURIComponent(f.id) +
+      "/test-webhook", {});
+    $("gfMsg").textContent = data.ok
+      ? "TEST webhook delivered for “" + f.name + "”"
+      : "TEST webhook not sent: " + (data.error || "unknown error");
+  } catch (e) {
+    $("gfMsg").textContent = "TEST webhook failed: " + e.message;
+  } finally { fenceBusy = false; }
 }
 async function toggleFenceEnabled(f, box) {
   if (f.id === null || fenceBusy) { box.checked = f.enabled; return; }
@@ -5148,6 +5926,8 @@ function openFenceEditor(f) {
   setRuleBoxes(f ? f.rules.flags : [], ".gf-flag");
   setRuleBoxes(f ? f.rules.classes : [], ".gf-class");
   $("gfDelete").style.display = (f && f.id !== null) ? "" : "none";
+  $("gfDuplicate").style.display = (f && f.id !== null) ? "" : "none";
+  $("gfTest").style.display = (f && f.id !== null) ? "" : "none";
   $("gfSave").textContent = f ? "Save changes" : "Create geofence";
   $("gfMsg").textContent = (f && !f.vertices.length)
     ? "this fence has no usable geometry — redraw it" : "";
@@ -5456,6 +6236,14 @@ function wireGeofenceEvents() {
   $("gfUndo").addEventListener("click", undoVertex);
   $("gfSave").addEventListener("click", saveFence);
   $("gfDelete").addEventListener("click", deleteFence);
+  $("gfDuplicate").addEventListener("click", () => {
+    const f = geofences.find(x => String(x.id) === String(fenceEditorId));
+    if (f) duplicateFence(f);
+  });
+  $("gfTest").addEventListener("click", () => {
+    const f = geofences.find(x => String(x.id) === String(fenceEditorId));
+    if (f) testFenceWebhook(f);
+  });
   $("gfCancel").addEventListener("click", closeFenceEditor);
   $("gfColor").addEventListener("input", renderDraft);
   $("drawFinish").addEventListener("click", finishDrawing);
@@ -5657,6 +6445,7 @@ document.addEventListener("keydown", ev => {
 /* ----- wiring for the new sections ----- */
 function wireNewSections() {
   wireGeofenceEvents();
+  wireAlertTuning();
   $("railFilters").addEventListener("click", () => toggleMenu("filters"));
   $("railLayers").addEventListener("click", () => toggleMenu("layers"));
   $("filtersClose").addEventListener("click", () => setMenuOpen("filters", false));
@@ -5815,6 +6604,7 @@ async function init() {
   refreshStats();  setInterval(refreshStats, 10000);
   refreshFeedHealth();  setInterval(refreshFeedHealth, 60000);
   refreshAlerts(); setInterval(refreshAlerts, 15000);
+  refreshAlertTuning();
   setInterval(refreshAircraft, 5000);
   refreshAircraft();
 }
