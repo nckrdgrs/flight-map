@@ -98,7 +98,9 @@ def _ts_value(value):
     (QuestDB /exec returns designated timestamps as ISO strings).
     Returns None when unparseable."""
     if _finite(value):
-        return float(value)
+        # Clamp to a datetime-representable range: 1e20 used to
+        # raise OverflowError in PG event insert/query.
+        return min(4102444800.0, max(0.0, float(value)))
     if isinstance(value, datetime):
         dt = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
         return dt.timestamp()
@@ -531,7 +533,8 @@ def questdb_query(http_addr, query, timeout=5.0, opener=None):
 # ------------------------------------------------- downsample + compaction
 
 def _is_flagged(row, flagged_hexes, flagged_classes):
-    return (row["hex"] in flagged_hexes
+    return (str(row["hex"]).lower().lstrip("~") in flagged_hexes
+            or row["hex"] in flagged_hexes
             or row["class"] in flagged_classes
             or row["military"]
             or row["squawk"] in EMERGENCY_SQUAWKS)
@@ -545,7 +548,8 @@ def downsample_positions(rows, civil_s=60, flagged_s=0,
     Input may be raw recs or canonical rows in any order; output is
     canonical rows sorted by (ts, hex). The first row of each hex is
     always kept; a row is kept when ts - last_kept_ts >= interval."""
-    flagged_hexes = {str(h).lower() for h in (flagged_hexes or ())}
+    flagged_hexes = {str(h).lower().lstrip("~")
+                     for h in (flagged_hexes or ())}
     flagged_classes = {str(c).lower() for c in
                        (DEFAULT_FLAGGED_CLASSES if flagged_classes is None
                         else flagged_classes)}
@@ -761,6 +765,8 @@ def _cold_query_result(cold_dir, sql_template, params, start, end,
     glob placeholder comes first and is prepended here, otherwise
     the caller includes the literal string "@GLOB@" in params at
     the glob placeholder's position."""
+    if not os.path.isdir(str(cold_dir)):
+        return [], "cold dir missing: %s" % cold_dir
     globs = _cold_globs(cold_dir, start, end)
     if not any(_glob.glob(g, recursive=True) for g in globs):
         return [], None
@@ -1017,7 +1023,10 @@ def routed_history(start, end, hot_fn=None, cold_fn=None, now=None,
     router dictates (either may be None or raise -> treated as
     empty) and merge. Returns (rows, route_dict)."""
     route = route_sources(start, end, now, hot_retention_days)
-    cutoff = route["hot_cutoff"]
+    # Compaction drops whole UTC days before the cutoff day, so
+    # rows between that day's start and the cutoff instant are
+    # still hot-only; splitting at the instant lost them.
+    cutoff = route["hot_cutoff"] - (route["hot_cutoff"] % 86400)
     hot_rows, cold_rows = [], []
     # Clamp each layer to its side of the cutoff: querying both
     # over the full range wasted the LIMIT on the wrong layer and
@@ -1517,7 +1526,9 @@ class PGStore:
     def insert_event_dict(self, event):
         if not isinstance(event, dict):
             return None
-        details = dict(event.get("details") or {})
+        raw_details = event.get("details")
+        details = dict(raw_details) if isinstance(
+            raw_details, dict) else {}
         for key in ("geofence_name", "class", "military", "flight"):
             if key in event and key not in details:
                 details[key] = event[key]
@@ -1783,6 +1794,8 @@ def _rules_match(rules, row):
     if row.get("squawk") in EMERGENCY_SQUAWKS:
         klass_set.add("emergency")
     classes = rules.get("classes")
+    if isinstance(classes, str):
+        classes = [classes]
     if classes and not (klass_set
                         & {str(c).lower() for c in classes}):
         return False
@@ -1791,6 +1804,8 @@ def _rules_match(rules, row):
                      & {str(c).lower() for c in excluded}):
         return False
     flags = rules.get("flags")
+    if isinstance(flags, str):
+        flags = [flags]
     if flags and not (set(str(f).lower() for f in flags)
                       & set(row.get("flags") or ())):
         return False

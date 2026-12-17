@@ -294,7 +294,9 @@ history DB and degrades gracefully if history is disabled.
 **Receiver section** (right Info panel):
 
 - **Coverage polar plot** — max range heard per 10° bearing sector
-  from recorded history (`/api/coverage`), with a receiver
+  from recorded SQLite history (`/api/coverage`; coverage is
+  not routed through QuestDB/Parquet and needs history on), with
+  a receiver
   selector when extra receivers are configured. Period is
   selectable (7/14/30/90 days) and the previous equal-length
   period overlays as an amber outline (week-over-week at 7 days),
@@ -870,7 +872,10 @@ One icon per aircraft type. An aircraft with ICAO type designator
 the bundled pack in `globalmap/assets/iconpack/`
 (541 files), else `fallback.svg` (bundled; drop your own
 `fallback.svg` in the icons folder to override it). User icons
-always win over bundled ones. All 276 typecodes known to the map
+always win over bundled ones: an exact user file first, then a
+user family file (below), then the bundled exact icon. An
+`icons.json` in the icons folder (`{"B738": "myfile"}`) overrides
+the mapping for a typecode when `myfile.svg` exists. All 276 typecodes known to the map
 now have an exact bundled icon: the 36 that previously resolved
 only to a family/make file (`a342`–`a346`, `av8b`, `b350`,
 `b762`–`b764`, `b788`/`b789`/`b78x`, `be33`/`be35`/`be36`/
@@ -887,7 +892,8 @@ for codes outside the known list work too. Remaining fallback
 count among known types: 0 (family-only: 0). Icon size still varies by aircraft
 class (widebodies larger, GA/helicopters smaller), and altitude
 colour, the local-receiver ring, military magenta, and emergency
-pulse still apply on top.
+pulse still apply on top. Category files (`widebody.svg` etc.)
+are not selected — icons are per typecode/family only.
 
 The icons folder is `data/globalmap/icons/` by default (create it
 if needed, no restart required — reload the map page). It is its
@@ -918,7 +924,8 @@ Third-party packs named by family or make — e.g. the free
 [ADS-B Radar](https://www.adsb-radar.com/help/icons.html) set
 (`a320.svg`, `b737.svg`, `cessna.svg`, ...) — are matched to
 their variant typecodes automatically when dropped in the icons
-folder (`cessna.svg` covers C172 etc.), but pack SVGs usually
+folder (`cessna.svg` covers C172 etc. and, as a user file, wins
+over the bundled exact `c172.svg`), but pack SVGs usually
 use a fixed black fill instead of `currentColor`, so altitude
 colouring would not apply. Install a pack with the helper
 instead of copying it by hand:
@@ -1073,7 +1080,10 @@ docs/storage-architecture-plan.md
                         storage design + decisions
 scripts/check-host.sh   read-only host sanity check
 scripts/setup-ubuntu.sh Ubuntu host prep (DVB blacklist, udev rule)
-tests/test_app.py       merger unit tests (python3 -m unittest discover tests)
+scripts/install-icon-pack.sh  expand a family icon pack to typecodes
+scripts/generate-family-icons.py  regenerate the 36 exact icons
+FEATURE_CHECKLIST.md / REFINEMENT_CHECKLIST.md  feature checklists
+tests/                  unit tests (python3 -m unittest discover tests)
 data/                   globe_history + collectd volumes,
                         data/globalmap (SQLite history, photos/
                         cache, icons/ overrides; uid 65534),
@@ -1084,5 +1094,7 @@ data/                   globe_history + collectd volumes,
 
 The merger can also run without Docker for testing:
 `LOCAL_AIRCRAFT_URL= ADSBFI_SNAPSHOT_URL= python3 globalmap/app.py`
-starts it with no sources; point the URLs at real endpoints to merge
-live data.
+starts it with no position sources (the plane-alert-db fetch and
+`/data/...` caches/history still run unless disabled, e.g.
+`PLANE_ALERT_ENABLE=false HISTORY_ENABLE=false`); point the URLs
+at real endpoints to merge live data.

@@ -132,6 +132,13 @@ services:
       # adsb.fi snapshot stays at its 30 s rate limit.
       LOCAL_POLL_S: "1"
       FIA_POLL_S: "10"
+      # Feed-health hints name these; pass them through so setting
+      # them in .env works under Docker. No-colon defaults: an
+      # explicitly empty value disables the source (code default
+      # applies only when unset).
+      LOCAL_AIRCRAFT_URL: ${LOCAL_AIRCRAFT_URL-http://ultrafeeder/data/aircraft.json}
+      ADSBFI_SNAPSHOT_URL: ${ADSBFI_SNAPSHOT_URL-https://opendata.adsb.fi/api/v2/snapshot}
+      ADSB_LOL_POLL_S: ${ADSB_LOL_POLL_S:-}
       # Antenna position, reused for range rings / nearest / alerts.
       READSB_LAT: ${READSB_LAT:-}
       READSB_LON: ${READSB_LON:-}

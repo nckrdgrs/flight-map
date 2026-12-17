@@ -367,15 +367,32 @@ _cache = {}
 _cache_lock = threading.Lock()
 
 
+_cache_inflight = {}
+
+
 def cached(key, ttl, producer):
     now = time.time()
-    with _cache_lock:
-        hit = _cache.get(key)
-        if hit and hit[0] > now:
-            return hit[1]
-        if hit:
-            del _cache[key]
-    value = producer()
+    while True:
+        with _cache_lock:
+            hit = _cache.get(key)
+            if hit and hit[0] > now:
+                return hit[1]
+            if hit:
+                del _cache[key]
+            event = _cache_inflight.get(key)
+            if event is None:
+                event = threading.Event()
+                _cache_inflight[key] = event
+                break
+        event.wait()  # coalesce concurrent same-key producers
+    try:
+        value = producer()
+    except Exception:
+        with _cache_lock:
+            if _cache_inflight.get(key) is event:
+                del _cache_inflight[key]
+        event.set()
+        raise
     with _cache_lock:
         # Keys can be caller-chosen (route/aircraft-info lookups):
         # bound the cache so unique keys cannot grow it forever.
@@ -385,6 +402,9 @@ def cached(key, ttl, producer):
             while len(_cache) >= 4096:
                 _cache.pop(next(iter(_cache)))
         _cache[key] = (now + ttl, value)
+        if _cache_inflight.get(key) is event:
+            del _cache_inflight[key]
+    event.set()
     return value
 
 
@@ -413,10 +433,14 @@ def _clean_fields(row):
         value = row[key]
         if key in ("flight", "r", "t", "category"):
             if isinstance(value, str):
-                rec[key] = value.strip()
+                # Cap upstream string lengths; type designators
+                # are uppercase (b738/B738 split sightings).
+                rec[key] = value.strip()[:16]
+                if key == "t":
+                    rec[key] = rec[key].upper()
         elif key == "squawk":
             if isinstance(value, str):
-                rec[key] = value.strip()
+                rec[key] = value.strip()[:16]
             elif isinstance(value, int) and not isinstance(value, bool):
                 rec[key] = str(value).zfill(4)
         elif key == "alt_baro":
@@ -456,10 +480,10 @@ def normalize(payload, source, received_at):
         if not isinstance(hex_id, str):
             continue
         hex_id = hex_id.strip().lower()
-        # readsb uses a "~" prefix for non-ICAO addresses; keep those,
-        # but reject empty/oversized/control-char ids.
-        if not hex_id or len(hex_id) > 16 or any(
-                c.isspace() or ord(c) < 32 for c in hex_id):
+        # readsb uses a "~" prefix for non-ICAO addresses; keep
+        # those. Only forms the endpoints accept (~?[0-9a-z-]{1,16}):
+        # abc_123/a.b used to reach the map but 400 on trail/detail.
+        if not re.fullmatch(r"~?[0-9a-z-]{1,16}", hex_id):
             continue
         lat, lon = row.get("lat"), row.get("lon")
         if not _valid_lat_lon(lat, lon):
@@ -1085,13 +1109,20 @@ def validate_alert_tuning(data, now=None):
         data.get("pass_radius_nm"), 0, 500, "pass_radius_nm")
     out["pass_eta_min"] = _tuning_number(
         data.get("pass_eta_min"), 0, 240, "pass_eta_min")
-    rules = data.get("rules") or {}
+    rules = data.get("rules")
+    if rules is None:
+        rules = {}
     if not isinstance(rules, dict):
         raise ValueError("rules must be an object")
+    seen_cats = set()
     for name, cfg in rules.items():
         cat = alert_rule_category(name)
         if cat not in ALERT_RULES or not isinstance(cfg, dict):
             raise ValueError("unknown alert rule: %s" % name)
+        if cat in seen_cats:
+            raise ValueError(
+                "duplicate alert rule category: %s" % cat)
+        seen_cats.add(cat)
         enabled = cfg.get("enabled", True)
         if not isinstance(enabled, bool):
             raise ValueError("rules.%s.enabled must be true/false"
@@ -1101,7 +1132,9 @@ def validate_alert_tuning(data, now=None):
             "cooldown_s": _tuning_number(
                 cfg.get("cooldown_s"), 0, 604800,
                 "rules.%s.cooldown_s" % cat)}
-    mutes = data.get("mutes") or []
+    mutes = data.get("mutes")
+    if mutes is None:
+        mutes = []
     if not isinstance(mutes, list) or len(mutes) > 200:
         raise ValueError("mutes must be a list of at most 200")
     for mute in mutes:
@@ -1109,15 +1142,21 @@ def validate_alert_tuning(data, now=None):
             raise ValueError("each mute must be an object")
         hex_id = mute.get("hex")
         if hex_id is not None:
-            hex_id = str(hex_id).strip().lower()
+            if not isinstance(hex_id, str):
+                raise ValueError("mute hex must be a string")
+            hex_id = hex_id.strip().lower()
             if not re.fullmatch(r"~?[0-9a-z-]{1,16}", hex_id):
                 raise ValueError("bad mute hex: %s" % hex_id)
         rule = mute.get("rule")
         if rule is not None:
-            rule = str(rule).strip().lower()
-            if alert_rule_category(rule) not in ALERT_RULES and \
-                    not re.fullmatch(r"emergency-(7500|7600|7700)",
-                                     rule):
+            if not isinstance(rule, str):
+                raise ValueError("mute rule must be a string")
+            rule = rule.strip().lower()
+            # Category or a real emergency squawk rule only:
+            # emergency-9999 used to validate (category matches)
+            # but could never match an alert, a silent no-op mute.
+            if rule not in ALERT_RULES and not re.fullmatch(
+                    r"emergency-(7500|7600|7700)", rule):
                 raise ValueError("unknown mute rule: %s" % rule)
         if not hex_id and not rule:
             raise ValueError("a mute needs a hex, a rule, or both")
@@ -1315,12 +1354,18 @@ def build_webhook_payload(fmt, alert):
     # for a real entry/exit downstream.
     test = bool(alert.get("test"))
     hex_id = str(alert.get("hex") or "")
-    # Coverage dead-sector alerts have no aircraft: no empty
-    # "()" and no dead globe link for them.
+    # Fence names / callsigns are operator/upstream-controlled:
+    # strip URLs and mass mentions from webhook text, cap length.
+    message = re.sub(r"https?://\S+", "[link]",
+                     str(alert["message"]))
+    message = re.sub(r"@(everyone|here)\b", "@\u200b\\1",
+                     message)[:500]
+    # Coverage/test alerts have no aircraft: no dead globe link.
+    linkable = re.fullmatch(r"~?[0-9a-fA-F]{6}", hex_id)
     text = "%sFlight alert: %s%s" % (
-        "TEST " if test else "", alert["message"],
+        "TEST " if test else "", message,
         " (%s) https://globe.adsb.fi/?icao=%s"
-        % (hex_id.upper(), hex_id) if hex_id else "")
+        % (hex_id.upper(), hex_id) if linkable else "")
     if fmt == "discord":
         return {"content": text, "allowed_mentions": {"parse": []}}
     if fmt == "ntfy":
@@ -1720,8 +1765,12 @@ class History:
                        " (PARTITION BY bucket, hex ORDER BY ts)"
                        " AS rn1 FROM base),"
                        " ranked AS (SELECT *, ROW_NUMBER() OVER"
-                       " (PARTITION BY bucket ORDER BY hex, ts)"
-                       " AS rn2 FROM per_hex WHERE rn1 = 1)"
+                       " (PARTITION BY bucket ORDER BY"
+                       " ((unicode(substr(hex,1,1))*31"
+                       " + unicode(substr(hex,2,1))*17"
+                       " + unicode(substr(hex,3,1))*7"
+                       " + bucket*97) % 1009), hex) AS rn2"
+                       " FROM per_hex WHERE rn1 = 1)"
                        " SELECT " + cols + " FROM ranked"
                        " WHERE rn2 <= ? ORDER BY ts, hex LIMIT ?")
                 rows = self._reader().execute(
@@ -1756,7 +1805,8 @@ class History:
             # anything else re-raises as an error result.
             if not (sampled and count > limit and bucket_width
                     and per_bucket):
-                raise
+                out["error"] = "history query failed (locked?)"
+                return out
             origin = float(bucket_origin if bucket_origin
                            is not None else (frm or 0))
             buckets = max(1, int(bucket_count or 1))
@@ -1938,6 +1988,7 @@ class History:
     def visitors(self, limit=50):
         if not self.enabled:
             return []
+        limit = min(500, max(1, int(limit)))
         rows = self._reader().execute(
             "SELECT ts,hex,kind,detail,type,flight,reg,military,lat,lon"
             " FROM visitor_log ORDER BY ts DESC LIMIT ?",
@@ -2859,7 +2910,8 @@ def _geofence_scan(recs, now):
         if plane_alert_lookup(r.get("hex") or ""):
             flags.append("plane-alert")
         if str(r.get("hex") or "").upper() in wl or \
-                str(r.get("flight") or "").strip().upper() in wl:
+                str(r.get("flight") or "").strip().upper() in wl or \
+                str(r.get("r") or "").strip().upper() in wl:
             flags.append("watchlist")
         positions.append({"hex": str(r.get("hex") or "").lower(),
                           "lat": r["lat"], "lon": r["lon"],
@@ -2869,18 +2921,20 @@ def _geofence_scan(recs, now):
                           "class": classify_aircraft(r),
                           "flags": flags,
                           "military": "military" in flags})
+    # Dict lookups: linear next() per event made a 10k-aircraft x
+    # 20-fence entry flood O(n^2) (~79 s in audit repro).
+    fences_by_id = {f.get("id"): f for f in _fences_cache}
+    pos_by_hex = {x["hex"]: x for x in positions}
     for ev in geofence_tracker.update(positions, now=now):
         persisted = False
         if pg_store is not None:
             persisted = pg_store.insert_event_dict(ev) is not None
-        fence = next((f for f in _fences_cache
-                      if f.get("id") == ev.get("geofence_id")), {})
+        fence = fences_by_id.get(ev.get("geofence_id"), {})
         rules = fence.get("alert_rules")
         if not isinstance(rules, dict):
             rules = {}
         wanted = rules.get("flags") or []
-        pos = next((x for x in positions
-                    if x["hex"] == ev.get("hex")), {})
+        pos = pos_by_hex.get(ev.get("hex"), {})
         if rules.get("alert") and (not wanted or
                                    set(wanted) & set(pos.get("flags", []))):
             _fire_event_alert({
@@ -3073,11 +3127,15 @@ def _sample_plan(frm, to, limit, hex_id=None):
     start -- the old oldest-first LIMIT silently dropped the
     newest data. ~25 points per bucket, 24..720 buckets."""
     span = max(0.0, float(to) - float(frm))
-    buckets = min(720, max(24, int(limit) // 25)) if limit else 24
+    limit = max(1, int(limit)) if limit else 24
+    buckets = min(720, max(24, limit // 25), limit)
     width = span / buckets if span > 0 else 1.0
+    # buckets*per_bucket must not exceed limit: the old ceil made
+    # 24x5=120 candidates for limit=100 and the final LIMIT cut
+    # the newest buckets off the sampled playback.
     return {"bucket_origin": float(frm), "bucket_width": width,
             "bucket_count": buckets,
-            "per_bucket": max(1, -(-int(limit) // buckets))}
+            "per_bucket": max(1, limit // buckets)}
 
 
 def _allocate_limit(limit, counts):
@@ -3127,7 +3185,7 @@ def _quest_where(bbox, frm, to, hex_id=None, kind=None):
                   % (float(min_lon), float(max_lon)))
     if hex_id:
         q += " AND hex = '%s'" % re.sub(
-            r"[^0-9a-z~]", "", str(hex_id).lower())
+            r"[^0-9a-z~-]", "", str(hex_id).lower())
     if kind == "military":
         q += " AND military = true"
     elif kind == "emergency":
@@ -3325,7 +3383,10 @@ def _routed_history(bbox, frm, to, limit, hex_id=None, kind=None,
     try:
         route = _storage.route_sources(
             frm, to, hot_retention_days=cfg.hot_retention_days)
-        cutoff = route["hot_cutoff"]
+        # Whole-UTC-day boundary: compaction drops partitions by
+        # day, so cutoff-day rows before the cutoff instant are
+        # hot-only (see storage.routed_history).
+        cutoff = route["hot_cutoff"] - (route["hot_cutoff"] % 86400)
         segments = []          # (name, seg_frm, seg_to)
         if route["cold"]:
             segments.append(("cold", frm, min(to, cutoff)))
@@ -3347,6 +3408,10 @@ def _routed_history(bbox, frm, to, limit, hex_id=None, kind=None,
                   % "; ".join(errors), flush=True)
             return None
         total = sum(counts)
+        if total == 0 and history is not None and history.enabled:
+            # Fresh/empty QuestDB+cold (first boot, writer never
+            # ran) must not mask SQLite history with empty.
+            return None
         plan = _sample_plan(frm, to, limit, hex_id) if sampled \
             else None
         allocs = _allocate_limit(limit, counts) \
@@ -3427,7 +3492,7 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all"):
     try:
         route = _storage.route_sources(
             frm, to, hot_retention_days=cfg.hot_retention_days)
-        cutoff = route["hot_cutoff"]
+        cutoff = route["hot_cutoff"] - (route["hot_cutoff"] % 86400)
         cells = {}
         truncated = False
         if route["cold"]:
@@ -3487,6 +3552,8 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all"):
             merged.sort(key=lambda c: -c["count"])
             merged = merged[:20000]
         merged.sort(key=lambda c: (c["lat"], c["lon"]))
+        if not merged and history is not None and history.enabled:
+            return None  # empty storage must not mask SQLite
         return {"cell": cell, "kind": kind, "cells": merged,
                 "truncated": truncated, "source": "storage",
                 "route": {"hot": route["hot"],
@@ -3613,10 +3680,15 @@ def recorder():
             history.record(recs)
             events = history.note_seen(recs)
             if pg_store is not None:
+                sighted = set()
                 for ev in events:
-                    pg_store.upsert_sighting(
-                        ev.get("hex"), ts=ev.get("ts"),
-                        lat=ev.get("lat"), lon=ev.get("lon"))
+                    # One visit can emit first-seen + first-type;
+                    # upserting per event double-counted sightings.
+                    if ev.get("hex") not in sighted:
+                        sighted.add(ev.get("hex"))
+                        pg_store.upsert_sighting(
+                            ev.get("hex"), ts=ev.get("ts"),
+                            lat=ev.get("lat"), lon=ev.get("lon"))
                     if pg_store.insert_event_dict(
                             dict(ev, kind=ev.get(
                                 "kind", "first_seen"))) is not None:
@@ -3807,7 +3879,7 @@ def parse_sbs(line):
     if len(parts) < 22 or parts[0] != "MSG":
         return None
     hex_id = parts[4].strip().lower()
-    if not hex_id:
+    if not re.fullmatch(r"~?[0-9a-z-]{1,16}", hex_id):
         return None
     fields = {}
 
@@ -3821,7 +3893,7 @@ def parse_sbs(line):
                 pass
 
     if parts[10].strip():
-        fields["flight"] = parts[10].strip()
+        fields["flight"] = parts[10].strip()[:16]
     num(11, "alt_baro", lambda v: int(float(v)))
     num(12, "gs")
     num(13, "track")
@@ -3829,7 +3901,7 @@ def parse_sbs(line):
     num(15, "lon")
     num(16, "baro_rate", lambda v: int(float(v)))
     if parts[17].strip():
-        fields["squawk"] = parts[17].strip().zfill(4)
+        fields["squawk"] = parts[17].strip()[:16].zfill(4)
     if parts[21].strip() == "-1":
         fields["alt_baro"] = "ground"
     return hex_id, fields
@@ -3856,6 +3928,9 @@ def adsbhub_stream():
                     if not data:
                         raise ConnectionError("stream closed")
                     buf += data
+                    if len(buf) > 1048576 and b"\n" not in buf:
+                        raise ConnectionError(
+                            "stream line too long")
                     while b"\n" in buf:
                         line, buf = buf.split(b"\n", 1)
                         parsed = parse_sbs(line.decode("utf-8", "replace"))
@@ -3974,7 +4049,7 @@ def parse_stats_rate(payload):
     try:
         last = payload.get("last1min") or {}
         msgs = last.get("messages")
-        if isinstance(msgs, (int, float)):
+        if _finite_number(msgs) and msgs >= 0:
             return round(msgs / 60.0, 1)
     except AttributeError:
         pass
@@ -4553,8 +4628,8 @@ class PhotoCache:
             if total <= self.max_bytes:
                 break
             hex_id = name.rsplit(".", 1)[0].upper()
-            if keep and hex_id == keep.upper() and len(entries) - removed <= 1:
-                continue
+            if keep and hex_id == keep.upper():
+                continue  # never evict the just-stored photo
             for victim in (name, hex_id + ".json"):
                 try:
                     os.unlink(os.path.join(self.dir, victim))
@@ -4894,14 +4969,26 @@ def icons_manifest(custom_dir=None):
     for family, codes in ICON_PACK_ALIASES.items():
         for code in codes.split():
             alias_for.setdefault(code, family)
+    type_map = _custom_type_map(custom_dir)
     types = {}
     for t in typecodes:
         low = t.lower()
         family = alias_for.get(t)
-        if low in custom_set or low in bundled_set:
-            types[t] = low
-        elif family and (family in custom_set
-                         or family in bundled_set):
+        mapped = type_map.get(t)
+        if mapped and (mapped in custom_set
+                       or mapped in bundled_set):
+            types[t] = mapped          # icons.json wins (documented)
+        elif low in custom_set:
+            types[t] = low             # exact user file
+        elif family and family in custom_set:
+            # User family file (cessna.svg) beats the bundled
+            # exact icon: "user icons always win" (README). The
+            # generated exact icons must not silently override a
+            # user pack dropped in by family name.
+            types[t] = family
+        elif low in bundled_set:
+            types[t] = low             # exact bundled (incl. generated)
+        elif family and family in bundled_set:
             types[t] = family
         else:
             types[t] = "fallback"
@@ -5115,7 +5202,9 @@ def validate_interesting_tuning(data):
               "repeat_suppression_s": (0, 604800)}
     for field, (lo, hi) in bounds.items():
         out[field] = _tuning_number(data.get(field), lo, hi, field)
-    kinds = data.get("kinds") or {}
+    kinds = data.get("kinds")
+    if kinds is None:
+        kinds = {}
     if not isinstance(kinds, dict):
         raise ValueError("kinds must be an object")
     for name, enabled in kinds.items():
@@ -5334,8 +5423,9 @@ def interesting_aircraft(now=None):
             # opt-in (PLANE_ALERT_ALERT_ENABLE + radius, in
             # alert_rules_for), not globally via the interesting
             # detector just because the kind exists.
-            if item["kinds"] == ["plane-alert"] \
-                    and not PLANE_ALERT_ALERT_ENABLE:
+            if item["kinds"] == ["plane-alert"]:
+                # Own opt-in path (alert_rules_for) handles these;
+                # firing here too double-webhooked when both on.
                 continue
             if not alert_rule_enabled("interesting") \
                     or alert_muted(item["hex"], "interesting",
@@ -5358,7 +5448,8 @@ def interesting_aircraft(now=None):
                 "lat": item["lat"], "lon": item["lon"]})
     items.sort(key=lambda i: (-i["score"], -len(i["kinds"]),
                               i["hex"]))
-    return {"items": items,
+    return {"items": items[:500], "total": len(items),
+            "truncated": len(items) > 500,
             "settings": dict(cfg, repeat_suppression_s=
                              interesting_suppression_s())}
 
@@ -5829,7 +5920,9 @@ def _iso_utc(ts):
 
 
 def _xml_escape(text):
-    return (str(text).replace("&", "&amp;").replace("<", "&lt;")
+    cleaned = "".join(c for c in str(text)
+                      if ord(c) >= 32 or c in "\t\n\r")
+    return (cleaned.replace("&", "&amp;").replace("<", "&lt;")
             .replace(">", "&gt;").replace('"', "&quot;"))
 
 
@@ -6029,7 +6122,10 @@ def search_aircraft(query, limit=50, now=None, rows=None):
     report whether more matched."""
     now = time.time() if now is None else now
     q = _search_norm(str(query or "").strip().lstrip("~"))
-    limit = min(100, max(1, int(limit)))
+    try:
+        limit = min(100, max(1, int(limit)))
+    except (TypeError, ValueError):
+        limit = 50
     if not q:
         return {"query": str(query or ""), "total": 0, "returned": 0,
                 "truncated": False, "results": []}
@@ -6306,6 +6402,10 @@ def _feed_health_entry(name, definition, status, tracked,
     entry["state"] = "green"
     entry["reason"] = ("decoding" if definition["kind"]
                        == "receiver" else "feeding")
+    if definition["kind"] != "receiver":
+        # A successful poll proves the aggregator answered, not
+        # that our feed into it is flowing: inferred, per README.
+        entry["basis"] = "inferred"
     return entry
 
 
@@ -6329,6 +6429,8 @@ def feed_health_report(now=None, status=None, rows=None,
     /api/health + /api/feed-health)."""
     live = now is None and rows is None
     now = time.time() if now is None else now
+    if not _finite_number(messages_rate) or messages_rate < 0:
+        messages_rate = None  # NaN rate produced invalid JSON
     if status is None:
         with lock:
             status = dict(source_status)
@@ -6697,7 +6799,10 @@ class Handler(BaseHTTPRequestHandler):
             # source, or "all". Aggregator/all polars plot where
             # attributed positions were seen relative to the
             # receiver -- labelled as such, not receiver coverage.
-            days = min(365.0, max(1.0, float(qs.get("days", ["30"])[0])))
+            days = float(qs.get("days", ["30"])[0])
+            if not math.isfinite(days):
+                raise ValueError("days")
+            days = min(365.0, max(1.0, days))
             compare = qs.get("compare", ["0"])[0] in ("1", "true")
             name = qs.get("receiver", ["local"])[0]
             rcv = next((r for r in receivers_list()
@@ -6729,10 +6834,16 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/receiver-stats":
             self.send_json(receiver_stats())
         elif path == "/api/feed-health":
-            hours = min(168.0, max(1.0, float(qs.get("hours", ["24"])[0])))
+            hours = float(qs.get("hours", ["24"])[0])
+            if not math.isfinite(hours):
+                raise ValueError("hours")
+            hours = min(168.0, max(1.0, hours))
             self.send_json(feed_health_payload(hours))
         elif path == "/api/rhythm":
-            days = min(90.0, max(1.0, float(qs.get("days", ["7"])[0])))
+            days = float(qs.get("days", ["7"])[0])
+            if not math.isfinite(days):
+                raise ValueError("days")
+            days = min(90.0, max(1.0, days))
             self.send_json(history.rhythm(days) if history
                            else {"buckets": []})
         elif path == "/api/interesting":
@@ -6744,14 +6855,20 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"visitors": history.visitors(limit)
                             if history else []})
         elif path == "/api/corridors":
-            days = min(90.0, max(1.0, float(qs.get("days", ["7"])[0])))
+            days = float(qs.get("days", ["7"])[0])
+            if not math.isfinite(days):
+                raise ValueError("days")
+            days = min(90.0, max(1.0, days))
             self.send_json(corridors_cached(days))
         elif path == "/api/deviations":
             self.send_json(deviations())
         elif path == "/api/passes":
             self.send_json(overhead_passes())
         elif path == "/api/icon-coverage":
-            days = min(90.0, max(1.0, float(qs.get("days", ["7"])[0])))
+            days = float(qs.get("days", ["7"])[0])
+            if not math.isfinite(days):
+                raise ValueError("days")
+            days = min(90.0, max(1.0, days))
             self.send_json(history.icon_coverage(days) if history
                            else {"missing": []})
         elif path == "/api/plane-alert":
@@ -6876,10 +6993,13 @@ class Handler(BaseHTTPRequestHandler):
                         and len(watchlist_ui()) >= WATCHLIST_MAX:
                     self.send_json({"error": "watchlist full"}, 400)
                     return
+                was_present = entry in watchlist_ui()
                 watchlist_ui().add(entry)
                 try:
                     watchlist_save()
                 except Exception as exc:
+                    if not was_present:
+                        watchlist_ui().discard(entry)
                     self.send_json(
                         {"error": "save failed: %s" % exc}, 500)
                     return
@@ -6977,7 +7097,10 @@ class Handler(BaseHTTPRequestHandler):
                             refresh_fences())})
 
     def handle_geofence_write(self, body, fence_id):
-        name = str(body.get("name") or "").strip()[:120]
+        if not isinstance(body.get("name"), str):
+            self.send_json({"error": "name must be a string"}, 400)
+            return
+        name = body["name"].strip()[:120]
         geojson = body.get("geojson")
         rules = body.get("rules") or {}
         if not isinstance(rules, dict):
@@ -6996,8 +7119,13 @@ class Handler(BaseHTTPRequestHandler):
                              "required (%s)" % (problem or "no name")},
                            400)
             return
+        if len(rules.get("classes") or []) > 32 or \
+                len(rules.get("flags") or []) > 16:
+            self.send_json(
+                {"error": "too many classes/flags"}, 400)
+            return
         classes = []
-        for c in (rules.get("classes") or [])[:32]:
+        for c in (rules.get("classes") or []):
             c = str(c).strip().lower()
             if c not in GEOFENCE_CLASSES:
                 self.send_json(
@@ -7006,7 +7134,7 @@ class Handler(BaseHTTPRequestHandler):
             if c not in classes:
                 classes.append(c)
         flags = []
-        for f in (rules.get("flags") or [])[:16]:
+        for f in (rules.get("flags") or []):
             f = str(f).strip().lower()
             if f not in GEOFENCE_FLAGS:
                 self.send_json(
@@ -7014,12 +7142,18 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if f not in flags:
                 flags.append(f)
+        _alert = rules.get("alert")
+        color = str(body.get("color") or
+                    rules.get("color") or "#ff9800")[:16]
+        if not re.fullmatch(r"#[0-9a-fA-F]{3,8}", color):
+            color = "#ff9800"
         alert_rules = {
             "classes": classes,
             "flags": flags,
-            "alert": bool(rules.get("alert")),
-            "color": str(body.get("color") or
-                         rules.get("color") or "#ff9800")[:16],
+            "alert": _alert if isinstance(_alert, bool)
+                     else str(_alert).lower()
+                     in ("1", "true", "yes", "on"),
+            "color": color,
         }
         _en = body.get("enabled", True)
         enabled = _en if isinstance(_en, bool) else str(_en).lower() \
@@ -7066,10 +7200,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/watchlist":
             entry = qs.get("entry", [""])[0].strip().upper()
             with _watchlist_lock:
+                was_present = entry in watchlist_ui()
                 watchlist_ui().discard(entry)
                 try:
                     watchlist_save()
                 except Exception as exc:
+                    if was_present:
+                        watchlist_ui().add(entry)
                     self.send_json(
                         {"error": "save failed: %s" % exc}, 500)
                     return
@@ -7101,8 +7238,9 @@ class Handler(BaseHTTPRequestHandler):
     def _csv_safe(row):
         # Upstream-controlled strings starting with = + - @ would
         # execute as spreadsheet formulas on open.
-        return {k: ("'" + v if isinstance(v, str) and v[:1] in
-                    ("=", "+", "-", "@", "\t", "\r") else v)
+        return {k: ("'" + v if isinstance(v, str)
+                    and v.lstrip(" \t\r")[:1] in
+                    ("=", "+", "-", "@") else v)
                 for k, v in row.items()}
 
     def send_csv_aircraft(self, qs):
@@ -7147,7 +7285,9 @@ class Handler(BaseHTTPRequestHandler):
                         "X-History-Returned": str(len(points)),
                         "X-History-Truncated":
                             "true" if payload["truncated"]
-                            else "false"})
+                            else "false",
+                        **({"X-History-Error": payload["error"]}
+                           if payload.get("error") else {})})
 
     def handle_photo_image(self, path):
         hex_id = urllib.parse.unquote(path.split("/")[-2])
@@ -7184,7 +7324,10 @@ class Handler(BaseHTTPRequestHandler):
         to = float(qs["to"][0]) if "to" in qs else now
         if not (math.isfinite(frm) and math.isfinite(to)):
             raise ValueError("time range")
-        return frm, to
+        # Clamp to a representable range (events/history queries
+        # overflowed on 1e20).
+        return (min(4102444800.0, max(0.0, frm)),
+                min(4102444800.0, max(0.0, to)))
 
     def handle_history(self, qs):
         frm, to = self.time_range(qs)

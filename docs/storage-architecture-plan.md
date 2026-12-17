@@ -125,9 +125,9 @@ first rebuild on the server.
   `HOT_RETENTION_DAYS` to Parquet (partitioned `date=/class=`),
   verifies row counts, drops hot partitions.
 - DuckDB read path for history/playback beyond the hot window;
-  query router merges hot + cold results. (Heatmap, per-aircraft
-  track and CSV export remain SQLite as shipped; routing them is
-  future work, not a silent gap in the README.)
+  query router merges hot + cold results. (Update 2026-12-17:
+  heatmap, per-aircraft history and CSV export are now routed
+  too, with SQLite fallback; coverage polar remains SQLite.)
 
 ### Phase 3 — reference/spatial
 
@@ -150,6 +150,8 @@ first rebuild on the server.
 
 - Flip reads to the new stack behind an env flag; soak.
 - Retire SQLite history, keeping a fallback flag for one release.
+  (Not done as shipped: SQLite still records in parallel and is
+  the read fallback; see README "Storage architecture".)
 - Backups: Parquet is files (rsync); Postgres via `pg_dump` in the
   existing backup job; QuestDB disposable.
 

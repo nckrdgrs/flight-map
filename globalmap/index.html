@@ -1543,7 +1543,7 @@ function labelPriority(ac, opts) {
 /* Greedy collision-aware label placement. Items are label boxes
    {hex, x, y, w, priority, force}: x is the label's left edge,
    y the marker centre. Forced labels (emergency/selected/
-   followed) are placed first and never hidden, even if they
+   followed/watchlisted/military) are placed first and never hidden, even if they
    overlap each other. A spatial grid keeps this near-linear at
    global-view counts. Returns the Set of hexes whose label shows. */
 function planLabelDeclutter(items) {
@@ -1775,7 +1775,7 @@ function sanitizeSvg(text) {
             ((name === "href" || name === "xlink:href" ||
               name === "src") &&
              !(val.startsWith("#") || val.startsWith("data:image/"))) ||
-            (name === "style" && /url\s*\(|expression/.test(val)))
+            name === "style")  /* CSS overlay redress via style= */
           el.removeAttribute(attr.name);
       }
     });
@@ -2097,7 +2097,8 @@ function refreshMarkerLayout() {
         x: it.x + iconSizeFor(iconNameFor(it.e.ac), it.e.ac) / 2,
         y: it.y, w: label.length * 6.6 + 6,
         priority: labelPriority(it.e.ac, opts),
-        force: isEmergency(it.e.ac) || opts.selected || opts.followed});
+        force: isEmergency(it.e.ac) || isMilitary(it.e.ac) ||
+          opts.selected || opts.followed || opts.watchlisted});
     }
     const shown = planLabelDeclutter(labelItems);
     for (const it of items)
@@ -2434,7 +2435,9 @@ function clearFilters() {
   syncClassFilterUI();
   applyFilters(); saveState();
 }
+let markerSetsSeq = 0;
 async function refreshMarkerSets(force) {
+  const seq = ++markerSetsSeq;
   const now = Date.now();
   const wantInteresting = $("fInteresting").checked ||
     $("lInterestingMarkers").checked;
@@ -2443,6 +2446,7 @@ async function refreshMarkerSets(force) {
   if (wantInteresting && (force || now - interestingLoadedAt > 60000)) {
     interestingLoadedAt = now;
     jobs.push(getJSON("/api/interesting").then(data => {
+      if (seq !== markerSetsSeq) return;
       interestingHexes = new Set((data.items || [])
         .map(x => String(x.hex || "").toLowerCase()).filter(Boolean));
     }).catch(() => {}));
@@ -2450,12 +2454,14 @@ async function refreshMarkerSets(force) {
   if (wantRare && (force || now - rareLoadedAt > 60000)) {
     rareLoadedAt = now;
     jobs.push(getJSON("/api/visitors?limit=200").then(data => {
+      if (seq !== markerSetsSeq) return;
       rareHexes = new Set((data.visitors || [])
         .map(x => String(x.hex || "").toLowerCase()).filter(Boolean));
     }).catch(() => {}));
   }
   if (jobs.length) {
     await Promise.all(jobs);
+    if (seq !== markerSetsSeq) return;
     refreshIcons(); applyFilters();
   }
   const note = $("filterListNote");
@@ -2586,7 +2592,9 @@ function animate(ts) {
       const dx = pt.x - size.x / 2, dy = pt.y - size.y / 2;
       if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
         const alpha = 1 - Math.exp(-interval / 350);
-        followProgrammaticUntil = Date.now() + 150;
+        /* panBy(animate:false) is synchronous: suppressMove
+           covers its movestart. Opening a time window here
+           swallowed real wheel-zoom/keyboard-pan exits. */
         suppressMove = true;
         map.panBy([dx * alpha, dy * alpha], {animate: false});
         suppressMove = false;
@@ -2695,9 +2703,23 @@ map.on("movestart", () => {
 map.on("zoomstart", () => {
   if (followHex && Date.now() > followProgrammaticUntil) exitFollow();
 });
+let wasMobileSheet = window.innerWidth <= 700;
 window.addEventListener("resize", () => {
   /* A resize recentres the map; that is not a manual pan. */
   followProgrammaticUntil = Date.now() + 600;
+  const nowMobile = window.innerWidth <= 700;
+  if (nowMobile && !wasMobileSheet) {
+    /* Rotating/resizing into phone width: desktop panels that
+       coexisted would stack as bottom sheets; keep one. */
+    const keep = $("detailPanel").classList.contains("open")
+      ? "detail"
+      : $("filtersPanel").classList.contains("open") ? "filters"
+      : $("layersPanel").classList.contains("open") ? "layers"
+      : !$("panel").classList.contains("collapsed") ? "panel"
+      : "info";
+    closeMobileSheets(keep);
+  }
+  wasMobileSheet = nowMobile;
 });
 $("lFollowFrameTrail").addEventListener("change", () => {
   if (followHex && followFrameOn()) frameFollowTrail();
@@ -2776,7 +2798,8 @@ async function fillDetail(ac, root) {
   root.querySelectorAll("[data-sect]").forEach(el => {
     sections[el.dataset.sect] = el;
   });
-  const sect = name => (sections[name] && sections[name].isConnected)
+  const sect = name => (sections[name] && sections[name].isConnected &&
+                        detailHex === ac.hex)
     ? sections[name] : null;
   const hex = encodeURIComponent(ac.hex);
   const flight = String(ac.flight || "").trim();
@@ -3040,10 +3063,13 @@ function paintStar(ac) {
   btn.title = label;
   btn.setAttribute("aria-label", label);
 }
+let watchlistSeq = 0;
 async function ensureWatchState(ac) {
   if (watchState) { paintStar(ac); return; }
+  const seq = ++watchlistSeq;
   try {
     const data = await getJSON("/api/watchlist");
+    if (seq !== watchlistSeq) return;
     watchState = {
       mine: new Set((data.watchlist || []).map(x => String(x).toUpperCase())),
       env: new Set((data.env_watchlist || []).map(x => String(x).toUpperCase()))};
@@ -3151,6 +3177,7 @@ function renderRouteProgress() {
 }
 function openAircraftDetail(ac) {
   if (!ac || !ac.hex) return;
+  if (!searchGoto) searchSeq++;  // manual pick beats pending search
   detailHex = ac.hex;
   detailRoute = null;
   detailProfile = null;
@@ -3275,7 +3302,9 @@ function drawSelectedTrail(points) {
      invisible polyline on top takes hover for scrubbing, so the
      visible segments stay non-interactive and aircraft markers
      remain clickable. */
-  const prevScrub = trailScrubState.index;
+  const prevScrubTs = (trailScrubState.index >= 0 &&
+      selectedTrailPoints[trailScrubState.index])
+    ? selectedTrailPoints[trailScrubState.index].ts : null;
   selectedTrailPoints = points;
   selectedTrailLayer.clearLayers();
   trailScrubMarker = null;
@@ -3332,8 +3361,8 @@ function drawSelectedTrail(points) {
     hit.on("mouseover mousemove click", ev => scrubTo(ev.latlng));
     hit.on("mouseout", () => setTrailScrub(-1, "map"));
   }
-  if (prevScrub >= 0 && prevScrub < points.length)
-    setTrailScrub(prevScrub, "refresh");
+  if (prevScrubTs !== null && points.length)
+    setTrailScrub(nearestIndexByTs(points, prevScrubTs), "refresh");
   if (followFramePending && followHex &&
       selectedHex === followHex && points.length >= 2)
     frameFollowTrail();
@@ -3486,7 +3515,8 @@ async function refreshAircraft() {
               (src ? " · " + src : ""));
     if (followHex) syncFollowUI();
   } catch (err) {
-    setStatus("merger unreachable: " + err.message);
+    if (seq === aircraftSeq)
+      setStatus("merger unreachable: " + err.message);
   }
 }
 
@@ -3498,6 +3528,7 @@ function findAndFollow(ac) {
   openAircraftDetail(ac);
 }
 let searchSeq = 0;
+let searchGoto = false;
 function searchNorm(v) {
   return String(v || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 }
@@ -3549,6 +3580,10 @@ function renderSearchResults(results, note) {
   if (note) $("searchMsg").textContent = note;
 }
 function gotoSearchHit(ac) {
+  searchGoto = true;
+  try { gotoSearchHitInner(ac); } finally { searchGoto = false; }
+}
+function gotoSearchHitInner(ac) {
   const e = entries.get(ac.hex);
   if (e) { findAndFollow(e.ac); return; }
   /* Not loaded (outside viewport): pan there, follow, and open
@@ -3701,10 +3736,13 @@ $("lTerminator").addEventListener("change", drawTerminator);
 setInterval(drawTerminator, 5 * 60 * 1000);
 
 /* ---------- trails ---------- */
+let trailsSeq = 0;
 async function refreshTrails() {
   if (!$("lTrails").checked) return;
+  const seq = ++trailsSeq;
   try {
     const data = await getJSON("/api/trails?bbox=" + bboxParam());
+    if (seq !== trailsSeq || !$("lTrails").checked) return;
     trailLayer.clearLayers();
     let drawn = 0;
     const maxPts = parseInt($("lTrailLength").value, 10) || 200;
@@ -3735,7 +3773,8 @@ async function refreshTrails() {
   } catch (e) { /* keep old trails on error */ }
 }
 $("lTrails").addEventListener("change", () => {
-  if ($("lTrails").checked) refreshTrails(); else trailLayer.clearLayers();
+  if ($("lTrails").checked) refreshTrails();
+  else { trailsSeq++; trailLayer.clearLayers(); }
 });
 ["lTrailLength", "lTrailFade"].forEach(id =>
   $(id).addEventListener("change", refreshTrails));
@@ -3747,10 +3786,13 @@ setInterval(refreshTrails, 15000);
 
 /* ---------- METAR ---------- */
 const FLTCAT_COLORS = {VFR: "#2ecc71", MVFR: "#29b6f6", IFR: "#ff1744", LIFR: "#e040fb"};
+let metarSeq = 0;
 async function refreshMetar() {
   if (!$("lMetar").checked || !config.features.metar) return;
+  const seq = ++metarSeq;
   try {
     const data = await getJSON("/api/metar?bbox=" + bboxParam());
+    if (seq !== metarSeq || !$("lMetar").checked) return;
     metarLayer.clearLayers();
     for (const st of data.stations || []) {
       if (typeof st.lat !== "number" || typeof st.lon !== "number") continue;
@@ -3770,7 +3812,8 @@ async function refreshMetar() {
   } catch (e) { /* keep old layer on error */ }
 }
 $("lMetar").addEventListener("change", () => {
-  if ($("lMetar").checked) refreshMetar(); else metarLayer.clearLayers();
+  if ($("lMetar").checked) refreshMetar();
+  else { metarSeq++; metarLayer.clearLayers(); }
 });
 
 /* ---------- heatmap ---------- */
@@ -3914,6 +3957,7 @@ const ALERT_RULE_LABELS = [
   ["overhead-pass", "Overhead pass"], ["geofence", "Geofence entry/exit"],
   ["visitor", "First-seen / rare visitor"]];
 let alertTuningState = null;   // last /api/alert-tuning payload
+let alertTuningSeq = 0;
 function atNumOrNull(id, scale) {
   const v = $(id).value.trim();
   if (v === "") return null;
@@ -4020,11 +4064,11 @@ function renderAlertTuning(data) {
     btn.type = "button"; btn.textContent = "✕";
     btn.title = "Remove mute";
     btn.addEventListener("click", async () => {
+      btn.disabled = true;
       try {
         const doc = collectAlertTuning();
         doc.mutes.splice(i, 1);
-        renderAlertTuning(await apiJSON(
-          "PUT", "/api/alert-tuning", doc));
+        await putAlertTuning(doc);
         $("atMsg").textContent = "mute removed";
       } catch (e) { $("atMsg").textContent = "failed: " + e.message; }
     });
@@ -4033,17 +4077,25 @@ function renderAlertTuning(data) {
   });
 }
 async function refreshAlertTuning() {
+  const seq = ++alertTuningSeq;
   try {
-    renderAlertTuning(await getJSON("/api/alert-tuning"));
+    const data = await getJSON("/api/alert-tuning");
+    if (seq === alertTuningSeq) renderAlertTuning(data);
   } catch (e) {
-    $("atStatus").textContent =
+    if (seq === alertTuningSeq) $("atStatus").textContent =
       "alert tuning unavailable — " + e.message;
   }
+}
+async function putAlertTuning(doc) {
+  const seq = ++alertTuningSeq;  // a write beats any in-flight GET
+  const data = await apiJSON("PUT", "/api/alert-tuning", doc);
+  if (seq === alertTuningSeq) renderAlertTuning(data);
+  return data;
 }
 async function saveAlertTuningFromUI() {
   try {
     const doc = collectAlertTuning();
-    renderAlertTuning(await apiJSON("PUT", "/api/alert-tuning", doc));
+    await putAlertTuning(doc);
     $("atMsg").textContent =
       "saved — the webhook engine uses these values now";
   } catch (e) { $("atMsg").textContent = "save failed: " + e.message; }
@@ -4056,7 +4108,7 @@ async function muteAlertHex(hex, seconds) {
     const doc = collectAlertTuning();
     doc.mutes.push({hex: String(hex).toLowerCase(), rule: null,
                     expires_at: Math.floor(Date.now() / 1000) + seconds});
-    renderAlertTuning(await apiJSON("PUT", "/api/alert-tuning", doc));
+    await putAlertTuning(doc);
     $("atMsg").textContent = "muted " + String(hex).toUpperCase() +
       " for " + Math.round(seconds / 3600) + " h";
   } catch (e) { $("atMsg").textContent = "mute failed: " + e.message; }
@@ -4068,8 +4120,10 @@ function wireAlertTuning() {
     if (!window.confirm("Reset alert tuning to the .env defaults " +
           "(clears rule toggles, cooldowns and mutes)?")) return;
     try {
-      renderAlertTuning(await apiJSON(
-        "POST", "/api/alert-tuning/reset", {}));
+      const seq = ++alertTuningSeq;
+      const data = await apiJSON(
+        "POST", "/api/alert-tuning/reset", {});
+      if (seq === alertTuningSeq) renderAlertTuning(data);
       $("atMsg").textContent = "reset to env defaults";
     } catch (e) { $("atMsg").textContent = "reset failed: " + e.message; }
   });
@@ -4094,7 +4148,7 @@ function wireAlertTuning() {
         expires_at: expiry
           ? Math.floor(Date.now() / 1000) + parseInt(expiry, 10)
           : null});
-      renderAlertTuning(await apiJSON("PUT", "/api/alert-tuning", doc));
+      await putAlertTuning(doc);
       $("atMuteHex").value = "";
       $("atMsg").textContent = "mute added";
     } catch (e) { $("atMsg").textContent = "mute failed: " + e.message; }
@@ -4112,7 +4166,9 @@ function bearingDeg(p1, p2) {
             Math.sin(p1.lat * rad) * Math.cos(p2.lat * rad) * Math.cos((p2.lon - p1.lon) * rad);
   return (Math.atan2(y, x) / rad + 360) % 360;
 }
+let playbackSeq = 0;
 async function fetchHistory(preserveWindow) {
+  const seq = ++playbackSeq;
   const win = parseInt($("pbWindow").value, 10);
   if (!preserveWindow || !playback.from) {
     playback.to = Math.floor(Date.now() / 1000);
@@ -4125,6 +4181,7 @@ async function fetchHistory(preserveWindow) {
     const data = await getJSON("/api/history?bbox=" + bboxParam() +
       "&from=" + playback.from + "&to=" + playback.to +
       "&limit=20000&sampled=1");
+    if (seq !== playbackSeq || !playback.active) return;
     playback.bucketWidth = (typeof data.bucket_width_s === "number")
       ? data.bucket_width_s : null;
     playback.sampled = !!data.sampled;
@@ -4152,6 +4209,7 @@ async function fetchHistory(preserveWindow) {
     }
     for (const pts of playback.byHex.values()) pts.sort((a, b) => a.ts - b.ts);
   } catch (e) {
+    if (seq !== playbackSeq || !playback.active) return;
     playback.byHex = new Map();
     playback.bucketWidth = null;
     $("pbTime").textContent = "history unavailable";
@@ -4189,6 +4247,13 @@ function renderPlayback() {
     pbMarkers.push({hex: hex, ac: ac, marker: marker});
     marker.on("click", () => {
       detailHex = null;
+      const star = $("detailStar");
+      if (star) { star.classList.remove("on"); star.disabled = false;
+        star.setAttribute("aria-pressed", "false");
+        star.title = "watchlist applies to live aircraft";
+        star.setAttribute("aria-label", star.title);
+        star.onclick = null; delete star.dataset.hex; }
+      if ($("starMsg")) $("starMsg").textContent = "";
       pendingSelectedHex = null;
       if (selectedHex) clearSelectedTrail(selectedHex);
       openDetailPanel(labelFor(ac),
@@ -4235,6 +4300,7 @@ $("pbToggle").addEventListener("change", async () => {
     await fetchHistory();
     if ($("lHeatmap").checked) refreshHeatmap();
   } else {
+    playbackSeq++;  // in-flight history must not land after off
     stopPlaybackTimer();
     playbackLayer.clearLayers();
     $("pbTime").textContent = "live";
@@ -4445,7 +4511,9 @@ function drawCoverage(data) {
   ctx.beginPath(); ctx.arc(cx, cy, 3, 0, 2 * Math.PI);
   ctx.fillStyle = "#ff7043"; ctx.fill();
 }
+let coverageSeq = 0;
 async function refreshCoverage() {
+  const seq = ++coverageSeq;
   const sel = $("receiverSelect");
   const name = sel && sel.value ? sel.value : "";
   const days = $("coverageDays") ? $("coverageDays").value : "7";
@@ -4458,6 +4526,7 @@ async function refreshCoverage() {
     if (name) q.set("receiver", name);
     if (source) q.set("source", source);
     const data = await getJSON("/api/coverage?" + q.toString());
+    if (seq !== coverageSeq) return;
     drawCoverage(data);
     /* Per-source selector: only sources with recorded positions
        are offered (plus receiver/all); keep the current pick. */
@@ -4483,7 +4552,7 @@ async function refreshCoverage() {
     }
     const prevPts = data.previous ? data.previous.points : null;
     $("coverageNote").textContent =
-      "max range by bearing, last " + days + " days" +
+      "max range by bearing (SQLite history), last " + days + " days" +
       (data.receiver ? " \u00b7 receiver " + data.receiver : "") +
       (data.source && data.source_is_receiver === false
         ? " \u00b7 source " + data.source +
@@ -4515,6 +4584,7 @@ async function refreshCoverage() {
             "(COVERAGE_DEAD_SECTOR_ALERT_ENABLE)")
       : (compare ? "No dead sectors vs the previous period." : "");
   } catch (e) {
+    if (seq !== coverageSeq) return;
     drawCoverage(null);
     $("coverageNote").textContent = historyOffNote(e);
     if ($("coverageDead")) $("coverageDead").textContent = "";
@@ -4851,9 +4921,12 @@ function updatePlaneAlertList() {
       () => gotoAircraft(r.ac.hex, r.ac.lat, r.ac.lon), "pa-text"));
   }
 }
+let paStatusSeq = 0;
 async function refreshPlaneAlertStatus() {
+  const seq = ++paStatusSeq;
   try {
     const data = await getJSON("/api/plane-alert");
+    if (seq !== paStatusSeq) return;
     paCategories = (data.categories && typeof data.categories === "object")
       ? Object.assign(Object.create(null), data.categories) : {};
     if (pendingPaOnlyCategory) {
@@ -4881,6 +4954,7 @@ async function refreshPlaneAlertStatus() {
     for (const cb of Object.values(paCatBoxes)) cb.disabled = !data.enabled;
     applyFilters();
   } catch (e) {
+    if (seq !== paStatusSeq) return;
     $("paFilterNote").textContent = "Plane-Alert status unavailable";
     $("paStatusNote").textContent = "Plane-Alert status unavailable";
   }
@@ -4904,6 +4978,7 @@ const IT_PRESETS = {
          rapid_descent_fpm: 2000, orbit_turn_deg: 180,
          rare_sightings_max: 10}};
 let interestingTuningState = null;
+let interestingTuningSeq = 0;
 function itNumOrNull(id, scale) {
   const v = $(id).value.trim();
   if (v === "") return null;
@@ -4971,10 +5046,13 @@ function renderInterestingTuning(data) {
   }
 }
 async function refreshInterestingTuning() {
+  const seq = ++interestingTuningSeq;
   try {
-    renderInterestingTuning(await getJSON("/api/interesting-tuning"));
+    const data = await getJSON("/api/interesting-tuning");
+    if (seq === interestingTuningSeq) renderInterestingTuning(data);
   } catch (e) {
-    $("itStatus").textContent = "detector tuning unavailable — " + e.message;
+    if (seq === interestingTuningSeq) $("itStatus").textContent =
+      "detector tuning unavailable — " + e.message;
   }
 }
 function wireInterestingTuning() {
@@ -4996,8 +5074,10 @@ function wireInterestingTuning() {
   });
   $("itSave").addEventListener("click", async () => {
     try {
-      renderInterestingTuning(await apiJSON(
-        "PUT", "/api/interesting-tuning", collectInterestingTuning()));
+      const seq = ++interestingTuningSeq;
+      const data = await apiJSON(
+        "PUT", "/api/interesting-tuning", collectInterestingTuning());
+      if (seq === interestingTuningSeq) renderInterestingTuning(data);
       $("itPreset").value = "";
       $("itMsg").textContent = "saved — detector uses these values now";
       refreshInteresting();
@@ -5006,8 +5086,10 @@ function wireInterestingTuning() {
   $("itReset").addEventListener("click", async () => {
     if (!window.confirm("Reset detector tuning to the defaults?")) return;
     try {
-      renderInterestingTuning(await apiJSON(
-        "POST", "/api/interesting-tuning/reset", {}));
+      const seq = ++interestingTuningSeq;
+      const data = await apiJSON(
+        "POST", "/api/interesting-tuning/reset", {});
+      if (seq === interestingTuningSeq) renderInterestingTuning(data);
       $("itPreset").value = "";
       $("itMsg").textContent = "reset to defaults";
       refreshInteresting();
@@ -5021,10 +5103,13 @@ function refreshAnalysis() {
 }
 
 /* ----- corridors + prediction cone ----- */
+let corridorsSeq = 0;
 async function refreshCorridors() {
   if (!$("lCorridors") || !$("lCorridors").checked) return;
+  const seq = ++corridorsSeq;
   try {
     const data = await getJSON("/api/corridors?days=7");
+    if (seq !== corridorsSeq || !$("lCorridors").checked) return;
     const edges = (Array.isArray(data.edges) ? data.edges : [])
       .filter(e => Array.isArray(e.from) && Array.isArray(e.to) &&
         e.from.every(v => typeof v === "number") &&
@@ -5290,9 +5375,11 @@ async function fillProfile(ac, root) {
 
 /* ----- watchlist ----- */
 async function refreshWatchlist() {
+  const seq = ++watchlistSeq;
   const ul = $("watchlistList");
   try {
     const data = await getJSON("/api/watchlist");
+    if (seq !== watchlistSeq) return;
     const mine = Array.isArray(data.watchlist) ? data.watchlist : [];
     const env = Array.isArray(data.env_watchlist) ? data.env_watchlist : [];
     watchState = {mine: new Set(mine.map(x => String(x).toUpperCase())),
@@ -5324,7 +5411,8 @@ async function refreshWatchlist() {
       ul.appendChild(listItem(String(entry) + " (from server env, read-only here)",
                               null, "muted"));
     }
-  } catch (e) { mutedNote(ul, historyOffNote(e)); }
+  } catch (e) { if (seq === watchlistSeq)
+    mutedNote(ul, historyOffNote(e)); }
 }
 async function addWatchlist() {
   const input = $("watchInput"), entry = input.value.trim().toUpperCase();
@@ -5419,8 +5507,10 @@ function applyStateObject(state, opts) {
       map.setView([v.lat, v.lon], zoom);
     }
     applyFilters(); drawReceiver(); drawTerminator();
-    if ($("lTrails").checked) refreshTrails(); else trailLayer.clearLayers();
-    if ($("lMetar").checked) refreshMetar(); else metarLayer.clearLayers();
+    if ($("lTrails").checked) refreshTrails();
+  else { trailsSeq++; trailLayer.clearLayers(); }
+    if ($("lMetar").checked) refreshMetar();
+  else { metarSeq++; metarLayer.clearLayers(); }
     if ($("lHeatmap").checked) refreshHeatmap(); else heatLayer.clearLayers();
     if ($("lCorridors") && $("lCorridors").checked) refreshCorridors();
     else corridorLayer.clearLayers();
@@ -5922,7 +6012,9 @@ function renderFenceList() {
     ul.appendChild(li);
   }
 }
+let geofencesSeq = 0;
 async function refreshGeofences() {
+  const seq = ++geofencesSeq;
   if (!featureOn("geofences")) {
     geofences = []; geofencesError = "";
     renderFenceList(); drawGeofences();
@@ -5930,6 +6022,7 @@ async function refreshGeofences() {
   }
   try {
     const data = await getJSON("/api/geofences");
+    if (seq !== geofencesSeq) return;
     if (data && data.error) throw new Error(String(data.error));
     const list = Array.isArray(data) ? data
       : (data && Array.isArray(data.geofences) ? data.geofences : null);
@@ -5937,6 +6030,7 @@ async function refreshGeofences() {
     geofences = list.map(normalizeFence).filter(Boolean);
     geofencesError = "";
   } catch (e) {
+    if (seq !== geofencesSeq) return;
     geofences = [];
     geofencesError = e.message || "request failed";
   }
@@ -6434,6 +6528,7 @@ async function refreshEvents() {
   }
 }
 function openEventLog() {
+  closeMobileSheets("info");
   $("infoPanel").classList.remove("collapsed");
   syncRightDock(); saveState();
   const sect = $("eventsSection");
@@ -6603,7 +6698,7 @@ function toggleCheckbox(id) {
 }
 function paletteActions() {
   const acts = [
-    {label: "Focus search  ( / )", run: () => { $("panel").classList.remove("collapsed"); $("searchBox").focus(); }},
+    {label: "Focus search  ( / )", run: () => { togglePanel(false); $("searchBox").focus(); }},
     {label: "Toggle Military category  (m)", run: () => toggleClass("military")},
     {label: "Toggle Emergencies category  (e)", run: () => toggleClass("emergency")},
     {label: "Toggle Plane-Alert category", run: () => toggleClass("plane-alert")},
@@ -6758,7 +6853,8 @@ function wireNewSections() {
     if ($(id)) $(id).addEventListener("change", refreshCoverage);
   wireInterestingTuning();
   $("lCorridors").addEventListener("change", () => {
-    if ($("lCorridors").checked) refreshCorridors(); else corridorLayer.clearLayers();
+    if ($("lCorridors").checked) refreshCorridors();
+    else { corridorsSeq++; corridorLayer.clearLayers(); }
   });
   $("lPrediction").addEventListener("change", drawPrediction);
   $("watchAdd").addEventListener("click", addWatchlist);

@@ -16,3 +16,5 @@ data/cold/*
 !data/cold/.gitkeep
 !data/questdb/.gitkeep
 !data/postgres/.gitkeep
+docker-compose.override.yml
+postgis-backup.sql

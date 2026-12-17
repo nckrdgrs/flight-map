@@ -475,7 +475,8 @@ class IconTest(unittest.TestCase):
         self.assertEqual(manifest["types"]["B738"], "b738")
         self.assertEqual(manifest["types"]["A320"], "a320")
         self.assertEqual(manifest["types"]["B739"], "b739")  # bundled
-        self.assertEqual(manifest["types"]["A21N"], "a21n")  # bundled
+        # user family a320.svg wins over bundled exact a21n
+        self.assertEqual(manifest["types"]["A21N"], "a320")
         # bundle 4: exact generated c172.svg beats the cessna alias
         self.assertEqual(manifest["types"]["C172"], "c172")
         self.assertIn("b739", manifest["bundled"])

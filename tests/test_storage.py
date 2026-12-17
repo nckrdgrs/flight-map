@@ -636,7 +636,10 @@ class AuditRegressionTest(unittest.TestCase):
             hot_fn=lambda s, e: seen.setdefault("hot", (s, e)) or [],
             cold_fn=lambda s, e: seen.setdefault("cold", (s, e)) or [],
             now=now)
+        # Whole-UTC-day boundary (compactor drops by day):
+        # cutoff-day rows before the instant are hot-only.
         cutoff = now - 14 * 86400
+        cutoff -= cutoff % 86400
         self.assertEqual(seen["cold"], (BASE_TS, cutoff))
         self.assertEqual(seen["hot"], (cutoff, now))
 
