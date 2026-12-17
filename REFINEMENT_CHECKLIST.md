@@ -25,10 +25,10 @@ land per push.
 - [x] 11. Geofence polish — duplicate/rename, class filters,
       entry/exit counts, test-fire webhook
 - [x] 12. Mobile pass — bottom-sheet stacking, touch targets
-- [ ] 13. Coverage polar over time — week comparison, per-source,
+- [x] 13. Coverage polar over time — week comparison, per-source,
       dead-sector alerts
-- [ ] 14. Interesting detector tuning — sensitivity, scoring
+- [x] 14. Interesting detector tuning — sensitivity, scoring
       display, repeat suppression
-- [ ] 15. Icon coverage — generate top missing typecodes by
+- [x] 15. Icon coverage — generate top missing typecodes by
       frequency into bundled assets
-- [ ] 16. Export/share — selected trail GPX/KML/CSV export
+- [x] 16. Export/share — selected trail GPX/KML/CSV export

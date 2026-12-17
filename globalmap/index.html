@@ -788,9 +788,24 @@
       <label id="receiverSelectWrap" style="display:none">Receiver
         <select id="receiverSelect"></select>
       </label>
-      <div class="sect-head">Coverage (30 days)</div>
+      <div class="sect-head">Coverage polar</div>
+      <label>Period
+        <select id="coverageDays">
+          <option value="7" selected>last 7 days (week)</option>
+          <option value="14">last 14 days</option>
+          <option value="30">last 30 days</option>
+          <option value="90">last 90 days</option>
+        </select></label>
+      <label><input type="checkbox" id="coverageCompare" checked>
+        Compare with previous period (outline)</label>
+      <label>Source
+        <select id="coverageSource">
+          <option value="">selected receiver</option>
+          <option value="all">all sources</option>
+        </select></label>
       <canvas id="coverageCanvas" class="chart" width="260" height="260"></canvas>
       <div class="muted" id="coverageNote"></div>
+      <div class="muted" id="coverageDead"></div>
       <div class="sect-head">Receiver stats</div>
       <div id="receiverStats" class="muted">loading…</div>
       <canvas id="receiverSpark" class="chart" width="260" height="36"
@@ -807,6 +822,45 @@
       <summary>Analysis</summary>
       <div class="sect-head">Interesting aircraft</div>
       <ul class="list" id="interestingList"><li class="muted">open to load…</li></ul>
+      <details id="interestingTuning">
+        <summary>Detector tuning (sensitivity)</summary>
+        <div class="muted">Saved on the server
+          (interesting-tuning.json) so the detector and its webhook
+          use them with no browser open; blank fields use the
+          defaults. Score is a 0-100 triage ranking (per-kind
+          points), not a probability. Repeat suppression stops the
+          same hex+kind re-alerting inside the window; a new kind
+          on the same aircraft still alerts.</div>
+        <div class="muted" id="itStatus">loading…</div>
+        <label>Sensitivity preset
+          <select id="itPreset">
+            <option value="">custom</option>
+            <option value="low">low (only strong signals)</option>
+            <option value="default">default</option>
+            <option value="high">high (catch more)</option>
+          </select></label>
+        <label>Minimum score (blank = env/default)
+          <input type="number" id="itMinScore" min="0" max="100" step="1"></label>
+        <label>Repeat suppression (minutes, blank = alert cooldown)
+          <input type="number" id="itSuppression" min="0" max="10080" step="1"></label>
+        <label>Low-and-slow below (ft)
+          <input type="number" id="itLowAlt" min="100" max="20000" step="100"></label>
+        <label>Low-and-slow under (kt)
+          <input type="number" id="itLowSpeed" min="40" max="400" step="5"></label>
+        <label>Rapid descent over (ft/min)
+          <input type="number" id="itDescent" min="500" max="15000" step="100"></label>
+        <label>Orbiting turn over (degrees)
+          <input type="number" id="itOrbit" min="90" max="1440" step="10"></label>
+        <label>Rare type at most (sightings)
+          <input type="number" id="itRare" min="0" max="100" step="1"></label>
+        <div class="menu-subhead">Kinds</div>
+        <div id="itKinds"></div>
+        <div class="btn-row">
+          <button id="itSave" type="button">Save detector tuning</button>
+          <button id="itReset" type="button">Reset to defaults</button>
+        </div>
+        <div class="muted" id="itMsg" role="status"></div>
+      </details>
       <div class="sect-head">Rare / first-seen visitors</div>
       <ul class="list" id="visitorsList"><li class="muted">open to load…</li></ul>
       <div class="sect-head">Overhead passes</div>
@@ -816,7 +870,7 @@
       <div class="sect-head">Plane-Alert in view</div>
       <div class="muted" id="paStatusNote">loading…</div>
       <ul class="list" id="planeAlertList"><li class="muted">open to load…</li></ul>
-      <div class="sect-head">Icon coverage (missing typecodes, 7 days)</div>
+      <div class="sect-head">Icon coverage (typecodes seen, 7 days)</div>
       <ul class="list" id="iconCoverageList"><li class="muted">open to load…</li></ul>
     </details>
 
@@ -830,6 +884,7 @@
           <option value="interesting">interesting</option>
           <option value="overhead-pass">overhead pass</option>
           <option value="first-seen">first seen</option>
+          <option value="coverage-dead-sector">coverage dead sector</option>
         </select></label>
       <label>Hex
         <input type="text" id="evHex" placeholder="ae12" maxlength="12"></label>
@@ -2702,6 +2757,13 @@ function detailHtml(ac) {
     '<input type="range" class="profile-scrub" data-profile-scrub ' +
     'min="0" max="0" step="1" value="0" ' +
     'aria-label="Scrub altitude and speed profile"></div>' +
+    '<div class="sect"><b>Trail export</b> ' +
+    '<span class="muted">(merged own + adsb.lol backfill, ' +
+    'source kept per segment/column)</span><br>' +
+    ["gpx", "kml", "csv"].map(fmt =>
+      '<a href="/api/trail/' + encodeURIComponent(ac.hex) +
+      '/export?format=' + fmt + '" download>Download ' +
+      fmt.toUpperCase() + "</a>").join(" \u00b7 ") + "</div>" +
     '<button type="button" data-follow="' + esc(ac.hex) + '">Follow</button></div>';
   return h;
 }
@@ -3848,6 +3910,7 @@ const ALERT_RULE_LABELS = [
   ["emergency", "Emergency squawk"], ["military", "Military nearby"],
   ["watchlist", "Watchlist nearby"], ["plane-alert", "Plane-Alert nearby"],
   ["interesting", "Interesting detector"],
+  ["coverage", "Coverage dead sector"],
   ["overhead-pass", "Overhead pass"], ["geofence", "Geofence entry/exit"],
   ["visitor", "First-seen / rare visitor"]];
 let alertTuningState = null;   // last /api/alert-tuning payload
@@ -4323,8 +4386,12 @@ function drawCoverage(data) {
   const cx = W / 2, cy = H / 2, R = Math.min(W, H) / 2 - 18;
   ctx.clearRect(0, 0, W, H);
   const sectors = (data && Array.isArray(data.sectors)) ? data.sectors : [];
+  const prev = (data && data.previous &&
+                Array.isArray(data.previous.sectors))
+    ? data.previous.sectors : [];
   let maxNm = numOrNull(data && data.max_nm) || 0;
-  for (const s of sectors) maxNm = Math.max(maxNm, numOrNull(s.max_nm) || 0);
+  for (const sec of sectors.concat(prev))
+    maxNm = Math.max(maxNm, numOrNull(sec.max_nm) || 0);
   if (!sectors.length || maxNm <= 0) {
     ctx.fillStyle = "#9aa4b0"; ctx.font = "12px system-ui"; ctx.textAlign = "center";
     ctx.fillText("no coverage data yet", cx, cy); return;
@@ -4339,18 +4406,41 @@ function drawCoverage(data) {
   ctx.fillStyle = "#cfd8dc"; ctx.textAlign = "center";
   ctx.fillText("N", cx, 12); ctx.fillText("S", cx, H - 4);
   ctx.fillText("E", W - 8, cy + 3); ctx.fillText("W", 8, cy + 3);
-  const maxCount = sectors.reduce((m, s) => Math.max(m, numOrNull(s.count) || 0), 1);
-  for (const s of sectors) {
-    const b = numOrNull(s.bearing_deg), nm = numOrNull(s.max_nm);
-    if (b === null || !nm) continue;
-    const half = 5 * Math.PI / 180;                 // 36 sectors = 10° each
+  const wedge = (b, nm) => {
+    const half = 5 * Math.PI / 180;                 // 36 sectors = 10 deg each
     const a0 = (b - 90) * Math.PI / 180 - half, a1 = (b - 90) * Math.PI / 180 + half;
     const r = R * Math.min(1, nm / maxNm);
-    const alpha = 0.25 + 0.65 * Math.log1p(numOrNull(s.count) || 0) / Math.log1p(maxCount);
     ctx.beginPath(); ctx.moveTo(cx, cy);
     ctx.arc(cx, cy, r, a0, a1); ctx.closePath();
+  };
+  const maxCount = sectors.reduce((m, sec) => Math.max(m, numOrNull(sec.count) || 0), 1);
+  for (const sec of sectors) {
+    const b = numOrNull(sec.bearing_deg), nm = numOrNull(sec.max_nm);
+    if (b === null || !nm) continue;
+    const alpha = 0.25 + 0.65 * Math.log1p(numOrNull(sec.count) || 0) / Math.log1p(maxCount);
+    wedge(b, nm);
     ctx.fillStyle = "rgba(41,182,246," + alpha.toFixed(3) + ")"; ctx.fill();
     ctx.strokeStyle = "rgba(41,182,246,.7)"; ctx.stroke();
+  }
+  /* Previous period as an amber outline over the current fill:
+     where amber sticks out past blue, coverage shrank. */
+  for (const sec of prev) {
+    const b = numOrNull(sec.bearing_deg), nm = numOrNull(sec.max_nm);
+    if (b === null || !nm) continue;
+    wedge(b, nm);
+    ctx.strokeStyle = "rgba(255,179,0,.85)"; ctx.lineWidth = 1.4; ctx.stroke();
+    ctx.lineWidth = 1;
+  }
+  /* Dead sectors: red outline at the previous/neighbour range. */
+  for (const d of (data && Array.isArray(data.dead_sectors)
+                   ? data.dead_sectors : [])) {
+    const b = numOrNull(d.bearing_deg);
+    const nm = numOrNull(d.prev_max_nm) ||
+               numOrNull(d.neighbour_median_nm) || 0;
+    if (b === null || !nm) continue;
+    wedge(b, nm);
+    ctx.strokeStyle = "rgba(255,82,82,.95)"; ctx.lineWidth = 2; ctx.stroke();
+    ctx.lineWidth = 1;
   }
   ctx.beginPath(); ctx.arc(cx, cy, 3, 0, 2 * Math.PI);
   ctx.fillStyle = "#ff7043"; ctx.fill();
@@ -4358,18 +4448,76 @@ function drawCoverage(data) {
 async function refreshCoverage() {
   const sel = $("receiverSelect");
   const name = sel && sel.value ? sel.value : "";
+  const days = $("coverageDays") ? $("coverageDays").value : "7";
+  const compare = !$("coverageCompare") || $("coverageCompare").checked;
+  const sourceSel = $("coverageSource");
+  const source = sourceSel ? sourceSel.value : "";
   try {
-    const data = await getJSON("/api/coverage?days=30" +
-      (name ? "&receiver=" + encodeURIComponent(name) : ""));
+    const q = new URLSearchParams({days: days,
+      compare: compare ? "1" : "0"});
+    if (name) q.set("receiver", name);
+    if (source) q.set("source", source);
+    const data = await getJSON("/api/coverage?" + q.toString());
     drawCoverage(data);
-    $("coverageNote").textContent = "30-day max range by bearing" +
-      (data.receiver ? " · " + data.receiver : "") +
-      (data.points != null ? " · " + data.points + " points" : "") +
-      (data.max_nm != null ? " · max " + fmtNum(data.max_nm, 0) + " nm" : "") +
-      (data.truncated ? " · sampled (very large history)" : "");
+    /* Per-source selector: only sources with recorded positions
+       are offered (plus receiver/all); keep the current pick. */
+    if (sourceSel && Array.isArray(data.available_sources)) {
+      const keep = sourceSel.value;
+      sourceSel.innerHTML = "";
+      const addOpt = (value, label) => {
+        const opt = document.createElement("option");
+        opt.value = value; opt.textContent = label;
+        sourceSel.appendChild(opt);
+      };
+      addOpt("", "selected receiver" +
+             (data.receiver ? " (" + data.receiver + ")" : ""));
+      addOpt("all", "all sources");
+      for (const entry of data.available_sources) {
+        if (!entry || !entry.source || entry.source === data.receiver)
+          continue;
+        addOpt(entry.source, entry.source + " (" +
+               Number(entry.points || 0).toLocaleString() + " pts)");
+      }
+      sourceSel.value = [...sourceSel.options]
+        .some(o => o.value === keep) ? keep : "";
+    }
+    const prevPts = data.previous ? data.previous.points : null;
+    $("coverageNote").textContent =
+      "max range by bearing, last " + days + " days" +
+      (data.receiver ? " \u00b7 receiver " + data.receiver : "") +
+      (data.source && data.source_is_receiver === false
+        ? " \u00b7 source " + data.source +
+          " (positions attributed to this source, plotted from " +
+          "the receiver \u2014 not receiver coverage)"
+        : data.source === "all"
+          ? " \u00b7 all sources (attributed positions, not " +
+            "receiver coverage)" : "") +
+      (data.points != null ? " \u00b7 " +
+        Number(data.points).toLocaleString() + " points" : "") +
+      (compare && prevPts != null ? " \u00b7 previous period " +
+        Number(prevPts).toLocaleString() + " points (amber outline)" +
+        (prevPts < 100 ? " \u2014 sparse: previous period may be " +
+          "pruned by history retention, not a dead antenna" : "")
+        : "") +
+      (data.max_nm != null ? " \u00b7 max " + fmtNum(data.max_nm, 0) + " nm" : "") +
+      (data.truncated ? " \u00b7 sampled (very large history)" : "");
+    const dead = Array.isArray(data.dead_sectors)
+      ? data.dead_sectors : [];
+    $("coverageDead").textContent = dead.length
+      ? "Dead sector(s) (red): " + dead.map(d =>
+          fmtNum(d.bearing_deg, 0) + "\u00b0 " + d.kind +
+          (d.prev_max_nm != null
+            ? " " + fmtNum(d.prev_max_nm, 0) + "\u2192" +
+              fmtNum(d.max_nm, 0) + " nm" : "")).join(", ") +
+        (data.dead_sector_alert_enabled
+          ? " \u00b7 dead-sector webhook alert is ON"
+          : " \u00b7 webhook alert off " +
+            "(COVERAGE_DEAD_SECTOR_ALERT_ENABLE)")
+      : (compare ? "No dead sectors vs the previous period." : "");
   } catch (e) {
     drawCoverage(null);
     $("coverageNote").textContent = historyOffNote(e);
+    if ($("coverageDead")) $("coverageDead").textContent = "";
   }
 }
 function sparkline(canvas, values, color) {
@@ -4543,8 +4691,12 @@ async function refreshInteresting() {
     for (const it of items.slice(0, 40)) {
       const kinds = Array.isArray(it.kinds) ? it.kinds.join(", ") : "";
       const li = listItem(
+        (typeof it.score === "number" ? "score " + it.score + " · " : "") +
         (String(it.flight || "").trim() || it.r || String(it.hex || "").toUpperCase()) +
         (it.t ? " · " + it.t : "") + (kinds ? " — " + kinds : "") +
+        (Array.isArray(it.suppressed_kinds) && it.suppressed_kinds.length
+          ? " (webhook suppressed: " + it.suppressed_kinds.join(", ") + ")"
+          : "") +
         (it.detail ? " · " + it.detail : "") +
         (typeof it.alt_baro === "number" ? " · " + it.alt_baro.toLocaleString() + " ft" : ""),
         () => gotoAircraft(it.hex, it.lat, it.lon),
@@ -4637,21 +4789,43 @@ async function refreshIconCoverage() {
   const ul = $("iconCoverageList");
   try {
     const data = await getJSON("/api/icon-coverage?days=7");
-    const missing = Array.isArray(data.missing) ? data.missing.slice() : [];
-    missing.sort((a, b) => (b.count || 0) - (a.count || 0));
+    const family = Array.isArray(data.family_only) ? data.family_only : [];
+    const fallback = Array.isArray(data.fallback) ? data.fallback : [];
+    const known = data.known_types || {};
     ul.innerHTML = "";
     ul.appendChild(listItem(
-      "covered " + (data.covered_count != null ? data.covered_count : "—") +
-      " typecodes · unknown-type reports " +
-      (data.unknown_type_count != null ? data.unknown_type_count : "—"), null, "muted"));
-    if (!missing.length)
-      ul.appendChild(listItem("no missing icons in the last 7 days", null, "muted"));
-    for (const m of missing.slice(0, 40)) {
+      "seen with exact icon " +
+      (data.covered_count != null ? data.covered_count : "—") +
+      " typecodes · family-icon only " + family.length +
+      " · fallback (?) " + fallback.length +
+      " · unknown-type reports " +
+      (data.unknown_type_count != null ? data.unknown_type_count : "—"),
+      null, "muted"));
+    if (typeof known.total === "number")
       ul.appendChild(listItem(
-        String(m.t || "?") + " — " + (m.count != null ? m.count : "?") + " reports" +
+        "known designators: " + known.exact + "/" + known.total +
+        " have an exact bundled/user icon" +
+        ((known.family_only || []).length
+          ? "; family-only: " + known.family_only.join(", ") : "") +
+        ((known.fallback || []).length
+          ? "; fallback: " + known.fallback.join(", ") : ""),
+        null, "muted"));
+    if (!family.length && !fallback.length)
+      ul.appendChild(listItem(
+        "every typecode seen in the last 7 days has an exact icon",
+        null, "muted"));
+    for (const m of fallback.slice(0, 40))
+      ul.appendChild(listItem(
+        String(m.t || "?") + " — " + (m.count != null ? m.count : "?") +
+        " reports · no icon (fallback ?)" +
         (m.last_seen ? " · last " + new Date(m.last_seen * 1000).toLocaleString() : ""),
         null));
-    }
+    for (const m of family.slice(0, 40))
+      ul.appendChild(listItem(
+        String(m.t || "?") + " — " + (m.count != null ? m.count : "?") +
+        " reports · family icon " + (m.icon || "?") + ".svg" +
+        (m.last_seen ? " · last " + new Date(m.last_seen * 1000).toLocaleString() : ""),
+        null, "muted"));
   } catch (e) { mutedNote(ul, historyOffNote(e)); }
 }
 function updatePlaneAlertList() {
@@ -4710,6 +4884,135 @@ async function refreshPlaneAlertStatus() {
     $("paFilterNote").textContent = "Plane-Alert status unavailable";
     $("paStatusNote").textContent = "Plane-Alert status unavailable";
   }
+}
+/* ----- interesting-detector tuning (item 14) -----
+   Server-persisted (see app.py): blank numeric fields mean
+   env/default, presets just fill the fields for review. */
+const IT_KIND_LABELS = [
+  ["low-and-slow", "Low and slow"], ["rapid-descent", "Rapid descent"],
+  ["squawk-change", "Squawk change"], ["orbiting", "Orbiting"],
+  ["racetrack", "Racetrack / holding"], ["plane-alert", "Plane-Alert listed"],
+  ["rare-type", "Rare type"]];
+const IT_PRESETS = {
+  low: {min_score: 50, low_alt_ft: 2000, low_speed_max_kt: 100,
+        rapid_descent_fpm: 4000, orbit_turn_deg: 360,
+        rare_sightings_max: 1},
+  default: {min_score: null, low_alt_ft: null, low_speed_max_kt: null,
+            rapid_descent_fpm: null, orbit_turn_deg: null,
+            rare_sightings_max: null},
+  high: {min_score: 0, low_alt_ft: 5000, low_speed_max_kt: 160,
+         rapid_descent_fpm: 2000, orbit_turn_deg: 180,
+         rare_sightings_max: 10}};
+let interestingTuningState = null;
+function itNumOrNull(id, scale) {
+  const v = $(id).value.trim();
+  if (v === "") return null;
+  const n = Number(v);
+  if (!isFinite(n) || n < 0) throw new Error(id + " must be 0 or more");
+  return n * (scale || 1);
+}
+function collectInterestingTuning() {
+  const kinds = {};
+  for (const [id] of IT_KIND_LABELS) {
+    const box = document.querySelector(
+      '.it-kind-enabled[data-kind="' + id + '"]');
+    kinds[id] = box ? box.checked : true;
+  }
+  return {
+    min_score: itNumOrNull("itMinScore"),
+    repeat_suppression_s: itNumOrNull("itSuppression", 60),
+    low_alt_ft: itNumOrNull("itLowAlt"),
+    low_speed_max_kt: itNumOrNull("itLowSpeed"),
+    rapid_descent_fpm: itNumOrNull("itDescent"),
+    orbit_turn_deg: itNumOrNull("itOrbit"),
+    racetrack_turn_deg: interestingTuningState
+      ? interestingTuningState.tuning.racetrack_turn_deg : null,
+    rare_sightings_max: itNumOrNull("itRare"),
+    kinds: kinds};
+}
+function renderInterestingTuning(data) {
+  interestingTuningState = data;
+  const t = data.tuning || {}, eff = data.effective || {};
+  const setNum = (id, v, scale) => {
+    $(id).value = (v === null || v === undefined)
+      ? "" : String(v / (scale || 1));
+  };
+  setNum("itMinScore", t.min_score);
+  setNum("itSuppression", t.repeat_suppression_s, 60);
+  setNum("itLowAlt", t.low_alt_ft);
+  setNum("itLowSpeed", t.low_speed_max_kt);
+  setNum("itDescent", t.rapid_descent_fpm);
+  setNum("itOrbit", t.orbit_turn_deg);
+  setNum("itRare", t.rare_sightings_max);
+  $("itStatus").textContent =
+    "In force: min score " + eff.min_score +
+    " · suppression " + Math.round(eff.repeat_suppression_s / 60) +
+    " min per hex+kind · low <" + eff.low_alt_ft + " ft/" +
+    eff.low_speed_max_kt + " kt · descent >" +
+    eff.rapid_descent_fpm + " ft/min · orbit >" +
+    eff.orbit_turn_deg + "° · rare <=" + eff.rare_sightings_max +
+    " sightings · webhook " +
+    (data.webhook_enabled ? "on (INTERESTING_WEBHOOK)"
+                          : "off (panel only)") +
+    (data.error ? " · " + data.error : "");
+  const wrap = $("itKinds");
+  wrap.innerHTML = "";
+  for (const [id, label] of IT_KIND_LABELS) {
+    const lab = document.createElement("label");
+    const box = document.createElement("input");
+    box.type = "checkbox"; box.className = "it-kind-enabled";
+    box.dataset.kind = id;
+    box.checked = !t.kinds || t.kinds[id] !== false;
+    lab.appendChild(box);
+    const pts = data.kind_scores && data.kind_scores[id];
+    lab.appendChild(document.createTextNode(
+      " " + label + (pts ? " (" + pts + " pts)" : "")));
+    wrap.appendChild(lab);
+  }
+}
+async function refreshInterestingTuning() {
+  try {
+    renderInterestingTuning(await getJSON("/api/interesting-tuning"));
+  } catch (e) {
+    $("itStatus").textContent = "detector tuning unavailable — " + e.message;
+  }
+}
+function wireInterestingTuning() {
+  const details = $("interestingTuning");
+  if (details) details.addEventListener("toggle", () => {
+    if (details.open) refreshInterestingTuning();
+  });
+  $("itPreset").addEventListener("change", () => {
+    const preset = IT_PRESETS[$("itPreset").value];
+    if (!preset) return;
+    const fields = {min_score: "itMinScore", low_alt_ft: "itLowAlt",
+      low_speed_max_kt: "itLowSpeed",
+      rapid_descent_fpm: "itDescent", orbit_turn_deg: "itOrbit",
+      rare_sightings_max: "itRare"};
+    for (const [field, id] of Object.entries(fields))
+      $(id).value = preset[field] === null ? "" : String(preset[field]);
+    $("itMsg").textContent =
+      "preset filled in — Save to apply it on the server";
+  });
+  $("itSave").addEventListener("click", async () => {
+    try {
+      renderInterestingTuning(await apiJSON(
+        "PUT", "/api/interesting-tuning", collectInterestingTuning()));
+      $("itPreset").value = "";
+      $("itMsg").textContent = "saved — detector uses these values now";
+      refreshInteresting();
+    } catch (e) { $("itMsg").textContent = "save failed: " + e.message; }
+  });
+  $("itReset").addEventListener("click", async () => {
+    if (!window.confirm("Reset detector tuning to the defaults?")) return;
+    try {
+      renderInterestingTuning(await apiJSON(
+        "POST", "/api/interesting-tuning/reset", {}));
+      $("itPreset").value = "";
+      $("itMsg").textContent = "reset to defaults";
+      refreshInteresting();
+    } catch (e) { $("itMsg").textContent = "reset failed: " + e.message; }
+  });
 }
 function refreshAnalysis() {
   refreshInteresting(); refreshVisitors(); refreshPasses();
@@ -6451,6 +6754,9 @@ function wireNewSections() {
   $("filtersClose").addEventListener("click", () => setMenuOpen("filters", false));
   $("layersClose").addEventListener("click", () => setMenuOpen("layers", false));
   $("receiverSelect").addEventListener("change", refreshCoverage);
+  for (const id of ["coverageDays", "coverageCompare", "coverageSource"])
+    if ($(id)) $(id).addEventListener("change", refreshCoverage);
+  wireInterestingTuning();
   $("lCorridors").addEventListener("change", () => {
     if ($("lCorridors").checked) refreshCorridors(); else corridorLayer.clearLayers();
   });

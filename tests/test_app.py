@@ -476,7 +476,8 @@ class IconTest(unittest.TestCase):
         self.assertEqual(manifest["types"]["A320"], "a320")
         self.assertEqual(manifest["types"]["B739"], "b739")  # bundled
         self.assertEqual(manifest["types"]["A21N"], "a21n")  # bundled
-        self.assertEqual(manifest["types"]["C172"], "cessna")
+        # bundle 4: exact generated c172.svg beats the cessna alias
+        self.assertEqual(manifest["types"]["C172"], "c172")
         self.assertIn("b739", manifest["bundled"])
         self.assertIn("ADS-B Radar", manifest["attribution"])
         # unlisted custom code is included; known list is ~276 codes
@@ -1055,8 +1056,12 @@ class StorageAuditRegressionTest(unittest.TestCase):
         missing = [t for t in app.TYPE_CATEGORY
                    if manifest["types"].get(t) == "fallback"]
         self.assertEqual(missing, [])
-        self.assertEqual(manifest["types"]["C172"], "cessna")
-        self.assertEqual(manifest["types"]["B789"], "b787")
+        # bundle 4: the 36 family-only types now have exact icons
+        family_only = [t for t in app.TYPE_CATEGORY
+                       if manifest["types"].get(t) != t.lower()]
+        self.assertEqual(family_only, [])
+        self.assertEqual(manifest["types"]["C172"], "c172")
+        self.assertEqual(manifest["types"]["B789"], "b789")
 
     def test_sanitizer_covers_root_and_style(self):
         html = (Path(__file__).parent.parent / "globalmap"

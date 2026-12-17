@@ -202,6 +202,33 @@ EXTRA_RECEIVER_POLL_S = _env_float("EXTRA_RECEIVER_POLL_S", 2)
 # always runs for the panel; webhook delivery is opt-in.
 INTERESTING_ENABLE = _env_bool("INTERESTING_ENABLE", True)
 INTERESTING_WEBHOOK = _env_bool("INTERESTING_WEBHOOK")
+# Detector tuning edited in the UI (sensitivity thresholds, kind
+# toggles, min score, repeat-suppression window) persists
+# server-side here -- the detector + webhook run with no browser
+# open, so localStorage would not do. Null fields in the file mean
+# "env/default" (see interesting_tuning_payload).
+INTERESTING_TUNING_FILE = os.environ.get(
+    "INTERESTING_TUNING_FILE", "/data/interesting-tuning.json")
+INTERESTING_MIN_SCORE = min(100.0, max(0.0, _env_float(
+    "INTERESTING_MIN_SCORE", 0)))
+# Repeat-suppression window per hex+kind for detector webhooks.
+# 0/unset = fall back to the interesting alert cooldown (alert
+# tuning / ALERT_COOLDOWN_S), the pre-bundle-4 behaviour.
+INTERESTING_REPEAT_SUPPRESSION_S = max(0.0, _env_float(
+    "INTERESTING_REPEAT_SUPPRESSION_S", 0))
+# Coverage dead-sector alert (item 13): opt-in webhook when a
+# bearing sector that heard far traffic in the previous period
+# goes quiet in the current one. Default off; the alert-tuning
+# "coverage" rule toggle/cooldown can silence/retime it, but the
+# env opt-in is required (tuning never enables a webhook).
+COVERAGE_DEAD_SECTOR_ALERT_ENABLE = _env_bool(
+    "COVERAGE_DEAD_SECTOR_ALERT_ENABLE")
+COVERAGE_DEAD_SECTOR_DAYS = min(90.0, max(1.0, _env_float(
+    "COVERAGE_DEAD_SECTOR_DAYS", 7)))
+COVERAGE_DEAD_SECTOR_COOLDOWN_S = max(0.0, _env_float(
+    "COVERAGE_DEAD_SECTOR_COOLDOWN_S", 86400))
+COVERAGE_CHECK_INTERVAL_H = min(168.0, max(0.25, _env_float(
+    "COVERAGE_CHECK_INTERVAL_H", 6)))
 PASS_ALERT_ENABLE = _env_bool("PASS_ALERT_ENABLE")
 PASS_ALERT_ETA_MIN = _env_float("PASS_ALERT_ETA_MIN", 10)
 PASS_ALERT_RADIUS_NM = _env_float("PASS_ALERT_RADIUS_NM", 25)
@@ -545,7 +572,8 @@ def expire(now=None):
             del _prev_squawk[h]
         for key in [k for k, ts in _interesting_last.items()
                     if now - ts >= max(alert_cooldown_s("interesting"),
-                                       alert_cooldown_s("overhead-pass"))]:
+                                       alert_cooldown_s("overhead-pass"),
+                                       interesting_suppression_s())]:
             del _interesting_last[key]
         for key in [k for k, ts in _event_alert_last.items()
                     if now - ts >= (alert_cooldown_s(
@@ -997,7 +1025,8 @@ def watchlist_save():
 # map can retune alerts, so do not expose globalmap to the
 # internet.
 ALERT_RULES = ("emergency", "military", "watchlist", "plane-alert",
-               "interesting", "overhead-pass", "geofence", "visitor")
+               "interesting", "overhead-pass", "geofence", "visitor",
+               "coverage")
 _alert_tuning = None        # lazily loaded dict (see _default_tuning)
 _alert_tuning_error = ""
 _alert_tuning_lock = threading.Lock()
@@ -1021,6 +1050,8 @@ def alert_rule_category(rule):
         return "emergency"
     if rule.startswith("geofence"):
         return "geofence"
+    if rule.startswith("coverage"):
+        return "coverage"
     if rule in ("first-seen", "rare-return", "first-type",
                 "first_seen", "rare_return", "first_type"):
         return "visitor"
@@ -1283,9 +1314,13 @@ def build_webhook_payload(fmt, alert):
     # payloads carry test=true, so a test can never be mistaken
     # for a real entry/exit downstream.
     test = bool(alert.get("test"))
-    text = "%sFlight alert: %s (%s) https://globe.adsb.fi/?icao=%s" % (
+    hex_id = str(alert.get("hex") or "")
+    # Coverage dead-sector alerts have no aircraft: no empty
+    # "()" and no dead globe link for them.
+    text = "%sFlight alert: %s%s" % (
         "TEST " if test else "", alert["message"],
-        alert["hex"].upper(), alert["hex"])
+        " (%s) https://globe.adsb.fi/?icao=%s"
+        % (hex_id.upper(), hex_id) if hex_id else "")
     if fmt == "discord":
         return {"content": text, "allowed_mentions": {"parse": []}}
     if fmt == "ntfy":
@@ -2005,29 +2040,39 @@ class History:
                 "days": agg[2] if agg and agg[0] is not None else None}
 
     # ---- coverage / rhythm / corridors / icon coverage ----
-    def coverage(self, rlat, rlon, source="local", days=30, sectors=36):
+    def _coverage_window(self, rlat, rlon, source, frm, to,
+                         sectors=36):
+        """One polar window [frm, to). source=None means every
+        recorded source (positions attributed to aggregators are
+        plotted relative to the receiver -- that is where traffic
+        was seen from, not receiver coverage; the UI labels it)."""
         out = [{"bearing_deg": round(i * 360 / sectors, 1),
                 "max_nm": 0.0, "count": 0} for i in range(sectors)]
         points = 0
         max_nm = 0.0
         truncated = False
         if self.enabled and rlat is not None:
-            since = time.time() - days * 86400
             conn = self._reader()
+            where = "ts>=? AND ts<? AND lat IS NOT NULL" \
+                    " AND lon IS NOT NULL"
+            params = [frm, to]
+            if source is not None:
+                where += " AND source=?"
+                params.append(source)
             total = conn.execute(
-                "SELECT COUNT(*) FROM positions WHERE source=? AND ts>=?"
-                " AND lat IS NOT NULL AND lon IS NOT NULL",
-                (source, since)).fetchone()[0]
+                "SELECT COUNT(*) FROM positions WHERE " + where,
+                params).fetchone()[0]
             # Stride-sample the whole window instead of silently
-            # keeping only the newest 400k rows (which dropped the
-            # old/far coverage this plot exists to show).
-            stride = max(1, -(-total // 400000))
+            # keeping only the newest rows (which dropped the
+            # old/far coverage this plot exists to show). Cap is
+            # per window; a comparison reads two windows.
+            cap = 200000
+            stride = max(1, -(-total // cap))
             truncated = stride > 1
             rows = conn.execute(
-                "SELECT lat,lon FROM positions"
-                " WHERE source=? AND ts>=? AND lat IS NOT NULL"
-                " AND lon IS NOT NULL AND rowid % ? = 0 LIMIT 400000",
-                (source, since, stride)).fetchall()
+                "SELECT lat,lon FROM positions WHERE " + where
+                + " AND rowid % ? = 0 LIMIT ?",
+                params + [stride, cap]).fetchall()
             for lat, lon in rows:
                 d = haversine_nm(rlat, rlon, lat, lon)
                 idx = int(bearing_deg(rlat, rlon, lat, lon)
@@ -2038,8 +2083,69 @@ class History:
                 max_nm = max(max_nm, d)
                 points += 1
         return {"sectors": out, "max_nm": round(max_nm, 1),
-                "points": points, "days": days, "source": source,
-                "truncated": truncated}
+                "points": points, "truncated": truncated,
+                "from": frm, "to": to}
+
+    def coverage(self, rlat, rlon, source="local", days=30,
+                 sectors=36, now=None, compare=False):
+        """Coverage polar for the last `days`, optionally with the
+        previous equal-length period overlaid (week-over-week at
+        days=7). Each sector gains prev_max_nm / prev_count /
+        delta_nm when comparing. Previous-period data is bounded
+        by history retention (civil raw rows default to 7 days),
+        so a sparse previous polar may mean pruning, not a dead
+        antenna -- `previous.points` says how much data backed it.
+        Dead sectors (regressed vs previous, or a deep notch vs
+        neighbours) are listed in `dead_sectors`."""
+        now = time.time() if now is None else now
+        span = days * 86400
+        cur = self._coverage_window(rlat, rlon, source,
+                                    now - span, now, sectors)
+        result = {"sectors": cur["sectors"],
+                  "max_nm": cur["max_nm"], "points": cur["points"],
+                  "days": days, "source": source,
+                  "truncated": cur["truncated"],
+                  "from": cur["from"], "to": cur["to"],
+                  "compare": bool(compare), "previous": None}
+        previous = None
+        if compare:
+            previous = self._coverage_window(
+                rlat, rlon, source, now - 2 * span, now - span,
+                sectors)
+            for sec, prev in zip(result["sectors"],
+                                 previous["sectors"]):
+                sec["prev_max_nm"] = prev["max_nm"]
+                sec["prev_count"] = prev["count"]
+                sec["delta_nm"] = round(
+                    sec["max_nm"] - prev["max_nm"], 1)
+            result["previous"] = {
+                "sectors": previous["sectors"],
+                "max_nm": previous["max_nm"],
+                "points": previous["points"],
+                "truncated": previous["truncated"],
+                "from": previous["from"], "to": previous["to"]}
+            result["truncated"] = bool(
+                cur["truncated"] or previous["truncated"])
+        result["dead_sectors"] = dead_sectors(
+            result["sectors"],
+            previous["sectors"] if previous else None)
+        return result
+
+    def coverage_sources(self, days=14, now=None):
+        """Sources with recorded positions in the window, with
+        counts -- drives the per-source polar selector. Only
+        sources actually in history are offered; a source with no
+        rows is absent, never shown as a flat zero polar."""
+        if not self.enabled:
+            return []
+        now = time.time() if now is None else now
+        rows = self._reader().execute(
+            "SELECT source, COUNT(*) FROM positions WHERE ts>=?"
+            " AND lat IS NOT NULL AND lon IS NOT NULL"
+            " GROUP BY source ORDER BY 2 DESC",
+            (now - days * 86400,)).fetchall()
+        return [{"source": src or "", "points": n}
+                for src, n in rows if src]
 
     def rhythm(self, days=7):
         """Hourly distinct-aircraft counts, military vs civil.
@@ -2125,11 +2231,42 @@ class History:
                 "truncated": truncated}
 
     def icon_coverage(self, days=7):
+        """Typecodes seen recently by icon resolution (item 15):
+        exact file (user or bundled) = covered; family/make alias
+        only (cessna.svg for C172) = family_only; neither =
+        missing (falls back to the ? icon). `missing` keeps its
+        old meaning of "no exact icon" for older clients -- it is
+        family_only + fallback merged, each entry tagged with
+        `resolution` and the `icon` it currently resolves to.
+        Known-type totals (the 276 designators in TYPE_CATEGORY)
+        ride along so the panel can say how much of the known
+        fleet still lacks an exact icon."""
         manifest = icons_manifest()
-        custom = set(manifest["custom"])
-        missing = {}
+        types_map = manifest["types"]
+        buckets = {"exact": {}, "family": {}, "fallback": {}}
         unknown = 0
-        covered = 0
+
+        def bucket_for(typ):
+            icon = types_map.get(typ)
+            if icon is None:
+                # Unlisted designator: exact file may still exist
+                # (manifest adds those), else fallback.
+                icon = "fallback"
+            if icon == "fallback":
+                return "fallback", icon
+            if icon == typ.lower():
+                return "exact", icon
+            return "family", icon
+
+        def note(typ, n, last):
+            bucket, icon = bucket_for(typ)
+            entry = buckets[bucket].setdefault(
+                typ, {"t": typ, "count": 0, "last_seen": last,
+                      "resolution": bucket, "icon": icon})
+            entry["count"] += n
+            entry["last_seen"] = max(entry["last_seen"] or 0,
+                                     last or 0)
+
         if self.enabled:
             since = time.time() - days * 86400
             rows = self._reader().execute(
@@ -2138,31 +2275,42 @@ class History:
             for typ, n, last in rows:
                 if not typ:
                     unknown += n
-                elif typ.lower() in custom:
-                    covered += 1
                 else:
-                    entry = missing.setdefault(
-                        typ, {"t": typ, "count": 0, "last_seen": last})
-                    entry["count"] += n
-                    entry["last_seen"] = max(entry["last_seen"] or 0,
-                                             last or 0)
+                    note(typ, n, last)
         # Live aircraft may carry types history has not recorded yet.
         with lock:
             live = list(aircraft.values())
+        seen = set()
+        for bucket in buckets.values():
+            seen.update(bucket)
         for rec in live:
             typ = rec.get("t")
             # Only types history has not recorded: adding live
             # aircraft on top of their own recorded reports
             # double-counted every currently-visible type.
             if isinstance(typ, str) and typ and \
-                    typ.lower() not in custom and \
-                    typ.upper() not in missing:
-                missing[typ.upper()] = {
-                    "t": typ.upper(), "count": 1,
-                    "last_seen": rec["_pos_time"]}
-        return {"missing": sorted(missing.values(),
-                                  key=lambda e: -e["count"]),
-                "covered_count": covered,
+                    typ.upper() not in seen:
+                note(typ.upper(), 1, rec["_pos_time"])
+                seen.add(typ.upper())
+        by_count = lambda entries: sorted(  # noqa: E731
+            entries, key=lambda e: (-e["count"], e["t"]))
+        family_only = by_count(buckets["family"].values())
+        fallback = by_count(buckets["fallback"].values())
+        known = {"total": len(TYPE_CATEGORY), "exact": 0,
+                 "family_only": [], "fallback": []}
+        for typ in sorted(TYPE_CATEGORY):
+            bucket, _icon = bucket_for(typ)
+            if bucket == "exact":
+                known["exact"] += 1
+            elif bucket == "family":
+                known["family_only"].append(typ)
+            else:
+                known["fallback"].append(typ)
+        return {"missing": by_count(family_only + fallback),
+                "family_only": family_only,
+                "fallback": fallback,
+                "covered_count": len(buckets["exact"]),
+                "known_types": known,
                 "unknown_type_count": unknown, "days": days}
 
     # ---- samples / stats / health ----
@@ -3433,6 +3581,11 @@ def recorder():
     last_prune = 0
     last_sample = 0
     last_scan = 0
+    # First dead-sector check ~10 min after start (history scan),
+    # then every COVERAGE_CHECK_INTERVAL_H; the alert cooldown
+    # inside the check is the real rate limit.
+    last_coverage_check = time.time() \
+        - COVERAGE_CHECK_INTERVAL_H * 3600 + 600
     # Seed from the newest existing backup: backing up on every
     # start rotated out older backups on restart churn.
     last_backup = history.last_backup_time() \
@@ -3502,6 +3655,15 @@ def recorder():
                     overhead_passes(now=now)
             except Exception as exc:
                 print("alert scan failed: %s" % exc, flush=True)
+        if COVERAGE_DEAD_SECTOR_ALERT_ENABLE \
+                and now - last_coverage_check \
+                >= COVERAGE_CHECK_INTERVAL_H * 3600:
+            last_coverage_check = now
+            try:
+                coverage_dead_sector_check(now=now)
+            except Exception as exc:
+                print("coverage dead-sector check failed: %s" % exc,
+                      flush=True)
         if now - last_prune > 3600:
             last_prune = now
             # Own thread: compaction exports whole partitions and
@@ -4758,6 +4920,132 @@ def icons_manifest(custom_dir=None):
             "attribution": "Icons: ADS-B Radar (adsb-radar.com)"}
 
 
+# ---------------------------------------------------------------- coverage
+# Dead-sector thresholds (item 13). A sector is "regressed" when
+# the previous period heard far, repeated traffic there and the
+# current period hears almost nothing -- the signature of a new
+# obstruction / antenna or feed problem, as opposed to a sector
+# that was always quiet (terrain, no airways), which must not
+# alert. A "notch" is the no-comparison view: a deep hole between
+# strong neighbours. Only regressed sectors alert.
+DEAD_SECTOR_PREV_MIN_NM = 50.0
+DEAD_SECTOR_PREV_MIN_COUNT = 20
+DEAD_SECTOR_DROP_RATIO = 0.35     # current <= 35% of previous max
+DEAD_SECTOR_NOTCH_RATIO = 0.3    # current <= 30% of neighbour median
+DEAD_SECTOR_NOTCH_MIN_NM = 80.0  # neighbours must be genuinely far
+_coverage_alert_last = 0.0
+
+
+def dead_sectors(current, previous=None):
+    """Dead/regressed bearing sectors from coverage polars.
+
+    `current`/`previous` are sector lists as returned by
+    History.coverage. Returns [{bearing_deg, kind, max_nm,
+    prev_max_nm, count, prev_count, drop_pct}] sorted by bearing.
+    Pure function: thresholds above, no I/O."""
+    out = []
+    n = len(current or [])
+    for i, sec in enumerate(current or []):
+        cur_nm = sec.get("max_nm") or 0.0
+        entry = None
+        if previous and i < len(previous):
+            prev = previous[i]
+            prev_nm = prev.get("max_nm") or 0.0
+            if prev_nm >= DEAD_SECTOR_PREV_MIN_NM \
+                    and (prev.get("count") or 0) \
+                    >= DEAD_SECTOR_PREV_MIN_COUNT \
+                    and cur_nm <= max(10.0, DEAD_SECTOR_DROP_RATIO
+                                      * prev_nm):
+                entry = {"kind": "regressed",
+                         "prev_max_nm": prev_nm,
+                         "prev_count": prev.get("count") or 0,
+                         "drop_pct": round(
+                             100.0 * (1 - cur_nm / prev_nm), 1)
+                         if prev_nm else None}
+        if entry is None and n >= 5:
+            neigh = sorted(
+                (current[(i + d) % n].get("max_nm") or 0.0)
+                for d in (-2, -1, 1, 2))
+            median = (neigh[1] + neigh[2]) / 2.0
+            if median >= DEAD_SECTOR_NOTCH_MIN_NM \
+                    and cur_nm <= DEAD_SECTOR_NOTCH_RATIO * median:
+                entry = {"kind": "notch", "prev_max_nm": None,
+                         "prev_count": None,
+                         "neighbour_median_nm": round(median, 1),
+                         "drop_pct": round(
+                             100.0 * (1 - cur_nm / median), 1)
+                         if median else None}
+        if entry is not None:
+            entry.update(bearing_deg=sec.get("bearing_deg"),
+                         max_nm=cur_nm,
+                         count=sec.get("count") or 0)
+            out.append(entry)
+    return out
+
+
+def coverage_dead_sector_check(now=None, force=False):
+    """Opt-in dead-sector webhook check (item 13).
+
+    Compares the last COVERAGE_DEAD_SECTOR_DAYS against the
+    previous equal period for the primary local receiver and
+    fires ONE summary alert for regressed sectors (never one per
+    sector). Gates, in order: env opt-in
+    (COVERAGE_DEAD_SECTOR_ALERT_ENABLE, default off), alert-tuning
+    "coverage" rule toggle + rule mute (via _fire_event_alert),
+    and a cooldown -- the tuning per-rule override when set, else
+    COVERAGE_DEAD_SECTOR_COOLDOWN_S. `force` skips the cooldown
+    only (tests / manual call), never the opt-in or tuning gates.
+    Returns a status dict; never raises for missing history or
+    receiver position."""
+    global _coverage_alert_last
+    now = time.time() if now is None else now
+    status = {"enabled": COVERAGE_DEAD_SECTOR_ALERT_ENABLE,
+              "dead_sectors": [], "fired": False, "reason": ""}
+    if not COVERAGE_DEAD_SECTOR_ALERT_ENABLE:
+        status["reason"] = "COVERAGE_DEAD_SECTOR_ALERT_ENABLE=false"
+        return status
+    if history is None or not history.enabled:
+        status["reason"] = "history disabled"
+        return status
+    if RECEIVER_LAT is None or RECEIVER_LON is None:
+        status["reason"] = "receiver position not set"
+        return status
+    cooldown = alert_cooldown_s("coverage", explicit_only=True)
+    if cooldown is None:
+        cooldown = COVERAGE_DEAD_SECTOR_COOLDOWN_S
+    if not force and cooldown \
+            and now - _coverage_alert_last < cooldown:
+        status["reason"] = "cooldown"
+        return status
+    data = history.coverage(RECEIVER_LAT, RECEIVER_LON,
+                            source="local",
+                            days=COVERAGE_DEAD_SECTOR_DAYS,
+                            now=now, compare=True)
+    dead = [d for d in data["dead_sectors"]
+            if d["kind"] == "regressed"]
+    status["dead_sectors"] = dead
+    status["points"] = data["points"]
+    status["previous_points"] = (data["previous"] or {}).get("points")
+    if not dead:
+        status["reason"] = "no regressed sectors"
+        return status
+    bearings = ", ".join("%.0f° (%.0f→%.0f nm)" % (
+        d["bearing_deg"], d["prev_max_nm"], d["max_nm"])
+        for d in dead[:8])
+    alert = _fire_event_alert({
+        "ts": now, "hex": "", "flight": "",
+        "kind": "coverage-dead-sector",
+        "detail": "Coverage dead sector(s) vs previous %g days: %s"
+                  % (COVERAGE_DEAD_SECTOR_DAYS, bearings),
+        "lat": RECEIVER_LAT, "lon": RECEIVER_LON})
+    if alert is None:
+        status["reason"] = "suppressed by alert tuning/mute"
+        return status
+    _coverage_alert_last = now
+    status["fired"] = True
+    return status
+
+
 # ---------------------------------------------------------------- analysis
 _prev_squawk = {}
 _interesting_last = {}
@@ -4778,34 +5066,212 @@ def _heading_turn(bearings):
     return total
 
 
+# --- interesting-detector tuning (item 14): server-persisted ---
+# The detector and its webhook run server-side with no browser
+# open, so sensitivity lives in a JSON file beside the alert
+# tuning (INTERESTING_TUNING_FILE), not localStorage. A null
+# field means "env/default"; Reset (or deleting the file)
+# returns to defaults. No authentication, like alert tuning:
+# anyone who can reach the map can retune the detector.
+INTERESTING_KINDS = ("low-and-slow", "rapid-descent",
+                     "squawk-change", "orbiting", "racetrack",
+                     "plane-alert", "rare-type")
+# Base score per kind; magnitude bonuses (descent rate, turn,
+# how low) add up to +15 per kind, total capped at 100. The
+# score is a ranking/triage aid, not a probability.
+INTERESTING_KIND_SCORES = {"plane-alert": 40, "squawk-change": 35,
+                           "rapid-descent": 30, "orbiting": 30,
+                           "racetrack": 25, "low-and-slow": 20,
+                           "rare-type": 20}
+_INTERESTING_DEFAULTS = {
+    "low_alt_ft": 3000.0, "low_speed_max_kt": 120.0,
+    "rapid_descent_fpm": 3000.0, "orbit_turn_deg": 270.0,
+    "racetrack_turn_deg": 300.0, "rare_sightings_max": 3.0}
+_interesting_tuning = None
+_interesting_tuning_error = ""
+_interesting_tuning_lock = threading.Lock()
+
+
+def _default_interesting_tuning():
+    out = {k: None for k in _INTERESTING_DEFAULTS}
+    out.update(min_score=None, repeat_suppression_s=None,
+               kinds={k: True for k in INTERESTING_KINDS})
+    return out
+
+
+def validate_interesting_tuning(data):
+    """Cleaned tuning dict or ValueError (partial PUT = full
+    replace with null/defaults, like alert tuning)."""
+    if not isinstance(data, dict):
+        raise ValueError("tuning must be an object")
+    out = _default_interesting_tuning()
+    bounds = {"low_alt_ft": (100, 20000),
+              "low_speed_max_kt": (40, 400),
+              "rapid_descent_fpm": (500, 15000),
+              "orbit_turn_deg": (90, 1440),
+              "racetrack_turn_deg": (90, 1440),
+              "rare_sightings_max": (0, 100),
+              "min_score": (0, 100),
+              "repeat_suppression_s": (0, 604800)}
+    for field, (lo, hi) in bounds.items():
+        out[field] = _tuning_number(data.get(field), lo, hi, field)
+    kinds = data.get("kinds") or {}
+    if not isinstance(kinds, dict):
+        raise ValueError("kinds must be an object")
+    for name, enabled in kinds.items():
+        if name not in INTERESTING_KINDS \
+                or not isinstance(enabled, bool):
+            raise ValueError("unknown interesting kind: %s" % name)
+        out["kinds"][name] = enabled
+    return out
+
+
+def _interesting_tuning_state():
+    global _interesting_tuning, _interesting_tuning_error
+    if _interesting_tuning is None:
+        with _interesting_tuning_lock:
+            if _interesting_tuning is None:
+                try:
+                    with open(INTERESTING_TUNING_FILE,
+                              encoding="utf-8") as fh:
+                        _interesting_tuning = \
+                            validate_interesting_tuning(json.load(fh))
+                    _interesting_tuning_error = ""
+                except FileNotFoundError:
+                    _interesting_tuning = \
+                        _default_interesting_tuning()
+                    _interesting_tuning_error = ""
+                except Exception as exc:
+                    _interesting_tuning = \
+                        _default_interesting_tuning()
+                    _interesting_tuning_error = \
+                        "tuning file ignored: %s" % exc
+    return _interesting_tuning
+
+
+def save_interesting_tuning(data):
+    """Validate + atomically persist + swap cached state."""
+    global _interesting_tuning, _interesting_tuning_error
+    cleaned = validate_interesting_tuning(data)
+    with _interesting_tuning_lock:
+        parent = os.path.dirname(
+            os.path.abspath(INTERESTING_TUNING_FILE))
+        os.makedirs(parent, exist_ok=True)
+        tmp = "%s.tmp-%d" % (INTERESTING_TUNING_FILE,
+                             threading.get_ident())
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(cleaned, fh, indent=1, sort_keys=True)
+            os.replace(tmp, INTERESTING_TUNING_FILE)
+        except Exception:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
+        _interesting_tuning = cleaned
+        _interesting_tuning_error = ""
+    return cleaned
+
+
+def interesting_settings():
+    """Effective detector settings: tuning file over env/defaults."""
+    state = _interesting_tuning_state()
+    out = {}
+    for field, default in _INTERESTING_DEFAULTS.items():
+        out[field] = default if state[field] is None else state[field]
+    out["min_score"] = INTERESTING_MIN_SCORE \
+        if state["min_score"] is None else state["min_score"]
+    out["repeat_suppression_s"] = state["repeat_suppression_s"]
+    out["kinds"] = dict(state["kinds"])
+    return out
+
+
+def interesting_suppression_s():
+    """Webhook repeat-suppression window per hex+kind: tuning
+    file, else INTERESTING_REPEAT_SUPPRESSION_S, else the
+    interesting alert cooldown (pre-bundle-4 behaviour)."""
+    value = _interesting_tuning_state()["repeat_suppression_s"]
+    if value is not None:
+        return value
+    if INTERESTING_REPEAT_SUPPRESSION_S > 0:
+        return INTERESTING_REPEAT_SUPPRESSION_S
+    return alert_cooldown_s("interesting")
+
+
+def interesting_tuning_payload():
+    state = _interesting_tuning_state()
+    return {
+        "tuning": {k: (dict(v) if isinstance(v, dict) else v)
+                   for k, v in state.items()},
+        "effective": dict(interesting_settings(),
+                          repeat_suppression_s=
+                          interesting_suppression_s()),
+        "defaults": dict(_INTERESTING_DEFAULTS,
+                         min_score=INTERESTING_MIN_SCORE,
+                         repeat_suppression_s=
+                         INTERESTING_REPEAT_SUPPRESSION_S or None),
+        "kinds": list(INTERESTING_KINDS),
+        "kind_scores": dict(INTERESTING_KIND_SCORES),
+        "webhook_enabled": INTERESTING_WEBHOOK,
+        "error": _interesting_tuning_error or None,
+    }
+
+
+def interesting_score(kind_points):
+    """Total score (0-100) from {kind: points}."""
+    return min(100, int(round(sum(kind_points.values()))))
+
+
 def interesting_aircraft(now=None):
-    """Heuristic detector over live aircraft + in-memory trails."""
+    """Heuristic detector over live aircraft + in-memory trails.
+
+    Sensitivity comes from interesting_settings() (server-side
+    tuning file over env/defaults). Each item carries a score
+    (0-100, per-kind points in score_reasons) and items below
+    min_score are dropped from panel and webhook alike. Webhook
+    repeat suppression is per hex+kind: an alert fires only when
+    at least one kind is outside its suppression window, so a
+    second kind appearing on an already-alerted aircraft still
+    alerts, while the same kind repeating does not."""
     if not INTERESTING_ENABLE:
         return {"items": [], "error": "INTERESTING_ENABLE=false"}
     now = time.time() if now is None else now
+    cfg = interesting_settings()
+    kinds_on = cfg["kinds"]
     with lock:
         recs = [dict(r) for r in aircraft.values()]
         trail_copy = {h: list(pts) for h, pts in trails.items()}
     type_info = history.type_sightings() if history else {}
     items = []
     for rec in recs:
-        kinds = []
+        points = {}
         details = []
+
+        def flag(kind, detail, bonus=0.0):
+            if kinds_on.get(kind, True):
+                points[kind] = INTERESTING_KIND_SCORES[kind] \
+                    + min(15.0, max(0.0, bonus))
+                details.append(detail)
+
         alt = rec.get("alt_baro")
         gs = rec.get("gs")
         airborne = _finite_number(alt) and alt > 0
-        if airborne and alt < 3000 and _finite_number(gs) and 30 < gs < 120:
-            kinds.append("low-and-slow")
-            details.append("%.0f ft at %.0f kt" % (alt, gs))
+        if airborne and alt < cfg["low_alt_ft"] \
+                and _finite_number(gs) \
+                and 30 < gs < cfg["low_speed_max_kt"]:
+            flag("low-and-slow", "%.0f ft at %.0f kt" % (alt, gs),
+                 bonus=15.0 * (1 - alt / cfg["low_alt_ft"]))
         rate = rec.get("baro_rate")
-        if _finite_number(rate) and rate < -3000:
-            kinds.append("rapid-descent")
-            details.append("descending %.0f ft/min" % -rate)
+        if _finite_number(rate) and rate < -cfg["rapid_descent_fpm"]:
+            flag("rapid-descent",
+                 "descending %.0f ft/min" % -rate,
+                 bonus=(-rate - cfg["rapid_descent_fpm"]) / 400.0)
         squawk = str(rec.get("squawk") or "")
         prev = _prev_squawk.get(rec["hex"])
         if prev and squawk and prev != squawk:
-            kinds.append("squawk-change")
-            details.append("squawk %s -> %s" % (prev, squawk))
+            flag("squawk-change", "squawk %s -> %s" % (prev, squawk),
+                 bonus=15.0 if squawk in EMERGENCY_SQUAWKS else 0.0)
         if squawk:
             _prev_squawk[rec["hex"]] = squawk
         pts = [pt for pt in trail_copy.get(rec["hex"], [])
@@ -4817,38 +5283,52 @@ def interesting_aircraft(now=None):
             lons = [pt[1] for pt in pts]
             span_nm = haversine_nm(min(lats), min(lons),
                                    max(lats), max(lons))
-            if turn >= 270 and span_nm < 25:
-                kinds.append("orbiting")
-                details.append("%.0f deg of turn within %.0f nm"
-                               % (turn, span_nm))
-            elif turn >= 300 and span_nm < 60:
-                kinds.append("racetrack")
-                details.append("repeated reversals over %.0f nm" % span_nm)
+            if turn >= cfg["orbit_turn_deg"] and span_nm < 25:
+                flag("orbiting",
+                     "%.0f deg of turn within %.0f nm"
+                     % (turn, span_nm),
+                     bonus=(turn - cfg["orbit_turn_deg"]) / 60.0)
+            elif turn >= cfg["racetrack_turn_deg"] and span_nm < 60:
+                flag("racetrack",
+                     "repeated reversals over %.0f nm" % span_nm,
+                     bonus=(turn - cfg["racetrack_turn_deg"]) / 60.0)
         pa = plane_alert_lookup(rec["hex"])
         if pa:
-            kinds.append("plane-alert")
-            details.append("Plane-Alert: %s%s" % (
+            flag("plane-alert", "Plane-Alert: %s%s" % (
                 pa.get("category", "listed"),
                 " (" + ", ".join(pa.get("tags", [])) + ")"
                 if pa.get("tags") else ""))
         typ = rec.get("t")
         if isinstance(typ, str) and typ and typ in type_info:
             info = type_info[typ]
-            if info["sightings"] <= 3 or \
+            if info["sightings"] <= cfg["rare_sightings_max"] or \
                     now - info["first_ts"] < 86400:
-                kinds.append("rare-type")
-                details.append("%s seen %d time(s) in records"
-                               % (typ, info["sightings"]))
-        if kinds:
-            items.append({
-                "hex": rec["hex"], "flight": rec.get("flight", ""),
-                "r": rec.get("r", ""), "t": typ or "",
-                "lat": rec["lat"], "lon": rec["lon"],
-                "alt_baro": alt, "gs": gs, "kinds": kinds,
-                "detail": "; ".join(details), "source": rec["_source"],
-                "military": bool(_finite_number(rec.get("dbFlags"))
-                                 and int(rec["dbFlags"]) & 1)})
+                flag("rare-type",
+                     "%s seen %d time(s) in records"
+                     % (typ, info["sightings"]))
+        if not points:
+            continue
+        score = interesting_score(points)
+        if score < cfg["min_score"]:
+            continue
+        kinds = [k for k in INTERESTING_KINDS if k in points]
+        window = interesting_suppression_s()
+        suppressed = [k for k in kinds
+                      if window and now - _interesting_last.get(
+                          (rec["hex"], k), -1e18) < window]
+        items.append({
+            "hex": rec["hex"], "flight": rec.get("flight", ""),
+            "r": rec.get("r", ""), "t": typ or "",
+            "lat": rec["lat"], "lon": rec["lon"],
+            "alt_baro": alt, "gs": gs, "kinds": kinds,
+            "score": score,
+            "score_reasons": {k: round(points[k], 1) for k in kinds},
+            "suppressed_kinds": suppressed,
+            "detail": "; ".join(details), "source": rec["_source"],
+            "military": bool(_finite_number(rec.get("dbFlags"))
+                             and int(rec["dbFlags"]) & 1)})
     if INTERESTING_WEBHOOK:
+        window = interesting_suppression_s()
         for item in items:
             # Plane-Alert-only items webhook under their own
             # opt-in (PLANE_ALERT_ALERT_ENABLE + radius, in
@@ -4861,18 +5341,26 @@ def interesting_aircraft(now=None):
                     or alert_muted(item["hex"], "interesting",
                                    now=now):
                 continue
-            key = (item["hex"], ",".join(item["kinds"]))
-            if now - _interesting_last.get(key, 0) \
-                    >= alert_cooldown_s("interesting"):
-                _interesting_last[key] = now
-                _fire_event_alert({
-                    "ts": now, "hex": item["hex"],
-                    "flight": item["flight"], "kind": "interesting",
-                    "detail": "Interesting %s: %s" % (
-                        item["flight"] or item["hex"].upper(),
-                        item["detail"]),
-                    "lat": item["lat"], "lon": item["lon"]})
-    return {"items": sorted(items, key=lambda i: -len(i["kinds"]))}
+            fresh = [k for k in item["kinds"]
+                     if not window or now - _interesting_last.get(
+                         (item["hex"], k), -1e18) >= window]
+            if not fresh:
+                continue
+            for kind in item["kinds"]:
+                _interesting_last[(item["hex"], kind)] = now
+            item["suppressed_kinds"] = []
+            _fire_event_alert({
+                "ts": now, "hex": item["hex"],
+                "flight": item["flight"], "kind": "interesting",
+                "detail": "Interesting %s (score %d): %s" % (
+                    item["flight"] or item["hex"].upper(),
+                    item["score"], item["detail"]),
+                "lat": item["lat"], "lon": item["lon"]})
+    items.sort(key=lambda i: (-i["score"], -len(i["kinds"]),
+                              i["hex"]))
+    return {"items": items,
+            "settings": dict(cfg, repeat_suppression_s=
+                             interesting_suppression_s())}
 
 
 def overhead_passes(now=None):
@@ -5319,6 +5807,139 @@ def trail_backfill(hex_id, now=None):
             "to": points[-1]["ts"] if points else None,
             "upstream_error": error,
             "backfill_enabled": TRAIL_BACKFILL_ENABLE}
+
+
+# ---------------------------------------------------------------- trail export
+# Selected-aircraft trail download (item 16). Server-side from the
+# same merged own+backfill points the map draws (trail_backfill,
+# already bounded by TRAIL_BACKFILL_MAX_POINTS), so the file
+# matches the drawn trail except the live position the browser
+# appends client-side. Source distinction survives every format:
+# CSV has a source column, GPX/KML split into one segment/
+# placemark per contiguous own/adsb.lol run.
+TRAIL_EXPORT_FORMATS = {
+    "gpx": "application/gpx+xml",
+    "kml": "application/vnd.google-earth.kml+xml",
+    "csv": "text/csv; charset=utf-8",
+}
+
+
+def _iso_utc(ts):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
+
+
+def _xml_escape(text):
+    return (str(text).replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;").replace('"', "&quot;"))
+
+
+def _trail_runs(points):
+    """Contiguous same-source runs: [(src, [points]), ...]."""
+    runs = []
+    for pt in points:
+        src = pt.get("src") if pt.get("src") in ("own", "adsblol") \
+            else "own"
+        if runs and runs[-1][0] == src:
+            runs[-1][1].append(pt)
+        else:
+            # Repeat the boundary point so segments join up.
+            seed = [runs[-1][1][-1]] if runs else []
+            runs.append((src, seed + [pt]))
+    return runs
+
+
+def trail_export(hex_id, fmt, now=None):
+    """(filename, content_type, body_str) for a trail download.
+    Raises ValueError for an unknown format. An empty trail is a
+    valid empty file (headers/metadata only), not an error."""
+    fmt = str(fmt or "").strip().lower()
+    if fmt not in TRAIL_EXPORT_FORMATS:
+        raise ValueError("format must be gpx, kml or csv")
+    now = time.time() if now is None else now
+    hex_id = str(hex_id).strip().lower()
+    data = trail_backfill(hex_id, now=now)
+    points = [p for p in data["points"]
+              if _finite_number(p.get("ts"))
+              and _valid_lat_lon(p.get("lat"), p.get("lon"))]
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now))
+    safe_hex = re.sub(r"[^0-9a-z-]", "", hex_id) or "aircraft"
+    filename = "trail-%s-%s.%s" % (safe_hex, stamp, fmt)
+    label = {"own": "own history", "adsblol": "adsb.lol backfill"}
+    if fmt == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["ts_iso", "ts_epoch", "lat", "lon",
+                         "alt_ft", "gs_kt", "source"])
+        for p in points:
+            writer.writerow([
+                _iso_utc(p["ts"]), "%.0f" % p["ts"],
+                "%.6f" % p["lat"], "%.6f" % p["lon"],
+                "" if p.get("alt") is None else "%.0f" % p["alt"],
+                "" if p.get("gs") is None else "%.0f" % p["gs"],
+                p.get("src") or "own"])
+        body = buf.getvalue()
+    elif fmt == "gpx":
+        parts = ['<?xml version="1.0" encoding="UTF-8"?>',
+                 '<gpx version="1.1" creator="flight-map" '
+                 'xmlns="http://www.topografix.com/GPX/1/1">',
+                 "<metadata><name>Trail %s</name><time>%s</time>"
+                 "</metadata>" % (_xml_escape(hex_id.upper()),
+                                  _iso_utc(now)),
+                 "<trk><name>%s</name>" % _xml_escape(hex_id.upper())]
+        for src, run in _trail_runs(points):
+            parts.append("<trkseg>")
+            for p in run:
+                ele = ("<ele>%.1f</ele>" % (p["alt"] * 0.3048)
+                       if _finite_number(p.get("alt")) else "")
+                ext = "<extensions><source>%s</source>%s</extensions>" \
+                    % (src, "<gs_kt>%.0f</gs_kt>" % p["gs"]
+                       if _finite_number(p.get("gs")) else "")
+                parts.append(
+                    '<trkpt lat="%.6f" lon="%.6f">%s<time>%s</time>'
+                    "%s</trkpt>" % (p["lat"], p["lon"], ele,
+                                    _iso_utc(p["ts"]), ext))
+            parts.append("</trkseg>")
+            parts.append("<!-- segment source: %s -->" % label[src])
+        parts.append("</trk></gpx>")
+        body = "\n".join(parts) + "\n"
+    else:  # kml
+        parts = ['<?xml version="1.0" encoding="UTF-8"?>',
+                 '<kml xmlns="http://www.opengis.net/kml/2.2">'
+                 "<Document>",
+                 "<name>Trail %s</name>" % _xml_escape(hex_id.upper()),
+                 '<Style id="own"><LineStyle><color>ff33cc66</color>'
+                 "<width>3</width></LineStyle></Style>",
+                 '<Style id="adsblol"><LineStyle>'
+                 "<color>ff3399ff</color><width>3</width>"
+                 "</LineStyle></Style>"]
+        for src, run in _trail_runs(points):
+            # Missing altitudes borrow the nearest known one in
+            # the run instead of dipping to sea level.
+            known = [p["alt"] for p in run
+                     if _finite_number(p.get("alt"))]
+            fill = known[0] if known else 0.0
+            coord_parts = []
+            for p in run:
+                if _finite_number(p.get("alt")):
+                    fill = p["alt"]
+                coord_parts.append("%.6f,%.6f,%.1f" % (
+                    p["lon"], p["lat"], fill * 0.3048))
+            coords = " ".join(coord_parts)
+            has_alt = any(_finite_number(p.get("alt")) for p in run)
+            parts.append(
+                "<Placemark><name>%s (%s)</name>"
+                "<styleUrl>#%s</styleUrl>"
+                "<ExtendedData><Data name=\"source\">"
+                "<value>%s</value></Data></ExtendedData>"
+                "<LineString><altitudeMode>%s</altitudeMode>"
+                "<coordinates>%s</coordinates></LineString>"
+                "</Placemark>"
+                % (_xml_escape(hex_id.upper()), label[src], src, src,
+                   "absolute" if has_alt else "clampToGround",
+                   coords))
+        parts.append("</Document></kml>")
+        body = "\n".join(parts) + "\n"
+    return filename, TRAIL_EXPORT_FORMATS[fmt], body
 
 
 # ---------------------------------------------------------------- detail depth
@@ -5844,6 +6465,11 @@ def config():
             "backup": HISTORY_BACKUP_ENABLE,
             "geofences": bool(pg_store),
             "alert_tuning": True,
+            "interesting_tuning": True,
+            "coverage_compare": True,
+            "coverage_dead_sector_alert":
+                COVERAGE_DEAD_SECTOR_ALERT_ENABLE,
+            "trail_export": True,
             "detail_depth": True,
             "events": bool(pg_store),
             "storage": storage_cfg is not None,
@@ -5996,6 +6622,24 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/trails":
             self.send_json(trails_snapshot(
                 parse_bbox(qs), hex_id=qs.get("hex", [None])[0]))
+        elif path.startswith("/api/trail/") \
+                and path.endswith("/export"):
+            hex_id = urllib.parse.unquote(path.split("/")[3])
+            if not re.fullmatch(r"~?[0-9a-zA-Z-]{1,16}",
+                                hex_id or ""):
+                self.send_json({"error": "bad hex"}, 400)
+            else:
+                try:
+                    filename, ctype, body = trail_export(
+                        hex_id.lower(),
+                        qs.get("format", ["gpx"])[0])
+                except ValueError as exc:
+                    self.send_json({"error": str(exc)}, 400)
+                else:
+                    self.send_body(
+                        body, ctype, 200,
+                        {"Content-Disposition":
+                         "attachment; filename=%s" % filename})
         elif path.startswith("/api/trail/"):
             hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1])
             # Accept every id normalize() can put on the map
@@ -6047,19 +6691,40 @@ class Handler(BaseHTTPRequestHandler):
             payload["hex"] = hex_id.lower()
             self.send_json(payload)
         elif path == "/api/coverage":
+            # Period + previous-period overlay (item 13) and
+            # per-source polar: `source` is a receiver name
+            # (local/extra, the default), a recorded aggregator
+            # source, or "all". Aggregator/all polars plot where
+            # attributed positions were seen relative to the
+            # receiver -- labelled as such, not receiver coverage.
             days = min(365.0, max(1.0, float(qs.get("days", ["30"])[0])))
+            compare = qs.get("compare", ["0"])[0] in ("1", "true")
             name = qs.get("receiver", ["local"])[0]
             rcv = next((r for r in receivers_list()
                         if r["name"] == name), None)
+            source = qs.get("source", [name])[0] or name
             if rcv is None:
                 self.send_json({"error": "unknown receiver"}, 404)
+            elif not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", source):
+                self.send_json({"error": "bad source"}, 400)
             elif history is None or not history.enabled:
                 self.send_json({"receiver": name, "sectors": [],
+                                "dead_sectors": [],
+                                "available_sources": [],
                                 "error": "history disabled"})
             else:
-                data = history.coverage(rcv["lat"], rcv["lon"],
-                                        source=name, days=days)
+                data = history.coverage(
+                    rcv["lat"], rcv["lon"],
+                    source=None if source == "all" else source,
+                    days=days, compare=compare)
                 data["receiver"] = name
+                data["source"] = source
+                data["source_is_receiver"] = source in (
+                    r["name"] for r in receivers_list())
+                data["available_sources"] = \
+                    history.coverage_sources(days=max(14.0, days * 2))
+                data["dead_sector_alert_enabled"] = \
+                    COVERAGE_DEAD_SECTOR_ALERT_ENABLE
                 self.send_json(data)
         elif path == "/api/receiver-stats":
             self.send_json(receiver_stats())
@@ -6072,6 +6737,8 @@ class Handler(BaseHTTPRequestHandler):
                            else {"buckets": []})
         elif path == "/api/interesting":
             self.send_json(interesting_aircraft())
+        elif path == "/api/interesting-tuning":
+            self.send_json(interesting_tuning_payload())
         elif path == "/api/visitors":
             limit = min(500, max(1, int(qs.get("limit", ["50"])[0])))
             self.send_json({"visitors": history.visitors(limit)
@@ -6223,6 +6890,9 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_alert_tuning_write(body)
         elif path == "/api/alert-tuning/reset":
             self.handle_alert_tuning_write(_default_tuning())
+        elif path == "/api/interesting-tuning/reset":
+            self.handle_interesting_tuning_write(
+                _default_interesting_tuning())
         elif path == "/api/geofences":
             self.handle_geofence_write(body, None)
         elif path.startswith("/api/geofences/"):
@@ -6252,6 +6922,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/alert-tuning":
             self.handle_alert_tuning_write(body)
+        elif path == "/api/interesting-tuning":
+            self.handle_interesting_tuning_write(body)
         elif path.startswith("/api/geofences/"):
             self.handle_geofence_write(body, path.rsplit("/", 1)[1])
         else:
@@ -6269,6 +6941,18 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": "save failed: %s" % exc}, 500)
             return
         self.send_json(alert_tuning_payload())
+
+    def handle_interesting_tuning_write(self, body):
+        # No authentication, like alert tuning (README caveat).
+        try:
+            save_interesting_tuning(body)
+        except ValueError as exc:
+            self.send_json({"error": str(exc)}, 400)
+            return
+        except Exception as exc:
+            self.send_json({"error": "save failed: %s" % exc}, 500)
+            return
+        self.send_json(interesting_tuning_payload())
 
     def handle_geofence_action(self, fence_id, action, body):
         try:

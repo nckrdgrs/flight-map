@@ -294,9 +294,29 @@ history DB and degrades gracefully if history is disabled.
 **Receiver section** (right Info panel):
 
 - **Coverage polar plot** — max range heard per 10° bearing sector
-  from local-receiver history (`/api/coverage?days=30`), with a
-  receiver selector when extra receivers are configured. Dead
-  sectors = antenna obstructions.
+  from recorded history (`/api/coverage`), with a receiver
+  selector when extra receivers are configured. Period is
+  selectable (7/14/30/90 days) and the previous equal-length
+  period overlays as an amber outline (week-over-week at 7 days),
+  so shrinking coverage is visible at a glance. Per-source polars
+  are offered for every source with recorded positions; a
+  non-receiver source (aggregator / all sources) plots where
+  positions attributed to that source were seen relative to the
+  receiver and is labelled as such — it is not receiver coverage.
+  Dead sectors are flagged in red: *regressed* (previous period
+  heard ≥50 nm repeatedly there, current period hears ≤35% of
+  that range) or a deep *notch* between strong neighbours.
+  Caveat: the previous period is bounded by history retention
+  (civil raw rows default to `HISTORY_OTHER_RETENTION_DAYS`=7), so
+  a sparse previous polar may mean pruning, not a dead antenna —
+  the panel shows both point counts. Opt-in webhook alert for
+  regressed sectors: `COVERAGE_DEAD_SECTOR_ALERT_ENABLE=true`
+  (default off; needs `ALERT_WEBHOOK_URL`), checked every
+  `COVERAGE_CHECK_INTERVAL_H` (6) over
+  `COVERAGE_DEAD_SECTOR_DAYS` (7) vs the previous period, one
+  summary alert per check, cooldown
+  `COVERAGE_DEAD_SECTOR_COOLDOWN_S` (86400) or the alert-tuning
+  *coverage* rule cooldown/toggle/mute when set.
 - **Receiver stats** — aircraft seen today / 7 days, message rate,
   current and record max range, ADS-B vs MLAT counts among local
   aircraft, per-source counts (`/api/receiver-stats`).
@@ -323,7 +343,26 @@ history DB and degrades gracefully if history is disabled.
   detector: orbiting, racetrack/holding, low-and-slow (<3000 ft,
   <120 kt), rapid descent (<-3000 ft/min), squawk changes, rare
   typecodes, and Plane-Alert-listed aircraft. Heuristics, not ground truth: a training flight in
-  the pattern will flag. `INTERESTING_WEBHOOK=true` also sends
+  the pattern will flag. Each item carries a 0–100 **score**
+  (per-kind points — Plane-Alert 40, squawk change 35, rapid
+  descent/orbiting 30, racetrack 25, low-and-slow/rare type 20 —
+  plus a capped magnitude bonus), shown in the Analysis panel and
+  used for ranking; it is a triage aid, not a probability.
+  **Detector tuning** (Analysis → Detector tuning,
+  `/api/interesting-tuning`) adjusts sensitivity — low/descent/
+  orbit/rare thresholds, per-kind toggles, minimum score, and
+  the webhook repeat-suppression window — with low/default/high
+  presets that fill the fields for review. Tuning is **persisted
+  server-side** to `data/globalmap/interesting-tuning.json`
+  (`INTERESTING_TUNING_FILE`), because the detector and webhook
+  run with no browser open; blank fields use the defaults
+  (`INTERESTING_MIN_SCORE`, `INTERESTING_REPEAT_SUPPRESSION_S` in
+  `.env`), Reset returns to them, and a corrupt file is ignored
+  with the error shown. Repeat suppression is per hex+kind: the
+  same kind repeating inside the window (default: the interesting
+  alert cooldown) does not re-alert, but a new kind on the same
+  aircraft does; suppressed kinds are labelled in the panel.
+  `INTERESTING_WEBHOOK=true` also sends
   detector and visitor events to the alert webhook (Plane-Alert-only
   items excepted: those webhook only under `PLANE_ALERT_ALERT_ENABLE`
   + `ALERT_RADIUS_NM`, below).
@@ -407,8 +446,11 @@ history DB and degrades gracefully if history is disabled.
   links migrate to the equivalent isolate selection. `m`/`e`
   toggle the Military/Emergencies categories.
 - **Icon coverage report** (`/api/icon-coverage`) — typecodes seen
-  recently that still fall back to the `?` icon, ranked by report
-  count, so you know which `<typecode>.svg` files to add next.
+  recently by icon resolution: exact file (user or bundled),
+  family/make alias only, or fallback `?`, ranked by report
+  count, plus known-designator totals (exact/family-only/
+  fallback over the 276 known types), so you know which
+  `<typecode>.svg` files to add next.
 - **Altitude profile** — clicking an aircraft charts altitude and
   ground speed over its recorded track in the detail panel.
 - **Detail panel depth** — the altitude/speed profile draws the
@@ -450,6 +492,16 @@ history DB and degrades gracefully if history is disabled.
   browser state on load, without overwriting it.
 - **Export** — current aircraft CSV/JSON and history-window CSV
   (`/api/export/aircraft.csv`, `.json`, `/api/export/history.csv`).
+  The aircraft detail panel also downloads the **selected trail**
+  as GPX, KML or CSV (`/api/trail/<hex>/export?format=gpx|kml|csv`,
+  filename `trail-<hex>-<UTC date-time>.<ext>`): the same merged
+  own-history + adsb.lol backfill points the map draws (bounded
+  by `TRAIL_BACKFILL_MAX_POINTS`; the live position the browser
+  appends is not included). Source distinction is kept in every
+  format — a `source` column in CSV, one segment/placemark per
+  contiguous own/backfill run in GPX/KML. Altitude is feet in CSV
+  and metres in GPX/KML (`ele`/absolute altitude); an empty trail
+  downloads as a valid empty file.
   **Screenshot PNG** composites the visible tiles and aircraft
   onto a canvas; if the basemap's tiles block cross-origin reads
   it falls back to aircraft on a blank background and says so.
@@ -516,7 +568,8 @@ token), so never commit it or share it.
 - **Alert tuning UI** (left menu → Alert tuning, `/api/alert-tuning`)
   — alert radius, global cooldown, overhead-pass radius/ETA
   window, per-rule toggles (emergency, military, watchlist,
-  plane-alert, interesting, overhead-pass, geofence, visitor) with
+  plane-alert, interesting, overhead-pass, geofence, visitor,
+  coverage) with
   optional per-rule cooldowns, and mutes by hex and/or rule with
   optional expiry (1 h / 24 h / 7 days / never; Recent alerts also
   has a per-alert "Mute hex 24 h"). Tuning is **persisted
@@ -527,7 +580,8 @@ token), so never commit it or share it.
   `ALERT_COOLDOWN_S`, `PASS_ALERT_RADIUS_NM`, `PASS_ALERT_ETA_MIN`);
   Reset returns to them. Rule toggles only silence — the env
   opt-ins (`PLANE_ALERT_ALERT_ENABLE`, `INTERESTING_WEBHOOK`,
-  `PASS_ALERT_ENABLE`) are still required, and geofence/visitor
+  `PASS_ALERT_ENABLE`, `COVERAGE_DEAD_SECTOR_ALERT_ENABLE`) are
+  still required, and geofence/visitor
   alerts only gain a cooldown if you set a per-rule one (they had
   none before). Muted/disabled alerts are neither recorded nor
   webhooked; detector panels and the geofence event log still show
@@ -813,14 +867,24 @@ to always hot-link.
 
 One icon per aircraft type. An aircraft with ICAO type designator
 `B738` uses `b738.svg` from your icons folder if present, else
-the bundled ADS-B Radar pack in `globalmap/assets/iconpack/`
-(505 files), else `fallback.svg` (bundled; drop your own
+the bundled pack in `globalmap/assets/iconpack/`
+(541 files), else `fallback.svg` (bundled; drop your own
 `fallback.svg` in the icons folder to override it). User icons
-always win over bundled ones. Where the pack only has a
-family/make file (`cessna.svg`, `b787.svg`, ...), it covers its
-variant typecodes, so all 276 typecodes known to the map have
-an icon out of the box; files for codes outside that list work
-too. Icon size still varies by aircraft
+always win over bundled ones. All 276 typecodes known to the map
+now have an exact bundled icon: the 36 that previously resolved
+only to a family/make file (`a342`–`a346`, `av8b`, `b350`,
+`b762`–`b764`, `b788`/`b789`/`b78x`, `be33`/`be35`/`be36`/
+`be55`/`be58`/`be9l`, `c150`/`c152`/`c162`/`c172`/`c175`/`c177`/
+`c180`/`c182`/`c185`/`c206`/`c207`/`c210`, `c5`, `dh8b`/`dh8c`/
+`dh8d`, `dhc6`, `gr4`) were generated parametrically from each
+type's real length/span and approximate wing geometry by
+`scripts/generate-family-icons.py` — representative top-down
+silhouettes (nose up, `viewBox="0 0 512 512"`,
+`fill="currentColor"`, `stroke="none"`), not traces of any
+existing artwork. Family/make files (`cessna.svg`, `b787.svg`,
+...) still cover variant typecodes for user packs, and files
+for codes outside the known list work too. Remaining fallback
+count among known types: 0 (family-only: 0). Icon size still varies by aircraft
 class (widebodies larger, GA/helicopters smaller), and altitude
 colour, the local-receiver ring, military magenta, and emergency
 pulse still apply on top.

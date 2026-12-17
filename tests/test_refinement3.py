@@ -693,7 +693,8 @@ class WiringTest(unittest.TestCase):
         for item in ("9. Detail", "10. Alert", "11. Geofence",
                      "12. Mobile"):
             self.assertIn("- [x] " + item, CHECKLIST, item)
-        self.assertIn("- [ ] 13. Coverage", CHECKLIST)
+        # bundle 4 ticked 13-16; checklist complete
+        self.assertIn("- [x] 13. Coverage", CHECKLIST)
 
 
 if __name__ == "__main__":
