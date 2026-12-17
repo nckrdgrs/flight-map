@@ -1170,7 +1170,8 @@ function iconNameFor(ac) {
      present, else fallback.svg. No category/family icons. */
   const type = String(ac.t || "").trim().toUpperCase();
   const m = iconManifest;
-  if (type && m && (m.custom || []).includes(type.toLowerCase()))
+  if (type && m && ((m.custom || []).includes(type.toLowerCase()) ||
+                    (m.bundled || []).includes(type.toLowerCase())))
     return type.toLowerCase();
   return "fallback";
 }
@@ -1275,12 +1276,17 @@ function renderLegend() {
   const m = iconManifest;
   const q = String(($("legendSearch") || {}).value || "").trim().toUpperCase();
   const custom = new Set(m.custom || []);
-  const have = (m.typecodes || []).filter(t => custom.has(t.toLowerCase()));
+  const bundled = new Set(m.bundled || []);
+  const haveCustom = (m.typecodes || []).filter(t => custom.has(t.toLowerCase()));
+  const haveBundled = (m.typecodes || []).filter(
+    t => !custom.has(t.toLowerCase()) && bundled.has(t.toLowerCase()));
+  const have = haveCustom.concat(haveBundled);
   let html = '<div class="legend-head">Aircraft icons</div>' +
     '<div class="muted">One icon per typecode: &lt;typecode&gt;.svg from ' +
     "your icons folder. Types without one use the fallback question " +
     "mark. " + have.length + " of " + (m.typecodes || []).length +
-    " known typecodes have a custom icon.</div>";
+    " known typecodes have an icon (" + haveCustom.length +
+    " custom, " + haveBundled.length + " bundled).</div>";
   html += legendRow("fallback", "fallback — no custom icon for type");
   const order = ["widebody", "narrowbody", "regional", "turboprop",
                  "bizjet", "ga", "helicopter", "military", "glider"];
@@ -1296,8 +1302,11 @@ function renderLegend() {
     html += '<div class="legend-head">' +
       esc(LEGEND_LABELS[cls] || cls) + "</div>";
     for (const t of codes) {
-      const name = custom.has(t.toLowerCase()) ? t.toLowerCase() : "fallback";
-      html += legendRow(name, t + (name === "fallback" ? " (fallback)" : ""));
+      const name = (custom.has(t.toLowerCase()) ||
+                    bundled.has(t.toLowerCase()))
+        ? t.toLowerCase() : "fallback";
+      html += legendRow(name, t + (name === "fallback" ? " (fallback)"
+        : custom.has(t.toLowerCase()) ? " (custom)" : " (bundled)"));
     }
   }
   if (q && !Object.keys(byClass).length)
@@ -1323,7 +1332,8 @@ function renderLegend() {
 async function loadIcons() {
   try {
     iconManifest = await getJSON("/api/icons");
-    for (const name of iconManifest.custom || []) ensureIcon(name);
+    for (const name of (iconManifest.custom || [])
+             .concat(iconManifest.bundled || [])) ensureIcon(name);
     ensureIcon("fallback");
     renderLegend();
     if (iconManifest.attribution && map.attributionControl)

@@ -635,10 +635,11 @@ to always hot-link.
 ## Custom plane icons
 
 One icon per aircraft type. An aircraft with ICAO type designator
-`B738` uses `b738.svg` from your icons folder; if that file does
-not exist it uses `fallback.svg` (a circled question mark, shipped
-in `globalmap/icons/`; drop your own `fallback.svg` in the icons
-folder to override it). There are no category/family icons — every
+`B738` uses `b738.svg` from your icons folder if present, else
+the bundled ADS-B Radar pack in `globalmap/assets/iconpack/`
+(~500 typecodes), else `fallback.svg` (bundled; drop your own
+`fallback.svg` in the icons folder to override it). User icons
+always win over bundled ones. There are no category/family icons — every
 type either has its own `<typecode>.svg` (lowercase) or gets the
 fallback. ~276 typecodes are known to the map; files for codes
 outside that list work too. Icon size still varies by aircraft
@@ -653,8 +654,8 @@ anywhere: set `ICONS_DIR` in `.env` to relocate it. Default is
 `$FLIGHT_MAP_STORE/data/globalmap/icons`.
 
 The **Legend** section in the right Info panel lists every known
-typecode grouped by class, showing its custom icon or
-"(fallback)", how many typecodes have custom icons, and the
+typecode grouped by class, showing its icon marked (custom),
+(bundled) or "(fallback)", coverage counts, and the
 altitude/military/emergency colour key. It has a filter box —
 type `B73` to see the 737 family, for example.
 
@@ -820,7 +821,7 @@ docker-compose.yml      ultrafeeder + globalmap + questdb + postgis,
 globalmap/app.py        merger + API (stdlib, plus storage.py deps)
 globalmap/storage.py    QuestDB/Parquet-DuckDB/PostGIS storage layers
 globalmap/index.html    Leaflet map (tiles/CDN loaded by the browser)
-globalmap/icons/        builtin per-type plane SVG silhouettes
+globalmap/assets/iconpack/  bundled per-type SVG icon pack
 globalmap/Dockerfile    python:3.11-slim + pinned duckdb/psycopg,
                         multi-arch
 docs/storage-architecture-plan.md

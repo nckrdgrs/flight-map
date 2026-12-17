@@ -1,3 +1,4 @@
+import os
 import sys
 import time
 import unittest
@@ -421,11 +422,16 @@ class IconTest(unittest.TestCase):
         self.assertEqual(app.category_for_type("ZZZZ"), "fallback")
         self.assertEqual(app.category_for_type(None), "fallback")
 
-    def test_builtin_icons_exist_and_resolve(self):
-        for cat in app.ICON_CATEGORIES:
-            path = app.resolve_icon(cat, custom_dir="/nonexistent")
-            self.assertIsNotNone(path, cat)
-            self.assertTrue(path.endswith(cat + ".svg"))
+    def test_bundled_icons_exist_and_resolve(self):
+        # Bundled pack is the fallback source; category silhouettes
+        # (globalmap/icons/) are gone.
+        for name in ("fallback", "b738", "a320"):
+            path = app.resolve_icon(name, custom_dir="/nonexistent")
+            self.assertIsNotNone(path, name)
+            self.assertTrue(path.endswith(
+                os.path.join("assets", "iconpack", name + ".svg")), path)
+        self.assertIsNone(app.resolve_icon(
+            "widebody", custom_dir="/nonexistent"))
 
     def test_custom_overrides_builtin_and_type_file(self):
         import tempfile, os
@@ -438,11 +444,18 @@ class IconTest(unittest.TestCase):
                          os.path.join(custom, "widebody.svg"))
         self.assertEqual(app.resolve_icon("b738", custom_dir=custom),
                          os.path.join(custom, "b738.svg"))
-        # untouched category still builtin
-        self.assertTrue(app.resolve_icon("ga", custom_dir=custom)
-                        .endswith(os.path.join("icons", "ga.svg")))
+        # untouched type still resolves from the bundled pack, and
+        # a user fallback.svg overrides the bundled one
+        self.assertTrue(app.resolve_icon("a320", custom_dir=custom)
+                        .endswith(os.path.join(
+                            "assets", "iconpack", "a320.svg")))
+        with open(os.path.join(custom, "fallback.svg"), "w") as fh:
+            fh.write("<svg>custom fallback</svg>")
+        self.assertEqual(app.resolve_icon("fallback", custom_dir=custom),
+                         os.path.join(custom, "fallback.svg"))
         manifest = app.icons_manifest(custom_dir=custom)
-        self.assertEqual(manifest["custom"], ["b738", "widebody"])
+        self.assertEqual(manifest["custom"],
+                         ["b738", "fallback", "widebody"])
         self.assertEqual(manifest["types"]["B738"], "b738")
 
     def test_traversal_and_bad_names_rejected(self):
@@ -458,12 +471,14 @@ class IconTest(unittest.TestCase):
             with open(os.path.join(custom, name + ".svg"), "w") as fh:
                 fh.write("<svg/>")
         manifest = app.icons_manifest(custom_dir=custom)
-        # exact <typecode>.svg wins; everything else is fallback
+        # user <typecode>.svg wins, else bundled pack, else fallback
         self.assertEqual(manifest["types"]["B738"], "b738")
         self.assertEqual(manifest["types"]["A320"], "a320")
-        self.assertEqual(manifest["types"]["B739"], "fallback")
-        self.assertEqual(manifest["types"]["A21N"], "fallback")
+        self.assertEqual(manifest["types"]["B739"], "b739")  # bundled
+        self.assertEqual(manifest["types"]["A21N"], "a21n")  # bundled
         self.assertEqual(manifest["types"]["C172"], "fallback")
+        self.assertIn("b739", manifest["bundled"])
+        self.assertIn("ADS-B Radar", manifest["attribution"])
         # unlisted custom code is included; known list is ~276 codes
         self.assertIn("ZZ99", manifest["typecodes"])
         self.assertGreater(len(manifest["typecodes"]), 250)
@@ -738,7 +753,7 @@ class PhotoImageHttpTest(unittest.TestCase):
 
     def test_icon_and_manifest_endpoints(self):
         import json
-        status, headers, body = self._get("/icons/widebody.svg")
+        status, headers, body = self._get("/icons/b738.svg")
         self.assertEqual(status, 200)
         self.assertEqual(headers.get("Content-Type"), "image/svg+xml")
         self.assertIn(b"currentColor", body)
@@ -747,7 +762,10 @@ class PhotoImageHttpTest(unittest.TestCase):
         status, _, body = self._get("/api/icons")
         self.assertEqual(status, 200)
         manifest = json.loads(body)
-        self.assertEqual(manifest["types"]["B738"], "fallback")
+        # Bundled pack covers B738 even with no custom icons.
+        self.assertEqual(manifest["types"]["B738"], "b738")
+        self.assertIn("b738", manifest["bundled"])
+        self.assertIn("ADS-B Radar", manifest["attribution"])
         self.assertIn("B738", manifest["typecodes"])
         self.assertIn("fallback", manifest["categories"])
 

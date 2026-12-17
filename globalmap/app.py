@@ -146,7 +146,8 @@ PHOTO_CACHE_DIR = os.environ.get("PHOTO_CACHE_DIR", "/data/photos")
 PHOTO_CACHE_TTL_H = _env_float("PHOTO_CACHE_TTL_H", 24)
 PHOTO_CACHE_MAX_MB = _env_float("PHOTO_CACHE_MAX_MB", 512)
 PHOTO_MAX_BYTES = 2 * 1024 * 1024
-# User icon overrides (SVG) live here; builtin icons ship in icons/.
+# User icon overrides (SVG) live here; bundled pack ships in
+# assets/iconpack/ as fallback source.
 CUSTOM_ICONS_DIR = os.environ.get("CUSTOM_ICONS_DIR", "/data/icons")
 AIRFRAMES_KEY = os.environ.get("AIRFRAMES_API_KEY", "").strip()
 CARTO_API_KEY = os.environ.get("CARTO_API_KEY", "").strip()
@@ -3004,7 +3005,7 @@ ICON_CATEGORIES = ["widebody", "narrowbody", "regional", "turboprop",
 ICON_SIZES = {"widebody": 36, "narrowbody": 30, "regional": 28,
               "turboprop": 28, "bizjet": 28, "ga": 24, "helicopter": 24,
               "military": 30, "glider": 28, "default": 28, "fallback": 24}
-BUILTIN_ICONS_DIR = str(Path(__file__).with_name("icons"))
+BUILTIN_ICONS_DIR = str(Path(__file__).parent / "assets" / "iconpack")
 
 _TYPE_CATEGORY_GROUPS = {
     "widebody": "B741 B742 B743 B744 B748 B762 B763 B764 B772 B773 B77L "
@@ -3286,33 +3287,37 @@ def _custom_type_map(custom_dir):
 def icons_manifest(custom_dir=None):
     """Per-typecode icon manifest.
 
-    Icon rule: an aircraft uses <typecode>.svg (lowercase) from the
-    custom icons dir if present, else fallback.svg. No category or
-    family icons. `typecodes` lists every known designator (for the
-    legend); custom files for unlisted codes work too and are added.
+    Icon rule: user <typecode>.svg (lowercase) in the custom icons
+    dir wins, else bundled assets/iconpack/<typecode>.svg, else
+    fallback.svg (user fallback overrides bundled). `typecodes`
+    lists every known designator (for the legend); files for
+    unlisted codes work too and are added.
     """
     custom_dir = custom_icons_dir() if custom_dir is None else custom_dir
     custom = _custom_icon_names(custom_dir)
     custom_set = set(custom)
+    bundled = _custom_icon_names(BUILTIN_ICONS_DIR)
+    bundled_set = set(bundled)
     typecodes = sorted(set(TYPE_CATEGORY) |
-                       {n.upper() for n in custom
+                       {n.upper() for n in custom + bundled
                         if n not in ICON_CATEGORIES})
-    types = {t: (t.lower() if t.lower() in custom_set else "fallback")
+    # Resolution: user custom wins, else bundled pack, else fallback.
+    types = {t: (t.lower() if t.lower() in custom_set
+                 or t.lower() in bundled_set else "fallback")
              for t in typecodes}
     sizes = {"fallback": ICON_SIZES["fallback"]}
     for t in typecodes:
         cat = TYPE_CATEGORY.get(t)
         if cat:
             sizes[t.lower()] = ICON_SIZES.get(cat, 28)
-    pack = [n for n in custom
-            if n in ICON_PACK_ALIASES or n in ICON_CATEGORY_FILES]
     return {"categories": ICON_CATEGORIES, "sizes": sizes,
             "typecodes": typecodes, "types": types,
             "classes": dict(TYPE_CATEGORY),
             "custom": custom,
-            # ADS-B Radar pack licence: free with a backlink.
-            "attribution": ("Icons: ADS-B Radar (adsb-radar.com)"
-                            if pack else None)}
+            "bundled": bundled,
+            # Bundled ADS-B Radar pack licence: free with a backlink;
+            # attribution always applies now the pack ships.
+            "attribution": "Icons: ADS-B Radar (adsb-radar.com)"}
 
 
 # ---------------------------------------------------------------- analysis
