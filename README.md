@@ -17,8 +17,15 @@ package does both halves:
   feeder snapshot (every aircraft, 2x/minute) and, if you add a key,
   FlyItalyADSB's whole-world API, deduplicated by ICAO hex with
   freshest-position-wins. Optional extra sources (ADSBHub, adsb.lol,
-  airplanes.live) can be switched on in `.env`. Stdlib-only Python;
-  negligible load on a server.
+  airplanes.live) can be switched on in `.env`. Python, stdlib plus
+  DuckDB/psycopg for the storage layers below.
+- **questdb + postgis** are the storage layers: QuestDB holds
+  full-rate positions for a 14-day hot window, aged partitions are
+  compacted to a Parquet cold archive (queried in-process by
+  globalmap via DuckDB), and PostgreSQL + PostGIS holds the
+  aircraft registry, airports, geofences, and detected events.
+  See Storage architecture below. The SQLite history keeps running
+  alongside and is the read fallback.
 
 ## Ubuntu docker server build
 
@@ -26,13 +33,15 @@ Tuned for a normal x86_64/arm64 Ubuntu server rather than a Pi:
 graphs1090/collectd stats on, tar1090 self-update on, aircraft
 database (registration/type) enabled in the local JSON, healthchecks
 on, log rotation capped, generous memory limits (2 GB ultrafeeder,
-1 GB globalmap, raised for history/heatmap), and faster merger
-polling (local 1 s, FlyItaly 10 s; the adsb.fi snapshot stays at
-its 30 s rate limit).
+1 GB globalmap, raised for history/heatmap, 2 GB questdb, 1 GB
+postgis), and faster merger polling (local 1 s, FlyItaly 10 s; the
+adsb.fi snapshot stays at its 30 s rate limit).
 
 Requirements: Ubuntu with Docker Engine + Compose v2, the RTL-SDR
-plugged into the server itself (USB passthrough if it is a VM), and
-ports 8080/8081 free. The dongle's antenna position is what MLAT
+plugged into the server itself (USB passthrough if it is a VM),
+ports 8080/8081 free, and enough RAM/disk for the storage layers
+(QuestDB alone wants ~1–2 GB; see Storage architecture — or
+disable layers in `.env` on a small box). The dongle's antenna position is what MLAT
 uses, so a server in a basement with a long coax run will hear less
 than the same dongle near a window/roof antenna — keep coax short.
 
@@ -44,7 +53,10 @@ cd flight-map
 sh scripts/check-host.sh          # read-only sanity check
 sh scripts/setup-ubuntu.sh        # report: docker, group, dongle, DVB module
 sh scripts/setup-ubuntu.sh --apply  # blacklist DVB driver + udev rule (sudo)
-cp .env.example .env              # fill in antenna position, serial, UUID
+cp .env.example .env              # fill in antenna position, serial, UUID,
+                                  # and POSTGRES_PASSWORD (required, below)
+mkdir -p data/globalmap data/cold data/questdb data/postgres
+sudo chown -R 65534:65534 data/globalmap data/cold
 docker compose up -d --build
 docker logs -f ultrafeeder
 ```
@@ -89,12 +101,31 @@ restart. The globalmap service is the exception: it runs as
 `data/globalmap`, so that one directory must be writable by 65534:
 
 ```sh
-mkdir -p data/globalmap
-sudo chown -R 65534:65534 data/globalmap
+mkdir -p data/globalmap data/cold
+sudo chown -R 65534:65534 data/globalmap data/cold
 ```
 
 Do that before first start (or after, then restart globalmap), or
-history recording will fail with permission errors.
+history recording will fail with permission errors. `data/cold`
+(the Parquet archive, relocatable with `COLD_DIR` in `.env`) has
+the same 65534 rule because globalmap writes it. The other two
+storage directories need no chown: `data/questdb` and
+`data/postgres` are managed by their containers' entrypoints
+(files inside end up owned by the questdb/postgres container
+users; use `sudo` to clean them out). Just make sure they exist
+under `$FLIGHT_MAP_STORE/data/` if you relocate the store.
+
+**Set `POSTGRES_PASSWORD` in `.env` before first start.** There is
+no default password. If it is empty, the postgis container alone
+exits with a "password required" error and restart-loops while
+ultrafeeder/globalmap/questdb run normally without it — the map
+works, geofences/events/registry do not. Set the password and run
+`docker compose up -d postgis` to fix it. (Deliberate design: a
+required-variable compose error would break `docker compose up`
+for existing installs that pull before setting it, and a default
+password would be a known credential. The password only takes
+effect when postgis first initialises an empty `data/postgres`;
+see Storage architecture for rotation.)
 
 Then open:
 
@@ -116,6 +147,13 @@ Then open:
   The whole-world request needs feeder Pro (free once they see your
   feed) or a paid Pro plan; a plain free key gets a 403 for that
   radius and the source shows as errored, harmlessly.
+- Storage: `docker compose ps` should show questdb and postgis
+  healthy within a minute or so of first start (QuestDB is a JVM
+  and takes a little while). If postgis is restart-looping, check
+  `docker compose logs postgis` — it is almost certainly an unset
+  `POSTGRES_PASSWORD` (above). The map serves normally either way;
+  storage layers fill in the background and history reads stay on
+  SQLite until you flip `STORAGE_READS=true`.
 
 ## Features
 
@@ -184,7 +222,9 @@ The global map (`:8081`) includes:
   military/glider), replaceable with your own SVGs (see Custom
   plane icons below).
 - **History:** positions recorded to local SQLite for playback and
-  heatmap.
+  heatmap, plus the QuestDB/Parquet/PostGIS storage layers
+  (full-rate hot window, long-term cold archive, geofences/events;
+  see Storage architecture below).
 - **Stats:** source/health status at `/api/health`, and
   graphs1090/collectd stats on the local tar1090 map (`:8080`).
 
@@ -439,6 +479,136 @@ then only cover whatever is already stored). The database files
 are git-ignored; scheduled backups land in
 `data/globalmap/backups/` (see above).
 
+## Storage architecture
+
+Three layers alongside the SQLite history, designed in
+`docs/storage-architecture-plan.md`. SQLite data is **not**
+migrated: it ages out under the `HISTORY_*` retention above while
+new data flows into the new stack, and SQLite remains the read
+fallback (below).
+
+```
+                        positions (full rate)
+  merger/recorder --------------------------> QuestDB (hot)
+       |                                        |  ILP/TCP ingest,
+       |                                        |  HTTP SQL queries
+       |   partitions older than                v
+       |   HOT_RETENTION_DAYS            compactor (in globalmap)
+       |                                        |
+       |                                        v
+       |                                 Parquet files (cold)
+       |                                 data/cold, date-partitioned,
+       |                                 civil downsampled on the way in
+       |
+       |   registry / geofences / events
+       +--------------------------------> PostgreSQL + PostGIS
+                                                (small relational +
+                                                 spatial data only)
+
+  reads: globalmap routes history/playback/heatmap across
+         QuestDB (hot window) + DuckDB over Parquet (cold),
+         or stays on SQLite while STORAGE_READS=false
+```
+
+| Layer | Tool | Job | Data lives in |
+|---|---|---|---|
+| Hot | QuestDB (`questdb` service) | Full-rate positions, recent tracks/playback/heatmap | `data/questdb` |
+| Cold | Parquet + DuckDB (in globalmap) | Long-term history archive, years of it | `data/cold` (`COLD_DIR` to relocate) |
+| Reference/spatial | PostgreSQL + PostGIS (`postgis` service) | Aircraft registry, airports, geofences, detected events | `data/postgres` |
+| Fallback | SQLite (existing) | History reads until cutover; keeps recording in parallel | `data/globalmap` |
+
+**Write path (nothing double-writes).** The recorder streams every
+position update to QuestDB at full rate over ILP/TCP
+(`QUESTDB_ILP_ADDR`, default `questdb:9009`); queries go over HTTP
+(`QUESTDB_HTTP_ADDR`, default `questdb:9000`). A compactor in
+globalmap exports partitions older than `HOT_RETENTION_DAYS`
+(default 14, env-adjustable) to date-partitioned Parquet in
+`data/cold`, verifies row counts, then drops the hot partitions.
+The event detector writes registry updates, geofence entry/exit,
+and detected events (interesting, pass, emergency, geofence) to
+PostGIS; raw positions never go there. Geofences are user-drawn
+polygons with entry/exit detection, per-fence alert rules, and a
+spatially queryable event log.
+
+**Retention and downsampling.** The hot window is full-rate for
+every aircraft — no 10 s/60 s sampling compromise. Downsampling
+happens once, at compaction to cold: civil aircraft are thinned to
+one position per `COLD_CIVIL_DOWNSAMPLE_S` seconds (default 60;
+0 keeps full rate and a much bigger archive), while flagged
+aircraft (military, emergency, watchlist, plane-alert) stay
+full-rate unless you set `COLD_FLAGGED_DOWNSAMPLE_S` (default 0 =
+full rate; e.g. 10 thins them to 10 s in the archive). All of
+these are `.env` settings, documented in `.env.example`; changing
+them affects future compaction, not already-archived Parquet.
+
+**Ports and credentials.** Neither storage service publishes host
+ports. QuestDB's web console/REST and ILP endpoints are
+unauthenticated in the open-source edition (and its Postgres wire
+protocol, with well-known default credentials, is disabled in
+compose), and PostGIS needs no LAN exposure: only globalmap talks
+to them, over the compose network. For debugging, publish QuestDB
+on localhost only via a `docker-compose.override.yml`:
+
+```yaml
+services:
+  questdb:
+    ports:
+      - "127.0.0.1:9000:9000"   # web console / REST, localhost only
+```
+
+Never publish 9000/9009 on `0.0.0.0`. For PostGIS admin use
+`docker compose exec postgis psql -U flightmap -d flightmap`.
+`POSTGRES_PASSWORD` must be set in `.env` before first start (see
+Install); the default `POSTGRES_DSN` is built from it, or set
+`POSTGRES_DSN` yourself for an external Postgres or a password
+with URL-special characters. Rotating the password later: the
+`.env` value only applies at first init, so run
+`docker compose exec postgis psql -U flightmap -c "ALTER USER flightmap PASSWORD '<new>';"`,
+then update `.env` to match and restart globalmap.
+
+**Graceful degradation and the SQLite fallback.** Each layer has
+an enable flag (`QUESTDB_ENABLE`, `POSTGRES_ENABLE`,
+`COLD_ENABLE`, all default true) and globalmap starts and serves
+the map whether or not the storage services are up — there is
+deliberately no `service_healthy` dependency. If QuestDB is down,
+hot ingest/reads pause and live + SQLite data still serve; if
+PostGIS is down, geofences/events/registry are unavailable and the
+rest works; cold reads just cover less history. History reads
+stay on SQLite while `STORAGE_READS=false` (the default) while
+the new layers fill and soak; flip it to `true` to route reads
+across hot + cold, and back to `false` any time to fall back.
+Note the enable flags tell globalmap not to use a layer; the
+containers still run. To also stop a container (e.g. to reclaim
+QuestDB's RAM), `docker compose stop questdb` — it comes back on
+the next full `docker compose up -d`, since globalmap depends on
+it (without a health condition).
+
+**Resources.** QuestDB is a JVM service: ~1–2 GB RAM comfortable
+(2G container limit in compose), plus disk for 14 days of
+full-rate global traffic — measure on your server and adjust
+`HOT_RETENTION_DAYS`/the limit. PostGIS holds only small
+relational data (1G limit, usually far less). Cold Parquet is
+compressed columnar files, roughly an order of magnitude smaller
+than the equivalent SQLite rows, and DuckDB runs in-process inside
+globalmap's existing 1G limit. The globalmap image grew by ~80 MB
+unpacked for the pinned `duckdb` + `psycopg[binary]` wheels;
+everything else in it is stdlib, and QuestDB access is plain
+TCP/HTTP with no driver.
+
+**Backups.** Three stories, one per layer:
+
+- Cold Parquet is plain files: rsync `data/cold` (or `$COLD_DIR`)
+  with the rest of your backups. This is the archive of record.
+- PostGIS: `docker compose exec -T postgis pg_dump -U flightmap flightmap > postgis-backup.sql`
+  on whatever schedule your existing backup job runs; restore
+  with `psql` into a fresh container. A PostgreSQL major-version
+  upgrade is this dump/restore, not an image-tag bump.
+- QuestDB is disposable by design: it can be rebuilt from cold
+  Parquet, and losing it only loses the not-yet-compacted hot
+  window. Back up `data/questdb` only if that window matters.
+- SQLite keeps its existing scheduled backups in
+  `data/globalmap/backups/` while it remains the fallback.
+
 ## Photo cache
 
 With `PHOTO_CACHE_ENABLE=true` (the default), the first time you
@@ -643,20 +813,27 @@ from the one decoder and merge, which is what this package does.
 ## Layout
 
 ```
-docker-compose.yml      ultrafeeder + globalmap, plus optional
-                        profile services (adsbhub, uat978, airframes,
-                        piaware, fr24)
+docker-compose.yml      ultrafeeder + globalmap + questdb + postgis,
+                        plus optional profile services (adsbhub,
+                        uat978, airframes, piaware, fr24)
 .env.example            copy to .env and fill in
-globalmap/app.py        merger + API (stdlib only, Python 3.9+)
+globalmap/app.py        merger + API (stdlib, plus storage.py deps)
+globalmap/storage.py    QuestDB/Parquet-DuckDB/PostGIS storage layers
 globalmap/index.html    Leaflet map (tiles/CDN loaded by the browser)
 globalmap/icons/        builtin per-type plane SVG silhouettes
-globalmap/Dockerfile    python:3.11-slim, multi-arch
+globalmap/Dockerfile    python:3.11-slim + pinned duckdb/psycopg,
+                        multi-arch
+docs/storage-architecture-plan.md
+                        storage design + decisions
 scripts/check-host.sh   read-only host sanity check
 scripts/setup-ubuntu.sh Ubuntu host prep (DVB blacklist, udev rule)
 tests/test_app.py       merger unit tests (python3 -m unittest discover tests)
-data/                   globe_history + collectd volumes, and
+data/                   globe_history + collectd volumes,
                         data/globalmap (SQLite history, photos/
-                        cache, icons/ overrides; uid 65534)
+                        cache, icons/ overrides; uid 65534),
+                        data/cold (Parquet archive; uid 65534),
+                        data/questdb + data/postgres (storage
+                        services' volumes)
 ```
 
 The merger can also run without Docker for testing:

@@ -212,6 +212,43 @@
   .palette-box td { padding: 3px 14px 3px 0; }
   .palette-box kbd { background: #232a33; border: 1px solid #3a434f; border-radius: 3px;
                      padding: 1px 6px; font-family: inherit; }
+  /* geofences / event log / storage */
+  .geofence-label { background: rgba(18,22,28,.82); color: #fff;
+    border: 0; box-shadow: none; font-weight: 700; font-size: 11px;
+    padding: 1px 5px; border-radius: 3px; }
+  .geofence-label::before { display: none; }
+  .vertex-icon { background: transparent; border: 0; }
+  .vertex-dot { width: 12px; height: 12px; border-radius: 50%;
+    background: #fff; border: 2px solid #111; box-sizing: border-box;
+    cursor: grab; }
+  body.drawing-fence #map { cursor: crosshair; }
+  #drawBar {
+    position: absolute; z-index: 1004; top: 10px; left: 50%;
+    transform: translateX(-50%); display: none; align-items: center;
+    gap: 8px; max-width: 92vw; flex-wrap: wrap; justify-content: center;
+    background: rgba(18,22,28,.95); color: #fff; padding: 6px 10px;
+    border-radius: 6px; box-shadow: 0 2px 10px rgba(0,0,0,.45);
+  }
+  #drawBar.on { display: flex; }
+  #drawBar button { background: #2b6cb0; color: #fff; border: 0;
+    border-radius: 4px; padding: 5px 10px; cursor: pointer; }
+  .fence-row, .event-row { display: flex; align-items: center; gap: 8px; }
+  .fence-row { cursor: default; }
+  .fence-swatch { width: 14px; height: 14px; flex: 0 0 14px;
+    border-radius: 3px; border: 1px solid #111; }
+  .fence-main, .event-row { min-width: 0; }
+  .fence-main { flex: 1; display: flex; flex-direction: column; }
+  .fence-name { cursor: pointer; overflow-wrap: anywhere; }
+  .fence-row button { padding: 2px 8px; }
+  .event-row { flex-direction: column; align-items: flex-start; gap: 0; }
+  .event-row span { overflow-wrap: anywhere; }
+  #gfEditor { border-top: 1px solid #333a44; margin-top: 6px; padding-top: 4px; }
+  #gfEditor input[type="color"] { width: 48px; height: 28px; padding: 0;
+    background: #232a33; border: 1px solid #3a434f; border-radius: 4px;
+    vertical-align: middle; }
+  .gf-rules label.inline { margin-right: 10px; }
+  #evHex { width: calc(100% - 14px); }
+  #storageBox { overflow-wrap: anywhere; }
   @media (max-width: 700px) {
     /* panel becomes a bottom sheet; collapsed = handle only */
     .side-panel { top: auto; bottom: 0; left: 0; right: 0; width: auto; max-width: none;
@@ -246,12 +283,16 @@
     }
     #filtersPanel, #layersPanel { max-height: 62vh; z-index: 1003; }
     #followbar { bottom: 112px; }
+    #drawBar { top: 66px; }
+    #drawBar button { min-height: 40px; padding: 8px 14px; }
+    .fence-row input[type="checkbox"] { width: 22px; height: 22px; }
     #followbar button { min-height: 40px; }
   }
 </style>
 </head>
 <body>
 <div id="map"></div>
+<div id="drawBar"><span id="drawText"></span><button id="drawFinish" type="button">Finish</button><button id="drawUndo" type="button">Undo point</button><button id="drawCancel" type="button">Cancel</button></div>
 <div id="followbar"><span id="followText"></span><button id="stopFollow" type="button">Stop following</button></div>
 
 <nav id="menuRail" aria-label="Map menus">
@@ -355,6 +396,7 @@
       <label><input type="checkbox" id="lHeatmap"> Heatmap (history)</label>
       <label><input type="checkbox" id="lCorridors"> Corridors (7-day routes)</label>
       <label><input type="checkbox" id="lPrediction"> Prediction cone (selected/followed)</label>
+      <label><input type="checkbox" id="lGeofences" checked> Geofences (g)</label>
       <label>Heatmap shows
         <select id="heatKind">
           <option value="all" selected>All aircraft</option>
@@ -432,6 +474,44 @@
 
     
 
+    <details id="geofenceSection" data-cat="geofences">
+      <summary>Geofences</summary>
+      <div class="muted">Drawn polygons; entry/exit events and optional
+        webhook alerts are detected on the server. Click a fence on the
+        map or Edit to change it.</div>
+      <ul class="list" id="geofenceList"><li class="muted">loading…</li></ul>
+      <div class="btn-row">
+        <button id="gfNew" type="button">Draw new geofence</button>
+        <button id="gfRefresh" type="button">Refresh</button>
+      </div>
+      <div id="gfEditor" style="display:none">
+        <div class="sect-head" id="gfEditorTitle">New geofence</div>
+        <label>Name
+          <input type="text" class="full" id="gfName" maxlength="80"
+                 placeholder="e.g. home overhead"></label>
+        <label class="inline">Colour
+          <input type="color" id="gfColor" value="#ff9100"></label>
+        <label class="inline"><input type="checkbox" id="gfEnabled" checked> Enabled</label>
+        <label><input type="checkbox" id="gfAlert"> Webhook alert on entry/exit</label>
+        <div class="menu-subhead">Only these flags (none checked = any)</div>
+        <div class="gf-rules" id="gfFlags"></div>
+        <div class="menu-subhead">Only these classes (none checked = any)</div>
+        <div class="gf-rules" id="gfClasses"></div>
+        <div class="btn-row">
+          <button id="gfDraw" type="button">Draw / redraw polygon</button>
+          <button id="gfVertices" type="button">Edit vertices</button>
+          <button id="gfFinish" type="button">Finish</button>
+          <button id="gfUndo" type="button">Undo point</button>
+        </div>
+        <div class="btn-row">
+          <button id="gfSave" type="button">Create geofence</button>
+          <button id="gfDelete" type="button" style="display:none">Delete</button>
+          <button id="gfCancel" type="button">Cancel</button>
+        </div>
+      </div>
+      <div class="muted" id="gfMsg" role="status"></div>
+    </details>
+
     <details id="watchlistSection" data-cat="watchlist">
       <summary>Watchlist</summary>
       <ul class="list" id="watchlistList"><li class="muted">loading…</li></ul>
@@ -462,7 +542,9 @@
         basemap is omitted and only dots/labels are saved.</div>
       <div class="muted">Shortcuts: <b>/</b> search · <b>m</b> military ·
         <b>e</b> emergencies · <b>h</b> heatmap · <b>t</b> trails ·
-        <b>l</b> labels · <b>r</b> rings · <b>f</b> filters menu ·
+        <b>l</b> labels · <b>r</b> rings · <b>g</b> geofences ·
+        <b>Shift+G</b> draw geofence · <b>v</b> event log ·
+        <b>f</b> filters menu ·
         <b>y</b> layers menu · <b>?</b> help ·
         <b>Ctrl/Cmd+K</b> command palette.</div>
     </details>
@@ -551,6 +633,31 @@
       <ul class="list" id="iconCoverageList"><li class="muted">open to load…</li></ul>
     </details>
 
+    <details id="eventsSection">
+      <summary>Event log</summary>
+      <label>Kind
+        <select id="evKind">
+          <option value="" selected>All kinds</option>
+          <option value="geofence_entry">geofence entry</option>
+          <option value="geofence_exit">geofence exit</option>
+          <option value="emergency">emergency</option>
+          <option value="interesting">interesting</option>
+          <option value="pass">overhead pass</option>
+          <option value="watchlist">watchlist</option>
+          <option value="plane_alert">plane alert</option>
+          <option value="first_seen">first seen</option>
+        </select></label>
+      <label>Hex
+        <input type="text" id="evHex" placeholder="ae12" maxlength="12"></label>
+      <div class="btn-row">
+        <button id="evRefresh" type="button">Refresh events</button>
+      </div>
+      <div class="muted">Click an event to pan to it and select the
+        aircraft if it is currently loaded. Refreshes automatically
+        while open.</div>
+      <ul class="list" id="eventsList"><li class="muted">open to load…</li></ul>
+    </details>
+
     <details open id="nearestSection">
       <summary>Nearest to receiver</summary>
       <ul class="list" id="nearestList"><li class="muted">loading…</li></ul>
@@ -559,6 +666,11 @@
     <details open id="statsSection">
       <summary>Stats</summary>
       <div id="statsBox" class="muted">loading…</div>
+      <div class="sect-head">Storage</div>
+      <div id="storageBox" class="muted">loading…</div>
+      <div class="btn-row">
+        <button id="storageRefresh" type="button">Refresh storage</button>
+      </div>
     </details>
 
     <details open id="alertsSection">
@@ -595,11 +707,14 @@
     <tr><td><kbd>t</kbd></td><td>Trails</td></tr>
     <tr><td><kbd>l</kbd></td><td>Labels</td></tr>
     <tr><td><kbd>r</kbd></td><td>Receiver range rings</td></tr>
+    <tr><td><kbd>g</kbd></td><td>Geofences layer</td></tr>
+    <tr><td><kbd>Shift+G</kbd></td><td>Draw a new geofence</td></tr>
+    <tr><td><kbd>v</kbd></td><td>Event log (right panel)</td></tr>
     <tr><td><kbd>f</kbd></td><td>Filters menu</td></tr>
     <tr><td><kbd>y</kbd></td><td>Layers menu</td></tr>
     <tr><td><kbd>Ctrl/Cmd+K</kbd></td><td>Command palette</td></tr>
     <tr><td><kbd>?</kbd></td><td>This help</td></tr>
-    <tr><td><kbd>Esc</kbd></td><td>Close palette / help</td></tr>
+    <tr><td><kbd>Esc</kbd></td><td>Cancel drawing / close palette / help</td></tr>
   </table>
   <div class="muted">Shortcuts don't fire while typing in a field. Click to close.</div>
 </div></div>
@@ -946,12 +1061,16 @@ const aircraftLayer = L.layerGroup().addTo(map);
 const playbackLayer = L.layerGroup().addTo(map);
 const corridorLayer = L.layerGroup().addTo(map);
 const predictionLayer = L.layerGroup().addTo(map);
+const geofenceLayer = L.layerGroup().addTo(map);
+const drawLayer = L.layerGroup().addTo(map);
+const eventLayer = L.layerGroup().addTo(map);
 
 /* ---------- state ---------- */
 const SOURCES = ["local", "adsbhub", "flyitaly", "adsblol", "airplanes", "adsbfi"];
 const EMERGENCY = new Set(["7500", "7600", "7700"]);
 let config = {receiver: {lat: null, lon: null}, receivers: [],
-              features: {history: true, alerts: true, metar: true, photo: true, route: true, airframes: true}};
+              features: {history: true, alerts: true, metar: true, photo: true, route: true, airframes: true,
+                        geofences: true, events: true, storage: true}};
 let receiver = null;                 // {lat, lon} or null
 const entries = new Map();           // hex -> {marker, ac, baseLat, baseLon, baseTime, iconKey, visible}
 let followHex = null;
@@ -2688,7 +2807,7 @@ const CONTROL_IDS = ["fWatchlist","fInteresting","fRare","fType","fCallsign","fR
   "fSquawk","fEmitter","fGround","fAltMin","fAltMax","fGsMin","fGsMax",
   "fVertical","fDistMax","fAgeMax",
   "lTrails","lLabels","lRings","lReceiverMarkers","lTerminator","lMetar",
-  "lHeatmap","heatKind","heatDetail","lCorridors","lPrediction",
+  "lHeatmap","heatKind","heatDetail","lCorridors","lPrediction","lGeofences",
   "lPlaneAlertBadges","lWatchlistRing","lInterestingMarkers","lRareMarkers",
   "lColorMode","lLabelMode","lLabelZoom","lTrailLength","lTrailFade",
   "lTrailOpacity","pbWindow"];
@@ -3344,7 +3463,7 @@ function applyStateObject(state, opts) {
     if ($("lHeatmap").checked) refreshHeatmap(); else heatLayer.clearLayers();
     if ($("lCorridors") && $("lCorridors").checked) refreshCorridors();
     else corridorLayer.clearLayers();
-    drawPrediction();
+    drawPrediction(); drawGeofences();
     $("lTrailOpacityVal").textContent = $("lTrailOpacity").value + "%";
     refreshIcons(); refreshMarkerSets(true);
     if ($("lTrails").checked) refreshTrails();
@@ -3414,6 +3533,7 @@ function updateUrl() {
     flag("lTrails", "trails"); flag("lTerminator", "term");
     flag("lMetar", "metar"); flag("lHeatmap", "heat");
     flag("lCorridors", "corr"); flag("lPrediction", "pred");
+    flag("lGeofences", "geo");
     flag("lLabels", "labels"); flag("lRings", "rings");
     flag("lReceiverMarkers", "rcv"); flag("lPlaneAlertBadges", "pabadge");
     flag("lWatchlistRing", "watchring");
@@ -3459,6 +3579,7 @@ function parseUrlState() {
   flag("trails", "lTrails"); flag("term", "lTerminator");
   flag("metar", "lMetar"); flag("heat", "lHeatmap");
   flag("corr", "lCorridors"); flag("pred", "lPrediction");
+  flag("geo", "lGeofences");
   flag("labels", "lLabels"); flag("rings", "lRings");
   flag("rcv", "lReceiverMarkers"); flag("pabadge", "lPlaneAlertBadges");
   flag("watchring", "lWatchlistRing");
@@ -3585,6 +3706,819 @@ async function takeScreenshot() {
   }
 }
 
+/* ---------- geofences, event log, storage status ----------
+   Backend contract (storage plan Phase 3):
+   GET    /api/geofences -> {geofences: [{id, name,
+          geojson: {type:"Polygon", coordinates:[[[lon,lat],...]]},
+          rules: {classes:[], flags:[], alert:bool},
+          enabled, color}]}
+          Empty classes/flags mean "match any". Flag ids:
+          military, emergency, plane-alert, watchlist. Class ids
+          are the AIRCRAFT_CLASSES ids minus the flag classes.
+   POST   /api/geofences {name, geojson, rules, enabled, color}
+   PUT    /api/geofences/<id>   (same body)
+   DELETE /api/geofences/<id>
+   GET    /api/events?kind=&hex=&limit= -> {events: [{ts (epoch s),
+          hex, kind, geofence_id, geofence_name, lat, lon,
+          details}]}  kinds: geofence_entry, geofence_exit,
+          emergency, interesting, pass, watchlist, plane_alert,
+          first_seen (unknown kinds render/filter too).
+   GET    /api/storage -> {questdb:{enabled, ok, rows, bytes},
+          postgres:{enabled, ok, geofences, events},
+          cold:{enabled, ok, bytes, files}, hot_retention_days}
+   /api/config features gains geofences/events/storage booleans.
+   Every loader here fails soft: a missing endpoint or feature-off
+   shows "unavailable" in its section and never breaks the map. */
+async function apiJSON(method, url, body) {
+  const ctl = (typeof AbortController !== "undefined")
+    ? new AbortController() : null;
+  const timer = ctl ? setTimeout(() => ctl.abort(), 20000) : null;
+  try {
+    const opts = {method: method};
+    if (ctl) opts.signal = ctl.signal;
+    if (body !== undefined) {
+      opts.headers = {"Content-Type": "application/json"};
+      opts.body = JSON.stringify(body);
+    }
+    const r = await fetch(url, opts);
+    const data = await r.json().catch(() => null);
+    if (!r.ok) {
+      const msg = data && (data.error || data.message);
+      throw new Error(msg ? String(msg) : "HTTP " + r.status);
+    }
+    return data;
+  } finally { if (timer) clearTimeout(timer); }
+}
+function featureOn(name) { return !config.features || config.features[name] !== false; }
+function validColor(c) {
+  return (typeof c === "string" && /^#[0-9a-fA-F]{6}$/.test(c))
+    ? c.toLowerCase() : "#ff9100";
+}
+const GEOFENCE_FLAGS = [["military", "Military"],
+  ["emergency", "Emergency"], ["plane-alert", "Plane-Alert"],
+  ["watchlist", "Watchlist"]];
+let geofences = [];              // normalized fence objects
+let geofencesError = "";         // last load error ("" = loaded ok)
+let fenceEditorId = null;        // id being edited, null = new/closed
+let fenceEditorOpen = false;
+let fenceVertices = [];          // draft polygon [[lat, lon], ...]
+let fenceMode = null;            // null | "draw" | "vertices"
+let fenceDrawSnapshot = null;    // vertices before draw/redraw (cancel)
+let fenceBusy = false;
+
+function verticesFromGeoJSON(gj) {
+  /* Accept a Polygon geometry, a Feature wrapping one, a
+     MultiPolygon (first polygon), or a JSON string of any of
+     those. Returns [[lat, lon], ...] without the closing repeat,
+     or [] for anything unusable -- server data is untrusted. */
+  let g = gj;
+  if (typeof g === "string") {
+    try { g = JSON.parse(g); } catch (e) { return []; }
+  }
+  if (!g || typeof g !== "object") return [];
+  if (g.type === "Feature") g = g.geometry;
+  if (!g || typeof g !== "object") return [];
+  let ring = null;
+  if (g.type === "Polygon" && Array.isArray(g.coordinates))
+    ring = g.coordinates[0];
+  else if (g.type === "MultiPolygon" && Array.isArray(g.coordinates) &&
+           Array.isArray(g.coordinates[0]))
+    ring = g.coordinates[0][0];
+  if (!Array.isArray(ring)) return [];
+  const pts = [];
+  for (const p of ring) {
+    if (!Array.isArray(p) || p.length < 2) return [];
+    const lon = numOrNull(p[0]), lat = numOrNull(p[1]);
+    if (lat === null || lon === null || Math.abs(lat) > 90 ||
+        Math.abs(lon) > 180) return [];
+    pts.push([lat, lon]);
+  }
+  if (pts.length > 1) {
+    const a = pts[0], b = pts[pts.length - 1];
+    if (Math.abs(a[0] - b[0]) < 1e-9 && Math.abs(a[1] - b[1]) < 1e-9)
+      pts.pop();
+  }
+  return pts.length >= 3 ? pts : [];
+}
+function geoJSONFromVertices(pts) {
+  const ring = pts.map(p => [Math.round(p[1] * 1e6) / 1e6,
+                             Math.round(p[0] * 1e6) / 1e6]);
+  if (ring.length) ring.push(ring[0].slice());  // close the ring
+  return {type: "Polygon", coordinates: [ring]};
+}
+function normalizeFence(f) {
+  if (!f || typeof f !== "object") return null;
+  const rules = (f.rules && typeof f.rules === "object") ? f.rules
+    : ((f.alert_rules && typeof f.alert_rules === "object")
+       ? f.alert_rules : {});
+  const strList = v => Array.isArray(v)
+    ? v.filter(x => typeof x === "string").slice(0, 40) : [];
+  return {
+    id: (typeof f.id === "string" || typeof f.id === "number") ? f.id : null,
+    name: String(f.name == null ? "" : f.name).slice(0, 80) || "(unnamed)",
+    geojson: f.geojson,
+    vertices: verticesFromGeoJSON(f.geojson),
+    rules: {classes: strList(rules.classes),
+            flags: strList(rules.flags), alert: !!rules.alert},
+    enabled: f.enabled !== false,
+    color: validColor(f.color || rules.color)
+  };
+}
+function fenceBody(f) {
+  return {name: f.name, geojson: geoJSONFromVertices(f.vertices),
+          rules: {classes: f.rules.classes.slice(),
+                  flags: f.rules.flags.slice(),
+                  alert: !!f.rules.alert},
+          enabled: !!f.enabled, color: validColor(f.color)};
+}
+function fenceRulesSummary(f) {
+  const bits = [];
+  if (!f.enabled) bits.push("off");
+  if (f.rules.alert) bits.push("webhook alert");
+  if (f.rules.flags.length) bits.push(f.rules.flags.join("+"));
+  if (f.rules.classes.length) bits.push(f.rules.classes.join(", "));
+  if (!f.vertices.length) bits.push("invalid geometry");
+  return bits.join(" · ");
+}
+function drawGeofences() {
+  geofenceLayer.clearLayers();
+  const box = $("lGeofences");
+  if (!featureOn("geofences") || (box && !box.checked)) return;
+  for (const f of geofences) {
+    if (!f.vertices.length) continue;
+    /* The fence open in the editor is drawn as the draft preview
+       instead, so vertex edits are what you see. */
+    if (fenceEditorOpen && fenceEditorId !== null &&
+        String(f.id) === String(fenceEditorId)) continue;
+    const poly = L.polygon(f.vertices, {
+      color: f.color, weight: 2,
+      opacity: f.enabled ? 0.95 : 0.45,
+      dashArray: f.enabled ? null : "6 5",
+      fillColor: f.color, fillOpacity: f.enabled ? 0.13 : 0.05,
+      interactive: !fenceMode
+    }).addTo(geofenceLayer);
+    poly.bindTooltip(esc(f.name) + (f.enabled ? "" : " (off)"),
+      {permanent: true, direction: "center",
+       className: "geofence-label", opacity: 0.92});
+    poly.on("click", () => { if (!fenceMode) openFenceEditor(f); });
+  }
+}
+function renderFenceList() {
+  const ul = $("geofenceList");
+  if (!ul) return;
+  ul.innerHTML = "";
+  if (!featureOn("geofences")) {
+    ul.appendChild(listItem("geofences are off on this server", null, "muted"));
+    return;
+  }
+  if (geofencesError) {
+    ul.appendChild(listItem("geofences unavailable — " + geofencesError,
+                            null, "muted"));
+    return;
+  }
+  if (!geofences.length) {
+    ul.appendChild(listItem("no geofences yet — draw one", null, "muted"));
+    return;
+  }
+  for (const f of geofences) {
+    const li = document.createElement("li");
+    li.className = "fence-row";
+    const sw = document.createElement("span");
+    sw.className = "fence-swatch"; sw.style.background = f.color;
+    const main = document.createElement("span");
+    main.className = "fence-main";
+    const name = document.createElement("span");
+    name.className = "fence-name"; name.textContent = f.name;
+    name.title = "Zoom to fence";
+    name.addEventListener("click", () => {
+      if (f.vertices.length)
+        map.fitBounds(L.latLngBounds(f.vertices).pad(0.15));
+    });
+    main.appendChild(name);
+    const summary = fenceRulesSummary(f);
+    if (summary) {
+      const meta = document.createElement("span");
+      meta.className = "muted"; meta.textContent = summary;
+      main.appendChild(meta);
+    }
+    const on = document.createElement("input");
+    on.type = "checkbox"; on.checked = f.enabled;
+    on.title = "Enabled (event detection)";
+    on.setAttribute("aria-label", "Enable geofence " + f.name);
+    on.addEventListener("change", () => toggleFenceEnabled(f, on));
+    const edit = document.createElement("button");
+    edit.type = "button"; edit.textContent = "Edit";
+    edit.addEventListener("click", () => openFenceEditor(f));
+    li.appendChild(sw); li.appendChild(main);
+    li.appendChild(on); li.appendChild(edit);
+    ul.appendChild(li);
+  }
+}
+async function refreshGeofences() {
+  if (!featureOn("geofences")) {
+    geofences = []; geofencesError = "";
+    renderFenceList(); drawGeofences();
+    return;
+  }
+  try {
+    const data = await getJSON("/api/geofences");
+    const list = Array.isArray(data) ? data
+      : (data && Array.isArray(data.geofences) ? data.geofences : null);
+    if (!list) throw new Error("unexpected response");
+    geofences = list.map(normalizeFence).filter(Boolean);
+    geofencesError = "";
+  } catch (e) {
+    geofences = [];
+    geofencesError = e.message || "request failed";
+  }
+  renderFenceList(); drawGeofences();
+}
+async function toggleFenceEnabled(f, box) {
+  if (f.id === null || fenceBusy) { box.checked = f.enabled; return; }
+  fenceBusy = true; box.disabled = true;
+  const want = box.checked;
+  try {
+    await apiJSON("PUT", "/api/geofences/" + encodeURIComponent(f.id),
+                  fenceBody(Object.assign({}, f, {enabled: want})));
+    f.enabled = want;
+    if (fenceEditorOpen && String(fenceEditorId) === String(f.id))
+      $("gfEnabled").checked = want;
+    $("gfMsg").textContent = "";
+  } catch (e) {
+    box.checked = f.enabled;
+    $("gfMsg").textContent = "update failed: " + e.message;
+  } finally {
+    fenceBusy = false; box.disabled = false;
+    renderFenceList(); drawGeofences(); renderDraft();
+  }
+}
+/* ----- draft polygon: drawing + vertex editing (hand-rolled) ----- */
+function draftColor() { return validColor($("gfColor") && $("gfColor").value); }
+function renderDraft() {
+  drawLayer.clearLayers();
+  const bar = $("drawBar");
+  if (bar) {
+    bar.classList.toggle("on", !!fenceMode);
+    if (fenceMode)
+      $("drawText").textContent =
+        (fenceMode === "draw"
+          ? "Drawing: click the map to add vertices (" +
+            fenceVertices.length + " so far). Enter/Finish at 3+, Esc cancels."
+          : "Editing vertices: drag to move, click the map to insert, " +
+            "right-click (or Shift-click) a vertex to delete it.");
+  }
+  if (!fenceEditorOpen || !fenceVertices.length) return;
+  const color = draftColor();
+  if (fenceVertices.length >= 3)
+    L.polygon(fenceVertices, {color: color, weight: 2, dashArray: "4 3",
+      fillColor: color, fillOpacity: 0.16,
+      interactive: false}).addTo(drawLayer);
+  else if (fenceVertices.length === 2)
+    L.polyline(fenceVertices, {color: color, weight: 2, dashArray: "4 3",
+      interactive: false}).addTo(drawLayer);
+  fenceVertices.forEach((p, i) => {
+    const mk = L.marker(p, {
+      draggable: fenceMode === "vertices",
+      keyboard: false,
+      icon: L.divIcon({className: "vertex-icon",
+        html: '<div class="vertex-dot"></div>',
+        iconSize: [14, 14], iconAnchor: [7, 7]})
+    }).addTo(drawLayer);
+    mk.on("drag", () => {
+      const ll = mk.getLatLng();
+      fenceVertices[i] = [ll.lat, normLon(ll.lng)];
+      /* redraw only the preview shape, not the markers (that would
+         kill the drag in progress) */
+      drawLayer.eachLayer(l => {
+        if (l.setLatLngs) l.setLatLngs(fenceVertices);
+      });
+    });
+    mk.on("dragend", renderDraft);
+    const del = ev => {
+      if (fenceMode !== "vertices") return;
+      if (ev.originalEvent) {
+        ev.originalEvent.preventDefault();
+        ev.originalEvent.stopPropagation();
+      }
+      if (fenceVertices.length <= 3) {
+        $("gfMsg").textContent = "a fence needs at least 3 vertices";
+        return;
+      }
+      fenceVertices.splice(i, 1);
+      renderDraft();
+    };
+    mk.on("contextmenu", del);
+    mk.on("click", ev => {
+      if (ev.originalEvent && ev.originalEvent.shiftKey) del(ev);
+    });
+  });
+}
+function setFenceMode(mode) {
+  fenceMode = mode;
+  if (map.doubleClickZoom) {
+    if (mode) map.doubleClickZoom.disable();
+    else map.doubleClickZoom.enable();
+  }
+  document.body.classList.toggle("drawing-fence", !!mode);
+  drawGeofences();   // fence polygons go non-interactive while drawing
+  renderDraft();
+}
+function startDrawing(redraw) {
+  if (!featureOn("geofences")) return;
+  if (!fenceEditorOpen) openFenceEditor(null);
+  fenceDrawSnapshot = fenceVertices.slice();
+  if (redraw) fenceVertices = [];
+  $("gfMsg").textContent = "";
+  /* On a phone the editor is a bottom sheet over the map: collapse
+     it so the whole map is tappable; the draw bar carries
+     Finish/Undo/Cancel. */
+  if (window.innerWidth <= 700) {
+    $("panel").classList.add("collapsed"); syncPanelToggle();
+  }
+  setFenceMode("draw");
+}
+function finishDrawing() {
+  if (!fenceMode) return;
+  /* a double-click finish adds the last point twice */
+  while (fenceVertices.length > 1) {
+    const a = fenceVertices[fenceVertices.length - 1];
+    const b = fenceVertices[fenceVertices.length - 2];
+    if (Math.abs(a[0] - b[0]) < 1e-7 && Math.abs(a[1] - b[1]) < 1e-7)
+      fenceVertices.pop();
+    else break;
+  }
+  if (fenceVertices.length < 3) {
+    $("gfMsg").textContent = "add at least 3 vertices first";
+    return;
+  }
+  fenceDrawSnapshot = null;
+  setFenceMode(null);
+  if (window.innerWidth <= 700) togglePanel(false);
+  $("geofenceSection").open = true;
+  const name = $("gfName");
+  if (name && !name.value.trim()) name.focus();
+  renderDraft();
+}
+function cancelDrawing() {
+  if (!fenceMode) return;
+  if (fenceDrawSnapshot) fenceVertices = fenceDrawSnapshot;
+  fenceDrawSnapshot = null;
+  setFenceMode(null);
+  renderDraft();
+}
+function undoVertex() {
+  if (fenceMode !== "draw" || !fenceVertices.length) return;
+  fenceVertices.pop();
+  renderDraft();
+}
+function insertVertexNearest(lat, lon) {
+  /* Insert on the nearest edge so editing a shape does not append a
+     spike across the polygon. Distances in degrees, lon scaled. */
+  const cosLat = Math.max(0.2, Math.cos(lat * Math.PI / 180));
+  let best = fenceVertices.length, bestD = Infinity;
+  for (let i = 0; i < fenceVertices.length; i++) {
+    const a = fenceVertices[i];
+    const b = fenceVertices[(i + 1) % fenceVertices.length];
+    const ax = a[1] * cosLat, ay = a[0];
+    const bx = b[1] * cosLat, by = b[0];
+    const px = lon * cosLat, py = lat;
+    const dx = bx - ax, dy = by - ay;
+    const len2 = dx * dx + dy * dy;
+    let t = len2 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0;
+    t = Math.min(1, Math.max(0, t));
+    const ex = ax + t * dx - px, ey = ay + t * dy - py;
+    const d = ex * ex + ey * ey;
+    if (d < bestD) { bestD = d; best = i + 1; }
+  }
+  fenceVertices.splice(best, 0, [lat, lon]);
+}
+function polygonProblem(pts) {
+  if (pts.length < 3) return "draw a polygon (at least 3 vertices) first";
+  let area = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    area += a[1] * b[0] - b[1] * a[0];
+  }
+  const segInt = (p1, p2, p3, p4) => {
+    const d = (a, b, c) =>
+      (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    const d1 = d(p3, p4, p1), d2 = d(p3, p4, p2);
+    const d3 = d(p1, p2, p3), d4 = d(p1, p2, p4);
+    return ((d1 > 0) !== (d2 > 0)) && ((d3 > 0) !== (d4 > 0));
+  };
+  for (let i = 0; i < pts.length; i++) {
+    for (let j = i + 1; j < pts.length; j++) {
+      if (j === i + 1 || (i === 0 && j === pts.length - 1)) continue;
+      if (segInt(pts[i], pts[(i + 1) % pts.length],
+                 pts[j], pts[(j + 1) % pts.length]))
+        return "polygon edges cross each other — fix the shape first";
+    }
+  }
+  if (Math.abs(area) < 1e-12) return "polygon has no area (points in a line?)";
+  return "";
+}
+/* ----- fence editor form ----- */
+function buildFenceRuleBoxes() {
+  const flagWrap = $("gfFlags"), classWrap = $("gfClasses");
+  if (!flagWrap || flagWrap.children.length) return;
+  for (const [id, label] of GEOFENCE_FLAGS) {
+    const lab = document.createElement("label");
+    lab.className = "inline";
+    const cb = document.createElement("input");
+    cb.type = "checkbox"; cb.className = "gf-flag"; cb.value = id;
+    lab.appendChild(cb);
+    lab.appendChild(document.createTextNode(" " + label));
+    flagWrap.appendChild(lab);
+  }
+  for (const [id, label] of AIRCRAFT_CLASSES) {
+    if (FLAG_CLASS_IDS.includes(id)) continue;  // those are flags above
+    const lab = document.createElement("label");
+    lab.className = "inline";
+    const cb = document.createElement("input");
+    cb.type = "checkbox"; cb.className = "gf-class"; cb.value = id;
+    lab.appendChild(cb);
+    lab.appendChild(document.createTextNode(" " + label));
+    classWrap.appendChild(lab);
+  }
+}
+function setRuleBoxes(cls, boxes) {
+  const want = new Set(cls);
+  for (const cb of document.querySelectorAll(boxes))
+    cb.checked = want.has(cb.value);
+}
+function readRuleBoxes(boxes) {
+  return [...document.querySelectorAll(boxes)]
+    .filter(cb => cb.checked).map(cb => cb.value);
+}
+function openFenceEditor(f) {
+  buildFenceRuleBoxes();
+  if (fenceMode) cancelDrawing();
+  fenceEditorOpen = true;
+  fenceEditorId = f ? f.id : null;
+  fenceVertices = f ? f.vertices.map(p => p.slice()) : [];
+  $("gfEditorTitle").textContent = f ? "Edit geofence" : "New geofence";
+  $("gfName").value = f ? f.name : "";
+  $("gfColor").value = f ? f.color : "#ff9100";
+  $("gfEnabled").checked = f ? f.enabled : true;
+  $("gfAlert").checked = f ? !!f.rules.alert : false;
+  setRuleBoxes(f ? f.rules.flags : [], ".gf-flag");
+  setRuleBoxes(f ? f.rules.classes : [], ".gf-class");
+  $("gfDelete").style.display = (f && f.id !== null) ? "" : "none";
+  $("gfSave").textContent = f ? "Save changes" : "Create geofence";
+  $("gfMsg").textContent = (f && !f.vertices.length)
+    ? "this fence has no usable geometry — redraw it" : "";
+  $("gfEditor").style.display = "";
+  togglePanel(false);
+  $("geofenceSection").open = true;
+  drawGeofences(); renderDraft();
+}
+function closeFenceEditor() {
+  if (fenceMode) cancelDrawing();
+  fenceEditorOpen = false;
+  fenceEditorId = null;
+  fenceVertices = [];
+  $("gfEditor").style.display = "none";
+  drawGeofences(); renderDraft();
+}
+async function saveFence() {
+  if (fenceBusy) return;
+  if (fenceMode) finishDrawing();
+  if (fenceMode) return;  // finish refused (too few vertices)
+  const name = $("gfName").value.trim().slice(0, 80);
+  if (!name) { $("gfMsg").textContent = "name the fence first"; return; }
+  const problem = polygonProblem(fenceVertices);
+  if (problem) { $("gfMsg").textContent = problem; return; }
+  const body = fenceBody({
+    name: name, vertices: fenceVertices,
+    rules: {classes: readRuleBoxes(".gf-class"),
+            flags: readRuleBoxes(".gf-flag"),
+            alert: $("gfAlert").checked},
+    enabled: $("gfEnabled").checked, color: draftColor()});
+  fenceBusy = true;
+  $("gfSave").disabled = true;
+  try {
+    if (fenceEditorId === null)
+      await apiJSON("POST", "/api/geofences", body);
+    else
+      await apiJSON("PUT",
+        "/api/geofences/" + encodeURIComponent(fenceEditorId), body);
+    closeFenceEditor();
+    await refreshGeofences();
+    $("gfMsg").textContent = "saved “" + name + "”";
+  } catch (e) {
+    $("gfMsg").textContent = "save failed: " + e.message;
+  } finally {
+    fenceBusy = false;
+    $("gfSave").disabled = false;
+  }
+}
+async function deleteFence() {
+  if (fenceBusy || fenceEditorId === null) return;
+  const name = $("gfName").value.trim() || "this fence";
+  if (!window.confirm("Delete geofence “" + name + "”?")) return;
+  fenceBusy = true;
+  $("gfDelete").disabled = true;
+  try {
+    await apiJSON("DELETE",
+      "/api/geofences/" + encodeURIComponent(fenceEditorId));
+    closeFenceEditor();
+    await refreshGeofences();
+    $("gfMsg").textContent = "deleted “" + name + "”";
+  } catch (e) {
+    $("gfMsg").textContent = "delete failed: " + e.message;
+  } finally {
+    fenceBusy = false;
+    $("gfDelete").disabled = false;
+  }
+}
+function openGeofenceManager() {
+  togglePanel(false);
+  const sect = $("geofenceSection");
+  sect.open = true;
+  sect.scrollIntoView({block: "nearest"});
+  refreshGeofences();
+}
+
+/* ---------- event log (right Info panel) ---------- */
+let eventSeq = 0;
+let eventHexTimer = null;
+function eventTsMs(ts) {
+  if (typeof ts === "number" && isFinite(ts))
+    return ts > 1e12 ? ts : ts * 1000;
+  if (typeof ts === "string") {
+    const n = Number(ts);
+    if (isFinite(n) && n > 0) return n > 1e12 ? n : n * 1000;
+    const d = Date.parse(ts);
+    return isNaN(d) ? null : d;
+  }
+  return null;
+}
+function eventKindLabel(kind) {
+  return String(kind || "event").replace(/[_-]+/g, " ");
+}
+function ensureEventKindOption(kind) {
+  const sel = $("evKind");
+  if (!sel || !kind) return;
+  if ([...sel.options].some(o => o.value === kind)) return;
+  const opt = document.createElement("option");
+  opt.value = kind; opt.textContent = eventKindLabel(kind);
+  sel.appendChild(opt);
+}
+function eventDetails(ev) {
+  return (ev.details && typeof ev.details === "object") ? ev.details : {};
+}
+function gotoEvent(ev) {
+  const hex = String(ev.hex || "").trim();
+  let entry = null;
+  if (hex) {
+    entry = entries.get(hex) || entries.get(hex.toLowerCase()) ||
+            entries.get(hex.toUpperCase()) || null;
+    if (!entry)
+      for (const [h, e] of entries)
+        if (String(h).toLowerCase() === hex.toLowerCase()) { entry = e; break; }
+  }
+  if (entry) { eventLayer.clearLayers(); findAndFollow(entry.ac); return; }
+  const lat = numOrNull(ev.lat), lon = numOrNull(ev.lon);
+  if (lat !== null && lon !== null &&
+      Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+    map.setView([lat, lon], Math.max(map.getZoom(), 9));
+    eventLayer.clearLayers();
+    const d = eventDetails(ev);
+    const label = String(d.flight || d.callsign || ev.flight ||
+                         hex || "event");
+    L.circleMarker([lat, lon], {radius: 9, color: "#ff9100", weight: 2,
+      fillColor: "#ff9100", fillOpacity: 0.25})
+      .bindTooltip(esc(eventKindLabel(ev.kind)) + " · " + esc(label),
+                   {permanent: true, direction: "top", opacity: 0.92})
+      .addTo(eventLayer);
+  }
+  if (hex) {
+    /* not loaded (outside bbox / gone): select it so it opens if it
+       reappears, same as gotoAircraft */
+    setFollow(hex.toLowerCase());
+    showSelectedTrail(hex.toLowerCase());
+    setPendingSelected(hex.toLowerCase());
+  }
+}
+async function refreshEvents() {
+  const ul = $("eventsList");
+  if (!ul) return;
+  if (!featureOn("events")) {
+    ul.innerHTML = "";
+    ul.appendChild(listItem("event log is off on this server", null, "muted"));
+    return;
+  }
+  const seq = ++eventSeq;
+  const p = new URLSearchParams();
+  const kind = $("evKind").value, hex = $("evHex").value.trim();
+  if (kind) p.set("kind", kind);
+  if (hex) p.set("hex", hex.replace(/^~/, ""));
+  p.set("limit", "100");
+  try {
+    const data = await getJSON("/api/events?" + p.toString());
+    if (seq !== eventSeq) return;  // a newer filter already asked
+    const events = Array.isArray(data) ? data
+      : (data && Array.isArray(data.events) ? data.events : null);
+    if (!events) throw new Error("unexpected response");
+    ul.innerHTML = "";
+    if (!events.length) {
+      ul.appendChild(listItem("no events match", null, "muted"));
+      return;
+    }
+    for (const ev of events.slice(0, 100)) {
+      if (!ev || typeof ev !== "object") continue;
+      ensureEventKindOption(typeof ev.kind === "string" ? ev.kind : "");
+      const d = eventDetails(ev);
+      const ms = eventTsMs(ev.ts);
+      const when = ms === null ? "—"
+        : new Date(ms).toLocaleString([], {month: "short", day: "numeric",
+            hour: "2-digit", minute: "2-digit", second: "2-digit"});
+      const who = String(d.flight || d.callsign || ev.flight ||
+                         ev.callsign || ev.hex || "");
+      const fence = String(ev.geofence_name || d.geofence_name || "");
+      const li = document.createElement("li");
+      li.className = "event-row";
+      const top = document.createElement("span");
+      top.textContent = when + " · " + eventKindLabel(ev.kind) +
+        (who ? " · " + who : "");
+      li.appendChild(top);
+      const bits = [];
+      if (ev.hex) bits.push(String(ev.hex).toUpperCase());
+      if (fence) bits.push(fence);
+      const msg = d.message || d.rule || ev.message;
+      if (typeof msg === "string" && msg) bits.push(msg);
+      if (bits.length) {
+        const meta = document.createElement("span");
+        meta.className = "muted"; meta.textContent = bits.join(" · ");
+        li.appendChild(meta);
+      }
+      if (ms !== null) li.title = new Date(ms).toISOString();
+      li.addEventListener("click", () => gotoEvent(ev));
+      ul.appendChild(li);
+    }
+    if (!ul.children.length)
+      ul.appendChild(listItem("no events match", null, "muted"));
+  } catch (e) {
+    if (seq !== eventSeq) return;
+    ul.innerHTML = "";
+    ul.appendChild(listItem("events unavailable — " + e.message,
+                            null, "muted"));
+  }
+}
+function openEventLog() {
+  $("infoPanel").classList.remove("collapsed");
+  syncRightDock(); saveState();
+  const sect = $("eventsSection");
+  sect.open = true;
+  sect.scrollIntoView({block: "nearest"});
+  refreshEvents();
+}
+
+/* ---------- storage status (Stats section) ---------- */
+function fmtBytes(v) {
+  const n = numOrNull(v);
+  if (n === null) return null;
+  if (n < 1024) return n + " B";
+  const units = ["KB", "MB", "GB", "TB"];
+  let x = n / 1024, i = 0;
+  while (x >= 1024 && i < units.length - 1) { x /= 1024; i++; }
+  return x.toFixed(x >= 100 ? 0 : 1) + " " + units[i];
+}
+function storageHealth(o) {
+  if (!o || typeof o !== "object") return "not reported";
+  if (o.enabled === false) return "disabled";
+  if (typeof o.status === "string" && o.status) return o.status;
+  if (o.ok === true || o.healthy === true) return "ok";
+  if (o.ok === false || o.healthy === false) return "down";
+  if (o.enabled === true) return "enabled";
+  return "unknown";
+}
+function storageLine(label, o, extraKeys) {
+  const bits = [storageHealth(o)];
+  if (o && typeof o === "object") {
+    const rows = numOrNull(o.rows != null ? o.rows
+      : (o.count != null ? o.count : o.records));
+    if (rows !== null) bits.push(rows.toLocaleString() + " rows");
+    const bytes = fmtBytes(o.bytes != null ? o.bytes
+      : (o.size_bytes != null ? o.size_bytes : o.disk_bytes));
+    if (bytes) bits.push(bytes);
+    const files = numOrNull(o.files != null ? o.files : o.file_count);
+    if (files !== null) bits.push(files.toLocaleString() + " files");
+    for (const k of extraKeys || []) {
+      const v = numOrNull(o[k]);
+      if (v !== null) bits.push(v.toLocaleString() + " " + k);
+    }
+    if (typeof o.error === "string" && o.error) bits.push(o.error);
+  }
+  return label + ": " + bits.join(" · ");
+}
+async function refreshStorage() {
+  const box = $("storageBox");
+  if (!box) return;
+  if (!featureOn("storage")) {
+    box.textContent = "storage status is off on this server";
+    return;
+  }
+  try {
+    const s = await getJSON("/api/storage");
+    if (!s || typeof s !== "object") throw new Error("unexpected response");
+    const q = s.questdb || s.hot || {};
+    const retention = numOrNull(s.hot_retention_days != null
+      ? s.hot_retention_days
+      : (q.retention_days != null ? q.retention_days
+         : q.hot_retention_days));
+    const lines = [
+      storageLine("hot (QuestDB)", q) +
+        (retention !== null ? " · retention " + retention + " d" : ""),
+      storageLine("postgres", s.postgres || s.reference,
+                  ["geofences", "events"]),
+      storageLine("cold (Parquet)", s.cold)
+    ];
+    box.innerHTML = "";
+    lines.forEach((line, i) => {
+      if (i) box.appendChild(document.createElement("br"));
+      box.appendChild(document.createTextNode(line));
+    });
+  } catch (e) {
+    box.textContent = "storage status unavailable — " + e.message;
+  }
+}
+
+/* ----- wiring: geofences / events / storage ----- */
+function wireGeofenceEvents() {
+  buildFenceRuleBoxes();
+  $("lGeofences").addEventListener("change", () => {
+    drawGeofences(); saveState();
+  });
+  $("gfNew").addEventListener("click", () => {
+    openFenceEditor(null);
+    startDrawing(false);
+  });
+  $("gfRefresh").addEventListener("click", refreshGeofences);
+  $("gfDraw").addEventListener("click", () => startDrawing(true));
+  $("gfVertices").addEventListener("click", () => {
+    if (fenceVertices.length < 3) {
+      $("gfMsg").textContent = "draw a polygon first";
+      return;
+    }
+    fenceDrawSnapshot = fenceVertices.map(p => p.slice());
+    if (window.innerWidth <= 700) {
+      $("panel").classList.add("collapsed"); syncPanelToggle();
+    }
+    setFenceMode("vertices");
+  });
+  $("gfFinish").addEventListener("click", finishDrawing);
+  $("gfUndo").addEventListener("click", undoVertex);
+  $("gfSave").addEventListener("click", saveFence);
+  $("gfDelete").addEventListener("click", deleteFence);
+  $("gfCancel").addEventListener("click", closeFenceEditor);
+  $("gfColor").addEventListener("input", renderDraft);
+  $("drawFinish").addEventListener("click", finishDrawing);
+  $("drawUndo").addEventListener("click", undoVertex);
+  $("drawCancel").addEventListener("click", cancelDrawing);
+  map.on("click", ev => {
+    if (!fenceMode) return;
+    const lat = ev.latlng.lat, lon = normLon(ev.latlng.lng);
+    if (Math.abs(lat) > 90) return;
+    if (fenceMode === "vertices" && fenceVertices.length >= 3)
+      insertVertexNearest(lat, lon);
+    else {
+      const last = fenceVertices[fenceVertices.length - 1];
+      if (last && Math.abs(last[0] - lat) < 1e-7 &&
+          Math.abs(last[1] - lon) < 1e-7) return;  // dblclick twin
+      fenceVertices.push([lat, lon]);
+    }
+    renderDraft();
+  });
+  map.on("dblclick", () => { if (fenceMode === "draw") finishDrawing(); });
+  $("evKind").addEventListener("change", refreshEvents);
+  $("evHex").addEventListener("input", () => {
+    clearTimeout(eventHexTimer);
+    eventHexTimer = setTimeout(refreshEvents, 400);
+  });
+  $("evHex").addEventListener("keydown", ev => {
+    if (ev.key === "Enter") { clearTimeout(eventHexTimer); refreshEvents(); }
+  });
+  $("evRefresh").addEventListener("click", refreshEvents);
+  $("storageRefresh").addEventListener("click", refreshStorage);
+  const evSect = $("eventsSection");
+  if (evSect) evSect.addEventListener("toggle", () => {
+    if (evSect.open) refreshEvents();
+  });
+  const stSect = $("statsSection");
+  if (stSect) stSect.addEventListener("toggle", () => {
+    if (stSect.open) refreshStorage();
+  });
+  /* auto-refresh the log only while it is actually on screen */
+  setInterval(() => {
+    if (sectionOpen("eventsSection") &&
+        !$("infoPanel").classList.contains("collapsed") &&
+        featureOn("events"))
+      refreshEvents();
+  }, 15000);
+  setInterval(() => { if (featureOn("storage")) refreshStorage(); }, 60000);
+}
+
 /* ----- keyboard shortcuts + command palette + help ----- */
 function toggleCheckbox(id) {
   const el = $(id); if (!el || el.disabled) return;
@@ -3612,6 +4546,12 @@ function paletteActions() {
     {label: "Toggle labels  (l)", run: () => toggleCheckbox("lLabels")},
     {label: "Toggle receiver rings  (r)", run: () => toggleCheckbox("lRings")},
     {label: "Toggle corridors", run: () => toggleCheckbox("lCorridors")},
+    {label: "Toggle geofences layer  (g)", run: () => toggleCheckbox("lGeofences")},
+    {label: "Draw new geofence  (Shift+G)", run: () => { openFenceEditor(null); startDrawing(false); }},
+    {label: "Open geofence manager", run: openGeofenceManager},
+    {label: "Open event log  (v)", run: openEventLog},
+    {label: "Refresh events", run: refreshEvents},
+    {label: "Refresh storage status", run: refreshStorage},
     {label: "Toggle prediction cone", run: () => toggleCheckbox("lPrediction")},
     {label: "Toggle METAR", run: () => toggleCheckbox("lMetar")},
     {label: "Toggle terminator", run: () => toggleCheckbox("lTerminator")},
@@ -3682,6 +4622,7 @@ document.addEventListener("keydown", ev => {
   if ((ev.ctrlKey || ev.metaKey) && String(ev.key).toLowerCase() === "k") {
     ev.preventDefault(); togglePalette(); return;
   }
+  if (ev.key === "Escape" && fenceMode) { cancelDrawing(); return; }
   if (ev.key === "Escape") { togglePalette(false); toggleHelp(false);
     setMenuOpen("filters", false); setMenuOpen("layers", false);
     closeAircraftDetail(); return; }
@@ -3694,6 +4635,8 @@ document.addEventListener("keydown", ev => {
     return;
   }
   if (typing || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+  if (fenceMode && ev.key === "Enter") { ev.preventDefault(); finishDrawing(); return; }
+  if (fenceMode && ev.key === "Backspace") { ev.preventDefault(); undoVertex(); return; }
   switch (ev.key) {
     case "/": ev.preventDefault();
       togglePanel(false); $("searchBox").focus(); break;
@@ -3703,6 +4646,14 @@ document.addEventListener("keydown", ev => {
     case "t": toggleCheckbox("lTrails"); break;
     case "l": toggleCheckbox("lLabels"); break;
     case "r": toggleCheckbox("lRings"); break;
+    case "g": toggleCheckbox("lGeofences"); break;
+    case "G": openFenceEditor(null); startDrawing(false); break;
+    case "v":
+      if (sectionOpen("eventsSection") &&
+          !$("infoPanel").classList.contains("collapsed"))
+        $("eventsSection").open = false;
+      else openEventLog();
+      break;
     case "f": toggleMenu("filters"); break;
     case "y": toggleMenu("layers"); break;
     case "?": toggleHelp(); break;
@@ -3711,6 +4662,7 @@ document.addEventListener("keydown", ev => {
 
 /* ----- wiring for the new sections ----- */
 function wireNewSections() {
+  wireGeofenceEvents();
   $("railFilters").addEventListener("click", () => toggleMenu("filters"));
   $("railLayers").addEventListener("click", () => toggleMenu("layers"));
   $("filtersClose").addEventListener("click", () => setMenuOpen("filters", false));
@@ -3804,6 +4756,21 @@ function applyFeatures() {
   }
   if (f.plane_alert === false && classBoxes["plane-alert"])
     classBoxes["plane-alert"].disabled = true;
+  /* geofences/events/storage: feature-off disables the controls and
+     clears the layer; the sections themselves say "off" (their
+     loaders check featureOn), and a restored-on layer preference is
+     kept for if the feature returns. */
+  $("lGeofences").disabled = !featureOn("geofences");
+  $("gfNew").disabled = !featureOn("geofences");
+  $("gfRefresh").disabled = !featureOn("geofences");
+  if (!featureOn("geofences")) {
+    if (fenceMode) cancelDrawing();
+    geofenceLayer.clearLayers(); drawLayer.clearLayers();
+  }
+  $("evKind").disabled = !featureOn("events");
+  $("evHex").disabled = !featureOn("events");
+  $("evRefresh").disabled = !featureOn("events");
+  $("storageRefresh").disabled = !featureOn("storage");
 }
 async function init() {
   loadIcons();
@@ -3850,6 +4817,9 @@ async function init() {
   drawTerminator();
   refreshTrails(); refreshMetar(); refreshHeatmap();
   updateNearest();
+  refreshGeofences();
+  if (sectionOpen("eventsSection") || !featureOn("events")) refreshEvents();
+  refreshStorage();
   refreshStats();  setInterval(refreshStats, 10000);
   refreshAlerts(); setInterval(refreshAlerts, 15000);
   setInterval(refreshAircraft, 5000);

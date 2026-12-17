@@ -86,14 +86,23 @@ class, military, source, receiver`
 
 ### Phase 0 — schema + compose
 
+Status: infra done 2026-12-16 (schema code with storage layer).
+
 - Add `questdb` and `postgis` compose services (profiles, off by
   default initially), volumes under `FLIGHT_MAP_STORE`, healthchecks,
   resource limits.
+  - As implemented: default-on instead of profile-gated, no host
+    ports published, no `service_healthy` dependency (globalmap
+    degrades gracefully), `POSTGRES_PASSWORD` required but unset
+    only crash-loops postgis rather than breaking compose for
+    existing installs. Rationale in README/compose comments.
 - Env: `HOT_RETENTION_DAYS=14`, `QUESTDB_ILP_ADDR`, `POSTGRES_DSN`,
   `COLD_DIR`, plus per-layer enable flags.
 - Shared position schema as above.
 
 ### Phase 1 — hot ingest
+
+Status: implementation in progress (coordinator to finalize).
 
 - Recorder writes ILP to QuestDB; SQLite recorder continues in
   parallel.
@@ -104,6 +113,8 @@ class, military, source, receiver`
 
 ### Phase 2 — cold compaction + read routing
 
+Status: implementation in progress (coordinator to finalize).
+
 - Scheduled job exports QuestDB partitions older than
   `HOT_RETENTION_DAYS` to Parquet (partitioned `date=/class=`),
   verifies row counts, drops hot partitions.
@@ -112,12 +123,16 @@ class, military, source, receiver`
 
 ### Phase 3 — reference/spatial
 
+Status: implementation in progress (coordinator to finalize).
+
 - Postgres schema: registry, airports, geofences, events.
 - Detector writes events (interesting, pass, emergency,
   geofence-entry); UI for geofences and event-log queries.
 - Scope depends on the geofences/events decision below.
 
 ### Phase 4 — cutover
+
+Status: implementation in progress (coordinator to finalize).
 
 - Flip reads to the new stack behind an env flag; soak.
 - Retire SQLite history, keeping a fallback flag for one release.
