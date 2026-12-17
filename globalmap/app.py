@@ -1310,6 +1310,168 @@ class History:
                  "military": bool(r[7]), "squawk": r[8] or "",
                  "gs": r[9], "t": r[10] or ""} for r in rows]
 
+    def _positions_where(self, bbox=None, frm=None, to=None,
+                         hex_id=None, kind=None):
+        clauses, args = [], []
+        if frm is not None:
+            clauses.append("ts >= ?"); args.append(frm)
+        if to is not None:
+            clauses.append("ts <= ?"); args.append(to)
+        if hex_id:
+            clauses.append("hex = ?"); args.append(str(hex_id).lower())
+        if kind == "military":
+            clauses.append("military = 1")
+        elif kind == "emergency":
+            clauses.append("squawk IN ('7500','7600','7700')")
+        elif kind not in (None, "all"):
+            raise ValueError("kind")
+        if bbox:
+            clauses.append("lat BETWEEN ? AND ?")
+            args += [bbox[0], bbox[2]]
+            if bbox[1] <= bbox[3]:
+                clauses.append("lon BETWEEN ? AND ?")
+                args += [bbox[1], bbox[3]]
+            else:
+                clauses.append("(lon >= ? OR lon <= ?)")
+                args += [bbox[1], bbox[3]]
+        return clauses, args
+
+    def count(self, bbox=None, frm=None, to=None, hex_id=None,
+              kind=None):
+        if not self.enabled:
+            return 0
+        clauses, args = self._positions_where(bbox, frm, to, hex_id,
+                                              kind)
+        sql = "SELECT COUNT(*) FROM positions"
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        return self._reader().execute(sql, args).fetchone()[0]
+
+    @staticmethod
+    def _point_rows(rows):
+        return [{"ts": r[0], "hex": r[1], "lat": r[2], "lon": r[3],
+                 "alt": r[4], "flight": r[5], "source": r[6],
+                 "military": bool(r[7]), "squawk": r[8] or "",
+                 "gs": r[9], "t": r[10] or ""} for r in rows]
+
+    def history_result(self, bbox=None, frm=None, to=None,
+                       hex_id=None, limit=5000, sampled=False,
+                       bucket_origin=None, bucket_width=None,
+                       bucket_count=None, per_bucket=None,
+                       stride=None, known_count=None):
+        """{rows, count, truncated, sampled, error} for SQLite.
+
+        Sampled mode spans the whole window: time-bucketed (at
+        most per_bucket aircraft, first point per hex, per bucket)
+        for multi-aircraft playback, or stride-sampled in time
+        order for a single hex. Unsampled is oldest-first capped
+        at limit. truncated always says whether count exceeded
+        the cap, sampled whether sampling actually happened."""
+        out = {"rows": [], "count": 0, "truncated": False,
+               "sampled": False, "error": None}
+        if not self.enabled:
+            out["error"] = "history disabled"
+            return out
+        limit = max(1, int(limit))
+        try:
+            count = self.count(bbox, frm, to, hex_id) \
+                if known_count is None else int(known_count)
+        except Exception as exc:
+            out["error"] = str(exc)
+            return out
+        out["count"] = count
+        out["truncated"] = count > limit
+        if count == 0:
+            return out
+        clauses, args = self._positions_where(bbox, frm, to, hex_id)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        cols = ("ts,hex,lat,lon,alt,flight,source,military,"
+                "squawk,gs,type")
+        try:
+            if sampled and count > limit and bucket_width \
+                    and _finite_number(bucket_width) \
+                    and bucket_width > 0 and per_bucket:
+                origin = float(bucket_origin if bucket_origin
+                               is not None else (frm or 0))
+                buckets = max(1, int(bucket_count or 1))
+                sql = ("WITH base AS (SELECT " + cols + ","
+                       " MIN(CAST((ts - ?) / ? AS INTEGER), ?)"
+                       " AS bucket FROM positions" + where + "),"
+                       " per_hex AS (SELECT *, ROW_NUMBER() OVER"
+                       " (PARTITION BY bucket, hex ORDER BY ts)"
+                       " AS rn1 FROM base),"
+                       " ranked AS (SELECT *, ROW_NUMBER() OVER"
+                       " (PARTITION BY bucket ORDER BY hex, ts)"
+                       " AS rn2 FROM per_hex WHERE rn1 = 1)"
+                       " SELECT " + cols + " FROM ranked"
+                       " WHERE rn2 <= ? ORDER BY ts, hex LIMIT ?")
+                rows = self._reader().execute(
+                    sql, [origin, float(bucket_width), buckets - 1]
+                    + args + [max(1, int(per_bucket)), limit]
+                ).fetchall()
+                out["sampled"] = True
+            elif sampled and count > limit and stride \
+                    and int(stride) > 1:
+                sql = ("WITH base AS (SELECT " + cols
+                       + " FROM positions" + where + "),"
+                       " ranked AS (SELECT *, ROW_NUMBER() OVER"
+                       " (ORDER BY ts, hex) AS rn,"
+                       " COUNT(*) OVER () AS total FROM base)"
+                       " SELECT " + cols + " FROM ranked"
+                       " WHERE (rn - 1) % ? = 0 OR rn = total"
+                       " ORDER BY ts, hex LIMIT ?")
+                rows = self._reader().execute(
+                    sql, args + [int(stride), limit + 1]).fetchall()
+                out["sampled"] = True
+                if len(rows) > limit:
+                    rows = rows[:limit - 1] + rows[-1:]
+            else:
+                rows = self._reader().execute(
+                    "SELECT " + cols + " FROM positions" + where
+                    + " ORDER BY ts, hex LIMIT ?",
+                    args + [limit]).fetchall()
+        except sqlite3.OperationalError:
+            # Pre-window-function SQLite (or a locked/corrupt DB
+            # surfacing as OperationalError): bucketed sampling
+            # via per-bucket queries still spans the window;
+            # anything else re-raises as an error result.
+            if not (sampled and count > limit and bucket_width
+                    and per_bucket):
+                raise
+            origin = float(bucket_origin if bucket_origin
+                           is not None else (frm or 0))
+            buckets = max(1, int(bucket_count or 1))
+            rows = []
+            for i in range(buckets):
+                lo = origin + i * bucket_width
+                hi = lo + bucket_width
+                seg_lo = max(lo, frm) if frm is not None else lo
+                seg_hi = min(hi, to) if to is not None else hi
+                if seg_hi < seg_lo:
+                    continue
+                pts = self.query(bbox=bbox, frm=seg_lo, to=seg_hi,
+                                 hex_id=hex_id,
+                                 limit=int(per_bucket) * 4)
+                seen_hex = set()
+                kept = 0
+                for pt in pts:
+                    if pt["hex"] in seen_hex:
+                        continue
+                    seen_hex.add(pt["hex"])
+                    rows.append(pt)
+                    kept += 1
+                    if kept >= int(per_bucket):
+                        break
+            rows.sort(key=lambda r: (r["ts"], r["hex"]))
+            out["rows"] = rows[:limit]
+            out["sampled"] = True
+            return out
+        except Exception as exc:
+            out["error"] = str(exc)
+            return out
+        out["rows"] = self._point_rows(rows)
+        return out
+
     def heatmap(self, bbox=None, frm=None, to=None, cell=0.5,
                 kind="all"):
         if kind not in ("all", "military", "emergency"):
@@ -2273,82 +2435,486 @@ def _compact_hot_locked(now, cfg):
     return {"ok": True, "error": "", "days": done}
 
 
-def _routed_points(bbox, frm, to, limit, hex_id=None):
-    """Hot+cold history points, or None to fall back to SQLite.
+def _sample_plan(frm, to, limit, hex_id=None):
+    """Time-bucket parameters for sampled history/playback.
 
-    Fallback (None) when a needed layer errors -- the delivered
-    build swallowed QuestDB failures to [] and served empty
-    history with source=storage instead of the SQLite fallback.
-    Bbox is applied in the hot SQL (not after LIMIT), ranges are
-    clamped at the hot/cold cutoff, and points carry t/cls aliases
-    the frontend playback expects."""
+    Buckets span the whole [frm, to] window (origin frm) so a
+    capped result covers the end of the window as well as the
+    start -- the old oldest-first LIMIT silently dropped the
+    newest data. ~25 points per bucket, 24..720 buckets."""
+    span = max(0.0, float(to) - float(frm))
+    buckets = min(720, max(24, int(limit) // 25)) if limit else 24
+    width = span / buckets if span > 0 else 1.0
+    return {"bucket_origin": float(frm), "bucket_width": width,
+            "bucket_count": buckets,
+            "per_bucket": max(1, -(-int(limit) // buckets))}
+
+
+def _allocate_limit(limit, counts):
+    """Split a point cap across layers proportional to their
+    matching counts (each non-empty layer gets at least 1), so a
+    long cold segment cannot starve the hot segment or vice
+    versa. Sum is <= limit unless every count is 0."""
+    total = sum(counts)
+    if total <= 0 or limit <= 0:
+        return [0] * len(counts)
+    if total <= limit:
+        return list(counts)
+    alloc = [max(1, round(limit * c / total)) if c else 0
+             for c in counts]
+    while sum(alloc) > limit:
+        i = max(range(len(alloc)), key=lambda j: alloc[j])
+        if alloc[i] <= 1:
+            break
+        alloc[i] -= 1
+    while sum(alloc) < limit:
+        room = [j for j, c in enumerate(counts) if alloc[j] < c]
+        if not room:
+            break
+        alloc[max(room, key=lambda j: counts[j] - alloc[j])] += 1
+    return alloc
+
+
+def _quest_ts(ts):
+    import datetime as _dt
+    return _dt.datetime.fromtimestamp(
+        float(ts), _dt.timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _quest_where(bbox, frm, to, hex_id=None, kind=None):
+    q = ("ts >= '%s' AND ts <= '%s'"
+         % (_quest_ts(frm), _quest_ts(to)))
+    if bbox:
+        min_lat, min_lon, max_lat, max_lon = bbox
+        q += (" AND lat >= %r AND lat <= %r"
+              % (float(min_lat), float(max_lat)))
+        if min_lon <= max_lon:
+            q += (" AND lon >= %r AND lon <= %r"
+                  % (float(min_lon), float(max_lon)))
+        else:
+            q += (" AND (lon >= %r OR lon <= %r)"
+                  % (float(min_lon), float(max_lon)))
+    if hex_id:
+        q += " AND hex = '%s'" % re.sub(
+            r"[^0-9a-z~]", "", str(hex_id).lower())
+    if kind == "military":
+        q += " AND military = true"
+    elif kind == "emergency":
+        q += " AND squawk IN ('7500','7600','7700')"
+    elif kind not in (None, "all"):
+        raise ValueError("kind")
+    return q
+
+
+def _hot_count(cfg, bbox, frm, to, hex_id=None, kind=None):
+    if not cfg.questdb_enable:
+        return 0, "questdb disabled"
+    rows, err = _storage.questdb_query_result(
+        cfg.questdb_http_addr,
+        "SELECT count(*) AS n FROM positions WHERE "
+        + _quest_where(bbox, frm, to, hex_id, kind), timeout=30)
+    if err:
+        return 0, err
+    try:
+        return int(rows[0]["n"]) if rows else 0, None
+    except (KeyError, TypeError, ValueError):
+        return 0, "questdb count unparseable"
+
+
+def _hot_bucket_fallback(cfg, bbox, frm, to, limit, hex_id, kind,
+                         plan):
+    """Per-bucket range queries when QuestDB window-function
+    sampling is unavailable. Still spans the whole window."""
+    if plan["bucket_count"] > 120:
+        # Bound fallback HTTP queries; coarser buckets, same span.
+        plan = dict(plan, bucket_count=120,
+                    bucket_width=(plan["bucket_width"]
+                                  * plan["bucket_count"] / 120),
+                    per_bucket=max(1, -(-limit // 120)))
+    origin = plan["bucket_origin"]
+    width = plan["bucket_width"]
+    per_bucket = plan["per_bucket"]
+    rows = []
+    for i in range(plan["bucket_count"]):
+        lo = max(frm, origin + i * width)
+        hi = min(to, origin + (i + 1) * width)
+        if hi < lo:
+            continue
+        q = ("SELECT * FROM positions WHERE "
+             + _quest_where(bbox, lo, hi, hex_id, kind)
+             + " ORDER BY ts LIMIT %d" % (per_bucket * 4))
+        seg, err = _storage.questdb_query_result(
+            cfg.questdb_http_addr, q, timeout=30)
+        if err:
+            return [], err
+        seen_hex = set()
+        kept = 0
+        for rec in _storage.normalize_records(seg):
+            if rec["hex"] in seen_hex and not hex_id:
+                continue
+            seen_hex.add(rec["hex"])
+            rows.append(rec)
+            kept += 1
+            if kept >= per_bucket:
+                break
+    rows.sort(key=lambda r: (r["ts"], r["hex"]))
+    return rows[:limit], None
+
+
+def _hot_fetch(cfg, bbox, frm, to, limit, hex_id=None, kind=None,
+               sampled=False, plan=None, known_count=None):
+    out = {"rows": [], "count": 0, "truncated": False,
+           "sampled": False, "error": None}
+    count = known_count
+    if count is None:
+        count, err = _hot_count(cfg, bbox, frm, to, hex_id, kind)
+        if err:
+            out["error"] = err
+            return out
+    out["count"] = int(count)
+    out["truncated"] = count > limit
+    if count == 0 or limit <= 0:
+        return out
+    where = _quest_where(bbox, frm, to, hex_id, kind)
+    rows, err = [], None
+    if sampled and count > limit and hex_id:
+        stride = max(2, -(-count // limit))
+        q = ("SELECT * FROM (SELECT *, row_number() OVER"
+             " (ORDER BY ts, hex) AS rn, count(*) OVER () AS total"
+             " FROM positions WHERE " + where + ")"
+             " WHERE (rn - 1) %% %d = 0 OR rn = total"
+             " ORDER BY ts LIMIT %d" % (stride, limit + 1))
+        rows, err = _storage.questdb_query_result(
+            cfg.questdb_http_addr, q, timeout=60)
+        if not err:
+            out["sampled"] = True
+            rows = _storage.normalize_records(rows)
+            if len(rows) > limit:
+                rows = rows[:limit - 1] + rows[-1:]
+            out["rows"] = rows
+            return out
+        # Window functions unavailable: bucketed ranges still
+        # span the window (per-bucket cap from the plan).
+        rows, err = _hot_bucket_fallback(
+            cfg, bbox, frm, to, limit, hex_id, kind,
+            plan or _sample_plan(frm, to, limit, hex_id))
+        if err:
+            out["error"] = err
+            return out
+        out["sampled"] = True
+        out["rows"] = rows
+        return out
+    if sampled and count > limit and plan:
+        width = plan["bucket_width"]
+        q = ("SELECT * FROM (SELECT *, row_number() OVER"
+             " (PARTITION BY bucket ORDER BY hex, ts) AS rn2 FROM"
+             " (SELECT *, row_number() OVER"
+             " (PARTITION BY bucket, hex ORDER BY ts) AS rn1 FROM"
+             " (SELECT *, least(cast(datediff('s', '%s', ts) / %r"
+             " AS int), %d) AS bucket FROM positions WHERE %s))"
+             " WHERE rn1 = 1)"
+             " WHERE rn2 <= %d ORDER BY ts LIMIT %d"
+             % (_quest_ts(plan["bucket_origin"]), float(width),
+                plan["bucket_count"] - 1, where,
+                plan["per_bucket"], limit))
+        rows, err = _storage.questdb_query_result(
+            cfg.questdb_http_addr, q, timeout=60)
+        if not err:
+            out["sampled"] = True
+            out["rows"] = _storage.normalize_records(rows)
+            return out
+        rows, err = _hot_bucket_fallback(cfg, bbox, frm, to, limit,
+                                         hex_id, kind, plan)
+        if err:
+            out["error"] = err
+            return out
+        out["sampled"] = True
+        out["rows"] = rows
+        return out
+    q = ("SELECT * FROM positions WHERE " + where
+         + " ORDER BY ts LIMIT %d" % int(limit))
+    rows, err = _storage.questdb_query_result(
+        cfg.questdb_http_addr, q, timeout=30)
+    if err:
+        out["error"] = err
+        return out
+    out["rows"] = _storage.normalize_records(rows)
+    return out
+
+
+def _cold_count(cfg, bbox, frm, to, hex_id=None, kind=None):
+    if not cfg.cold_enable:
+        return 0, "cold disabled"
+    return _storage.cold_history_count(cfg.cold_dir, frm, to,
+                                       bbox=bbox, hex=hex_id,
+                                       kind=kind)
+
+
+def _cold_fetch(cfg, bbox, frm, to, limit, hex_id=None, kind=None,
+                sampled=False, plan=None, known_count=None):
+    out = {"rows": [], "count": 0, "truncated": False,
+           "sampled": False, "error": None}
+    if not cfg.cold_enable:
+        out["error"] = "cold disabled"
+        return out
+    stride = None
+    if sampled and hex_id and known_count and known_count > limit:
+        stride = max(2, -(-known_count // limit))
+    result = _storage.cold_history_result(
+        cfg.cold_dir, frm, to, bbox=bbox, hex=hex_id, kind=kind,
+        limit=limit, sampled=sampled,
+        bucket_origin=(plan or {}).get("bucket_origin"),
+        bucket_width=(plan or {}).get("bucket_width")
+        if not hex_id else None,
+        bucket_count=(plan or {}).get("bucket_count"),
+        per_bucket=(plan or {}).get("per_bucket"),
+        stride=stride, known_count=known_count)
+    out.update(result)
+    out["rows"] = _storage.normalize_records(result["rows"])
+    return out
+
+
+def _routed_history(bbox, frm, to, limit, hex_id=None, kind=None,
+                    sampled=False):
+    """Hot+cold history with cap/sample reporting, or None to
+    fall back to SQLite.
+
+    Fallback (None) when STORAGE_READS is off or a needed layer
+    is disabled/errors -- serving empty or partial storage
+    results instead of the SQLite fallback would silently lose
+    history. The cap is allocated across layers by matching
+    count; sampled mode time-buckets (multi-aircraft) or
+    stride-samples (single hex) across the whole window."""
     cfg = storage_cfg
     if not cfg or not cfg.storage_reads or _storage is None:
         return None
+    if not (_finite_number(frm) and _finite_number(to)) or to < frm:
+        return None
+    limit = max(1, int(limit))
     try:
-        route = _storage.route_sources(frm, to,
-                                       hot_retention_days=
-                                       cfg.hot_retention_days)
+        route = _storage.route_sources(
+            frm, to, hot_retention_days=cfg.hot_retention_days)
         cutoff = route["hot_cutoff"]
-        errors = []
-
-        def hot_fn(start, end):
-            if not cfg.questdb_enable:
-                errors.append("questdb disabled")
-                return []
-            import datetime as _dt
-            fmt = lambda t: _dt.datetime.fromtimestamp(
-                t, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            q = ("SELECT * FROM positions WHERE ts >= '%s' "
-                 "AND ts <= '%s'" % (fmt(start), fmt(end)))
-            if bbox:
-                min_lat, min_lon, max_lat, max_lon = bbox
-                q += (" AND lat >= %r AND lat <= %r"
-                      % (float(min_lat), float(max_lat)))
-                if min_lon <= max_lon:
-                    q += (" AND lon >= %r AND lon <= %r"
-                          % (float(min_lon), float(max_lon)))
-                else:
-                    q += (" AND (lon >= %r OR lon <= %r)"
-                          % (float(min_lon), float(max_lon)))
-            if hex_id:
-                q += " AND hex = '%s'" % re.sub(
-                    r"[^0-9a-z~]", "", str(hex_id).lower())
-            q += " ORDER BY ts LIMIT %d" % int(limit)
-            rows, err = _storage.questdb_query_result(
-                cfg.questdb_http_addr, q, timeout=30)
+        segments = []          # (name, seg_frm, seg_to)
+        if route["cold"]:
+            segments.append(("cold", frm, min(to, cutoff)))
+        if route["hot"]:
+            segments.append(("hot", max(frm, cutoff), to))
+        counts, errors = [], []
+        for name, seg_frm, seg_to in segments:
+            if name == "hot":
+                count, err = _hot_count(cfg, bbox, seg_frm, seg_to,
+                                        hex_id, kind)
+            else:
+                count, err = _cold_count(cfg, bbox, seg_frm, seg_to,
+                                         hex_id, kind)
+            counts.append(count)
             if err:
-                errors.append(err)
-                return []
-            return _storage.normalize_records(rows)
-
-        def cold_fn(start, end):
-            if not cfg.cold_enable:
-                errors.append("cold disabled")
-                return []
-            return _storage.cold_history(
-                cfg.cold_dir, start, end, bbox=bbox, hex=hex_id,
-                limit=limit)
-
-        rows, _route = _storage.routed_history(
-            frm, to, hot_fn=hot_fn, cold_fn=cold_fn,
-            hot_retention_days=cfg.hot_retention_days)
+                errors.append("%s: %s" % (name, err))
         if errors:
             print("routed history unavailable (%s); SQLite fallback"
                   % "; ".join(errors), flush=True)
             return None
+        total = sum(counts)
+        plan = _sample_plan(frm, to, limit, hex_id) if sampled \
+            else None
+        allocs = _allocate_limit(limit, counts) \
+            if total > limit else list(counts)
+        rows, sampled_any = [], False
+        for (name, seg_frm, seg_to), count, alloc in zip(
+                segments, counts, allocs):
+            if count == 0:
+                continue
+            seg_plan = plan
+            if plan and len(segments) > 1 and alloc > 0:
+                # This layer only covers some of the window's
+                # buckets; size its per-bucket cap from its
+                # allocated share over those buckets, buckets
+                # still aligned to the whole window.
+                seg_buckets = max(1, min(
+                    plan["bucket_count"],
+                    -(-int(seg_to - seg_frm)
+                      // max(1, int(plan["bucket_width"])))))
+                seg_plan = dict(plan, per_bucket=max(
+                    1, -(-alloc // seg_buckets)))
+            fetch = _hot_fetch if name == "hot" else _cold_fetch
+            result = fetch(cfg, bbox, seg_frm, seg_to,
+                           max(1, alloc), hex_id=hex_id, kind=kind,
+                           sampled=sampled, plan=seg_plan,
+                           known_count=count)
+            if result["error"]:
+                print("routed history unavailable (%s: %s);"
+                      " SQLite fallback"
+                      % (name, result["error"]), flush=True)
+                return None
+            sampled_any = sampled_any or result["sampled"]
+            rows.extend(result["rows"])
+        # Dedup the cutoff-boundary overlap (hot wins), sort, cap.
+        merged = {}
+        for rec in rows:
+            merged[(rec["hex"], round(rec["ts"], 3))] = rec
+        rows = sorted(merged.values(),
+                      key=lambda r: (r["ts"], r["hex"]))[:limit]
         if bbox:
             rows = [r for r in rows
                     if in_bbox(r["lat"], r["lon"], bbox)]
-        rows = rows[:limit]
         for r in rows:
-            r["t"] = r.get("type") or None
+            r["t"] = r.get("type") or ""
             r["cls"] = r.get("class")
-        return rows
+        return {"points": rows, "count": total,
+                "returned": len(rows),
+                "truncated": total > limit,
+                "sampled": bool(sampled_any and total > limit),
+                "bucket_width_s": (round(plan["bucket_width"], 3)
+                                   if plan and sampled_any
+                                   and not hex_id else None),
+                "source": "storage",
+                "route": {"hot": route["hot"],
+                          "cold": route["cold"]}}
     except Exception as exc:
         print("routed history failed, SQLite fallback: %s" % exc,
               flush=True)
         return None
+
+
+def _routed_points(bbox, frm, to, limit, hex_id=None):
+    """Hot+cold history points, or None to fall back to SQLite.
+    Single-hex reads stride-sample over the cap so a trail keeps
+    its whole span; multi-aircraft reads stay oldest-first here
+    (playback goes through _routed_history sampled mode)."""
+    result = _routed_history(bbox, frm, to, limit, hex_id=hex_id,
+                             sampled=bool(hex_id))
+    return result["points"] if result is not None else None
+
+
+def _routed_heatmap(bbox, frm, to, cell, kind="all"):
+    """Hot+cold aggregated heatmap cells, or None for SQLite
+    fallback (STORAGE_READS off, or a needed layer down)."""
+    cfg = storage_cfg
+    if not cfg or not cfg.storage_reads or _storage is None:
+        return None
+    try:
+        route = _storage.route_sources(
+            frm, to, hot_retention_days=cfg.hot_retention_days)
+        cutoff = route["hot_cutoff"]
+        cells = {}
+        truncated = False
+        if route["cold"]:
+            if not cfg.cold_enable:
+                print("routed heatmap unavailable (cold disabled);"
+                      " SQLite fallback", flush=True)
+                return None
+            result = _storage.cold_heatmap_result(
+                cfg.cold_dir, frm, min(to, cutoff), cell_deg=cell,
+                bbox=bbox, kind=kind, limit_cells=20000)
+            if result["error"]:
+                print("routed heatmap unavailable (%s);"
+                      " SQLite fallback" % result["error"],
+                      flush=True)
+                return None
+            truncated = truncated or result["truncated"]
+            for c in result["cells"]:
+                key = (round(float(c["lat"]), 10),
+                       round(float(c["lon"]), 10))
+                cells[key] = cells.get(key, 0) + int(c["count"])
+        if route["hot"]:
+            if not cfg.questdb_enable:
+                print("routed heatmap unavailable"
+                      " (questdb disabled); SQLite fallback",
+                      flush=True)
+                return None
+            cell_f = float(cell)
+            q = ("SELECT floor(lat / %r) * %r AS lat,"
+                 " floor(lon / %r) * %r AS lon, count(*) AS count"
+                 " FROM positions WHERE %s"
+                 " GROUP BY floor(lat / %r) * %r,"
+                 " floor(lon / %r) * %r"
+                 " ORDER BY count DESC LIMIT 20001"
+                 % (cell_f, cell_f, cell_f, cell_f,
+                    _quest_where(bbox, max(frm, cutoff), to,
+                                 kind=kind),
+                    cell_f, cell_f, cell_f, cell_f))
+            rows, err = _storage.questdb_query_result(
+                cfg.questdb_http_addr, q, timeout=60)
+            if err:
+                print("routed heatmap unavailable (%s);"
+                      " SQLite fallback" % err, flush=True)
+                return None
+            truncated = truncated or len(rows) > 20000
+            for c in rows[:20000]:
+                try:
+                    key = (round(float(c["lat"]), 10),
+                           round(float(c["lon"]), 10))
+                    cells[key] = cells.get(key, 0) \
+                        + int(c["count"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+        merged = [{"lat": la, "lon": lo, "count": n}
+                  for (la, lo), n in cells.items()]
+        if len(merged) > 20000:
+            truncated = True
+            merged.sort(key=lambda c: -c["count"])
+            merged = merged[:20000]
+        merged.sort(key=lambda c: (c["lat"], c["lon"]))
+        return {"cell": cell, "kind": kind, "cells": merged,
+                "truncated": truncated, "source": "storage",
+                "route": {"hot": route["hot"],
+                          "cold": route["cold"]}}
+    except Exception as exc:
+        print("routed heatmap failed, SQLite fallback: %s" % exc,
+              flush=True)
+        return None
+
+
+def _history_payload(bbox, frm, to, limit, hex_id=None,
+                     sampled=False):
+    """History points from routed storage when STORAGE_READS is
+    on, else SQLite; routed failure falls back to SQLite.
+    Always reports source/count/truncated/sampled honestly."""
+    routed = _routed_history(bbox, frm, to, limit, hex_id=hex_id,
+                             sampled=sampled)
+    if routed is not None:
+        return routed
+    if history is None or not history.enabled:
+        return {"points": [], "count": 0, "returned": 0,
+                "truncated": False, "sampled": False,
+                "bucket_width_s": None, "source": "sqlite",
+                "error": "history disabled"}
+    plan = _sample_plan(frm, to, limit, hex_id) if sampled else None
+    stride = None
+    result = None
+    try:
+        if sampled and hex_id:
+            count = history.count(bbox, frm, to, hex_id)
+            if count > limit:
+                stride = max(2, -(-count // limit))
+            result = history.history_result(
+                bbox=bbox, frm=frm, to=to, hex_id=hex_id,
+                limit=limit, sampled=sampled, stride=stride,
+                known_count=count)
+        else:
+            result = history.history_result(
+                bbox=bbox, frm=frm, to=to, hex_id=hex_id,
+                limit=limit, sampled=sampled,
+                bucket_origin=(plan or {}).get("bucket_origin"),
+                bucket_width=(plan or {}).get("bucket_width"),
+                bucket_count=(plan or {}).get("bucket_count"),
+                per_bucket=(plan or {}).get("per_bucket"))
+    except Exception as exc:
+        result = {"rows": [], "count": 0, "truncated": False,
+                  "sampled": False, "error": str(exc)}
+    payload = {"points": result["rows"], "count": result["count"],
+               "returned": len(result["rows"]),
+               "truncated": result["truncated"],
+               "sampled": result["sampled"],
+               "bucket_width_s": (round(plan["bucket_width"], 3)
+                                  if plan and result["sampled"]
+                                  and not hex_id else None),
+               "source": "sqlite"}
+    if result["error"]:
+        payload["error"] = result["error"]
+    return payload
 
 
 def _rotate_pg_backups():
@@ -2525,7 +3091,8 @@ def poller(name, url, interval, headers=None):
             expire()
             with lock:
                 source_status[name] = {"ok": True, "count": len(records),
-                                       "error": None, "at": started}
+                                       "error": None, "at": started,
+                                       "last_ok_at": started}
         except Exception as exc:  # keep serving other sources
             msg = str(exc)
             if isinstance(exc, urllib.error.HTTPError):
@@ -2538,8 +3105,11 @@ def poller(name, url, interval, headers=None):
                 if name == "airplanes" and exc.code in (401, 403):
                     msg += " (airplanes.live API is feeder-only / approval)"
             with lock:
-                source_status[name] = {"ok": False, "count": 0,
-                                       "error": msg, "at": started}
+                prev = source_status.get(name) or {}
+                source_status[name] = {
+                    "ok": False, "count": 0, "error": msg,
+                    "at": started,
+                    "last_ok_at": prev.get("last_ok_at")}
             print("%s poll failed: %s" % (name, msg), flush=True)
         time.sleep(max(1.0, interval - (time.time() - started)))
 
@@ -2593,9 +3163,11 @@ def adsbhub_stream():
                 count = 0
                 buf = b""
                 with lock:
+                    prev = source_status.get("adsbhub") or {}
                     source_status["adsbhub"] = {
                         "ok": True, "count": 0, "error": None,
-                        "at": time.time()}
+                        "at": time.time(),
+                        "last_ok_at": prev.get("last_ok_at")}
                 while True:
                     data = sock.recv(65536)
                     if not data:
@@ -2612,13 +3184,16 @@ def adsbhub_stream():
                     with lock:
                         source_status["adsbhub"] = {
                             "ok": True, "count": count, "error": None,
-                            "at": time.time()}
+                            "at": time.time(),
+                            "last_ok_at": time.time()}
         except Exception as exc:
             with lock:
+                prev = source_status.get("adsbhub") or {}
                 source_status["adsbhub"] = {
                     "ok": False, "count": 0,
                     "error": "%s (account + IP whitelist required)" % exc,
-                    "at": time.time()}
+                    "at": time.time(),
+                    "last_ok_at": prev.get("last_ok_at")}
             print("adsbhub stream failed: %s; retry in %ds"
                   % (exc, backoff), flush=True)
             time.sleep(backoff)
@@ -3910,15 +4485,9 @@ def snapshot(bbox=None, limit=3000):
     total = len(rows)
     out = []
     for r, pa in rows[:limit]:
-        item = {k: v for k, v in r.items() if not k.startswith("_")}
-        item["source"] = r["_source"]
-        item["age_s"] = round(max(0.0, time.time() - r["_pos_time"]), 1)
         # Compact match info only for listed aircraft (a handful in
         # any viewport), so the 5 s poll payload barely grows.
-        if pa:
-            item["pa"] = pa
-        item["cls"] = classify_aircraft(r, pa=pa)
-        out.append(item)
+        out.append(_public_aircraft(r, pa=pa))
     return {"now": time.time(), "total": total, "returned": len(out),
             "sources": status, "aircraft": out}
 
@@ -4212,6 +4781,398 @@ def trail_backfill(hex_id, now=None):
             "backfill_enabled": TRAIL_BACKFILL_ENABLE}
 
 
+# ---------------------------------------------------------------- search
+def _public_aircraft(rec, pa=None, now=None):
+    """Snapshot-shaped aircraft dict (no private keys)."""
+    now = time.time() if now is None else now
+    item = {k: v for k, v in rec.items() if not k.startswith("_")}
+    item["source"] = rec.get("_source")
+    pos = rec.get("_pos_time")
+    item["age_s"] = round(max(0.0, now - pos), 1) \
+        if _finite_number(pos) else None
+    if pa:
+        item["pa"] = pa
+    item["cls"] = classify_aircraft(rec, pa=pa)
+    return item
+
+
+def _search_norm(value):
+    return re.sub(r"[^a-z0-9]", "", str(value or "").lower())
+
+
+def search_aircraft(query, limit=50, now=None, rows=None):
+    """Search ALL tracked aircraft (not just the viewport) by
+    callsign / hex / registration: exact, then prefix, then
+    contains; freshest first within a match kind. Matching is
+    case/punctuation-insensitive (N123-UA == n123ua). Bounded:
+    at most `limit` (clamped 1..100) results, total/truncated
+    report whether more matched."""
+    now = time.time() if now is None else now
+    q = _search_norm(str(query or "").strip().lstrip("~"))
+    limit = min(100, max(1, int(limit)))
+    if not q:
+        return {"query": str(query or ""), "total": 0, "returned": 0,
+                "truncated": False, "results": []}
+    if rows is None:
+        expire(now=now)
+        with lock:
+            rows = list(aircraft.values())
+    scored = []
+    for rec in rows:
+        if not _valid_lat_lon(rec.get("lat"), rec.get("lon")):
+            continue
+        best = None
+        for field_order, field in enumerate(("flight", "hex", "r")):
+            value = _search_norm(
+                str(rec.get(field) or "").lstrip("~")
+                if field == "hex" else rec.get(field))
+            if not value:
+                continue
+            if value == q:
+                kind = 0
+            elif value.startswith(q):
+                kind = 1
+            elif q in value:
+                kind = 2
+            else:
+                continue
+            cand = (kind, field_order, field)
+            if best is None or cand < best:
+                best = cand
+        if best is not None:
+            scored.append((best[0], best[1], rec, best[2]))
+    scored.sort(key=lambda x: (x[0], x[1],
+                               -(x[2].get("_pos_time") or 0),
+                               str(x[2].get("hex") or "")))
+    kinds = ("exact", "prefix", "contains")
+    results = []
+    for kind, _order, rec, field in scored[:limit]:
+        item = _public_aircraft(rec, pa=plane_alert_lookup(
+            rec.get("hex") or ""), now=now)
+        item["match"] = {"field": field, "kind": kinds[kind]}
+        results.append(item)
+    return {"query": str(query or ""), "total": len(scored),
+            "returned": len(results),
+            "truncated": len(scored) > limit, "results": results}
+
+
+# ---------------------------------------------------------------- feed health
+def _source_definitions():
+    """Every source the merger knows about, enabled or not, so
+    Status can show disabled feeds with how to enable them
+    instead of silently omitting them."""
+    defs = {}
+
+    def add(name, label, kind, enabled, interval, disabled_hint,
+            count_label="aircraft in last poll"):
+        defs[name] = {"label": label, "kind": kind,
+                      "enabled": bool(enabled),
+                      "interval_s": interval,
+                      "disabled_hint": disabled_hint,
+                      "count_label": count_label}
+
+    add("local", "Local receiver", "receiver", bool(LOCAL_URL),
+        LOCAL_POLL_S,
+        "Set LOCAL_AIRCRAFT_URL to your readsb/tar1090 "
+        "aircraft.json (default http://ultrafeeder/data/"
+        "aircraft.json).")
+    for rcv in EXTRA_RECEIVERS:
+        add(rcv["name"], "Receiver %s" % rcv["name"], "receiver",
+            True, EXTRA_RECEIVER_POLL_S, "")
+    add("adsbfi", "adsb.fi snapshot", "aggregator", bool(ADSBFI_URL),
+        ADSBFI_POLL_S,
+        "Set ADSBFI_SNAPSHOT_URL (or leave the default) and feed "
+        "adsb.fi from this public IP.")
+    add("flyitaly", "FlyItalyADSB", "aggregator", bool(FIA_KEY),
+        FIA_POLL_S,
+        "Set FIA_API_KEY in .env (whole-world radius needs "
+        "feeder Pro).")
+    add("adsblol", "adsb.lol", "aggregator", ADSB_LOL_ENABLE,
+        ADSB_LOL_POLL_S,
+        "Set ADSB_LOL_ENABLE=true (viewport query around the "
+        "receiver; ADSB_LOL_API_KEY raises the quota).")
+    add("airplanes", "airplanes.live", "aggregator",
+        AIRPLANES_ENABLE, AIRPLANES_POLL_S,
+        "Set AIRPLANES_LIVE_ENABLE=true (feeder/approval API).")
+    add("adsbhub", "ADSBHub stream", "aggregator", ADSBHUB_ENABLE,
+        None,
+        "Set ADSBHUB_ENABLE=true (needs an ADSBHub account + IP "
+        "whitelist).",
+        count_label="messages since connect")
+    return defs
+
+
+def _feed_hint(name, error):
+    err = str(error or "")
+    if name == "adsbfi" and ("401" in err or "403" in err):
+        return ("Snapshot locked: adsb.fi has not seen your feed "
+                "from this public IP yet. Check ultrafeeder is "
+                "feeding adsb.fi and give it a few minutes; NAT/"
+                "VPN egress IP changes re-lock it.")
+    if name == "flyitaly" and "403" in err:
+        return ("Whole-world radius needs feeder Pro (free once "
+                "FlyItalyADSB sees your feed) or a Pro key; check "
+                "FIA_API_KEY and that ultrafeeder feeds them.")
+    if name == "adsbhub":
+        return ("Check the ADSBHub account and that this public "
+                "IP is whitelisted; the stream closes otherwise.")
+    if name == "airplanes" and ("401" in err or "403" in err):
+        return ("airplanes.live API is feeder-only / by approval; "
+                "feed them first or disable AIRPLANES_LIVE_ENABLE.")
+    if name == "adsblol" and "429" in err:
+        return ("adsb.lol quota hit: set ADSB_LOL_API_KEY "
+                "(feeder key) or raise ADSB_LOL_POLL_S.")
+    if name in ("adsblol", "airplanes") \
+            and "READSB_LAT" in err:
+        return ("Set READSB_LAT/READSB_LON for globalmap so the "
+                "viewport query has a centre.")
+    if name == "local" or name not in (
+            "adsbfi", "flyitaly", "adsblol", "airplanes", "adsbhub"):
+        return ("Check ultrafeeder/readsb is up and decoding "
+                "(dongle, antenna, gain), and LOCAL_AIRCRAFT_URL "
+                "points at its aircraft.json.")
+    return "Check network/DNS and the source's status; see logs."
+
+
+def _feed_health_entry(name, definition, status, tracked,
+                       newest_pos, now, messages_rate=None):
+    """One source's health. state: green/amber/red/grey.
+    basis: observed (directly measured here) vs inferred
+    (deduced from poll results/attributed aircraft) -- feed
+    connection state inside ultrafeeder/aggregators is not
+    observable from globalmap and is never claimed."""
+    entry = {"name": name, "label": definition["label"],
+             "kind": definition["kind"],
+             "enabled": definition["enabled"],
+             "state": "grey", "ok": None, "count": None,
+             "count_label": definition["count_label"],
+             "tracked": tracked, "data_age_s": None,
+             "poll_age_s": None, "last_ok_age_s": None,
+             "error": None, "reason": "", "hint": "",
+             "basis": "observed", "uptime_pct": None,
+             "samples": []}
+    if definition["kind"] == "receiver":
+        entry["decoding"] = "unknown"
+        entry["messages_rate"] = messages_rate \
+            if name == "local" else None
+        entry["messages_rate_note"] = (
+            "observed from readsb stats.json"
+            if name == "local" and messages_rate is not None else
+            "not observable (no stats.json for this receiver)"
+            if name != "local" else
+            "not observable (stats.json unavailable)")
+    if name == "adsbfi":
+        entry["snapshot"] = "unknown"
+    if not definition["enabled"]:
+        entry["reason"] = "not enabled/configured"
+        entry["hint"] = definition["disabled_hint"]
+        if definition["kind"] == "receiver":
+            entry["decoding"] = "disabled"
+        if name == "adsbfi":
+            entry["snapshot"] = "disabled"
+        return entry
+    if not status:
+        entry["state"] = "amber"
+        entry["reason"] = "waiting for first poll/stream update"
+        entry["hint"] = ("If this persists, check globalmap logs "
+                         "and that the source container/service "
+                         "is up.")
+        entry["basis"] = "inferred"
+        return entry
+    ok = bool(status.get("ok"))
+    count = status.get("count")
+    error = status.get("error")
+    at = status.get("at")
+    last_ok = status.get("last_ok_at")
+    entry.update(ok=ok, count=count, error=error, at=at)
+    if _finite_number(at):
+        entry["poll_age_s"] = round(max(0.0, now - at), 1)
+    if _finite_number(last_ok):
+        entry["last_ok_age_s"] = round(max(0.0, now - last_ok), 1)
+    elif ok and entry["poll_age_s"] is not None:
+        entry["last_ok_age_s"] = entry["poll_age_s"]
+    if _finite_number(newest_pos):
+        # Newest position among aircraft currently attributed to
+        # this source in the merge. A source may have reported
+        # more that lost the merge, so this is a floor on
+        # freshness, hence inferred.
+        entry["data_age_s"] = round(max(0.0, now - newest_pos), 1)
+    interval = definition["interval_s"] or 120.0
+    poll_age = entry["poll_age_s"]
+    if not ok:
+        entry["state"] = "red"
+        entry["reason"] = str(error or "poll/stream failing")
+        entry["hint"] = _feed_hint(name, error)
+        if definition["kind"] == "receiver":
+            entry["decoding"] = "unreachable"
+        if name == "adsbfi":
+            entry["snapshot"] = "locked" if (
+                "401" in str(error) or "403" in str(error)) \
+                else "error"
+        return entry
+    if name == "adsbfi":
+        entry["snapshot"] = "unlocked"
+    if poll_age is not None and poll_age > max(5 * interval,
+                                               interval + 300):
+        entry["state"] = "red"
+        entry["reason"] = ("no poll/stream update for %.0f s "
+                           "(expected every ~%.0f s)"
+                           % (poll_age, interval))
+        entry["hint"] = ("Poller may be stuck: check globalmap "
+                         "logs and restart globalmap if it "
+                         "persists.")
+        entry["basis"] = "inferred"
+        return entry
+    if poll_age is not None and poll_age > max(2.5 * interval,
+                                               interval + 60):
+        entry["state"] = "amber"
+        entry["reason"] = ("last update %.0f s ago (expected "
+                           "every ~%.0f s)" % (poll_age, interval))
+        entry["hint"] = "Source may be slow; watch whether it recovers."
+        entry["basis"] = "inferred"
+        return entry
+    if not count:
+        entry["state"] = "amber"
+        if definition["kind"] == "receiver":
+            entry["decoding"] = "no aircraft decoded"
+            entry["reason"] = ("receiver reachable but decoding "
+                               "no aircraft")
+            entry["hint"] = ("Check antenna/dongle/gain and that "
+                             "readsb sees traffic (tar1090); a "
+                             "quiet sky also looks like this.")
+        elif name == "adsbhub":
+            entry["reason"] = "stream connected, no messages yet"
+            entry["hint"] = ("Connection is observed; whether "
+                             "ADSBHub is sending depends on the "
+                             "account/IP whitelist.")
+            entry["basis"] = "inferred"
+        else:
+            entry["reason"] = "reachable but returned 0 aircraft"
+            entry["hint"] = ("Empty viewport/snapshot, or the "
+                             "feed is not flowing yet; check "
+                             "again in a few minutes.")
+        return entry
+    if definition["kind"] == "receiver":
+        entry["decoding"] = "decoding"
+    if name in ("adsbfi", "flyitaly") and isinstance(count, int) \
+            and count < 100:
+        entry["state"] = "amber"
+        entry["reason"] = ("only %d aircraft returned; a global "
+                           "feed normally returns thousands"
+                           % count)
+        entry["hint"] = ("Partial/locked feed or a reduced "
+                         "radius; check feeder status and the "
+                         "configured URL/key.")
+        entry["basis"] = "inferred"
+        return entry
+    if entry["data_age_s"] is not None \
+            and entry["data_age_s"] > 75:
+        entry["state"] = "amber"
+        entry["reason"] = ("newest attributed position is %.0f s "
+                           "old" % entry["data_age_s"])
+        entry["hint"] = ("Feed answers but positions are stale; "
+                         "check upstream clock/feed delay.")
+        entry["basis"] = "inferred"
+        return entry
+    if name == "local" and messages_rate is not None \
+            and messages_rate <= 0:
+        entry["state"] = "amber"
+        entry["reason"] = ("aircraft present but readsb reports "
+                           "0 messages/s")
+        entry["hint"] = ("stats.json may be stale or readsb "
+                         "stopped decoding; check tar1090/"
+                         "graphs1090.")
+        return entry
+    entry["state"] = "green"
+    entry["reason"] = ("decoding" if definition["kind"]
+                       == "receiver" else "feeding")
+    return entry
+
+
+def _messages_rate():
+    """readsb messages/s from stats.json, or None if not
+    observable. Cached 10 s; never raises."""
+    if not STATS_URL:
+        return None
+
+    def produce():
+        try:
+            return parse_stats_rate(fetch_json(STATS_URL, timeout=5))
+        except Exception:
+            return None     # cached too: no 5 s stall per poll
+    return cached("stats-rate", 10, produce)
+
+
+def feed_health_report(now=None, status=None, rows=None,
+                       messages_rate=None, definitions=None):
+    """Per-source health for every known source (Status UI +
+    /api/health + /api/feed-health)."""
+    live = now is None and rows is None
+    now = time.time() if now is None else now
+    if status is None:
+        with lock:
+            status = dict(source_status)
+    if rows is None:
+        if live:
+            expire(now=now)
+        with lock:
+            rows = list(aircraft.values())
+    tracked, newest = {}, {}
+    for rec in rows:
+        src = rec.get("_source")
+        if not src:
+            continue
+        tracked[src] = tracked.get(src, 0) + 1
+        pos = rec.get("_pos_time")
+        if _finite_number(pos) and pos > newest.get(src, 0):
+            newest[src] = pos
+    defs = definitions if definitions is not None \
+        else _source_definitions()
+    sources = {}
+    for name, definition in defs.items():
+        sources[name] = _feed_health_entry(
+            name, definition, status.get(name),
+            tracked.get(name, 0), newest.get(name), now,
+            messages_rate=messages_rate)
+    for name, st in status.items():
+        if name not in sources:
+            definition = {"label": name, "kind": "aggregator",
+                          "enabled": True, "interval_s": None,
+                          "disabled_hint": "",
+                          "count_label": "aircraft in last poll"}
+            sources[name] = _feed_health_entry(
+                name, definition, st, tracked.get(name, 0),
+                newest.get(name), now,
+                messages_rate=messages_rate)
+    summary = {"green": 0, "amber": 0, "red": 0, "grey": 0}
+    for entry in sources.values():
+        summary[entry["state"]] += 1
+    summary["enabled"] = sum(1 for e in sources.values()
+                             if e["enabled"])
+    summary["total"] = len(sources)
+    return {"sources": sources, "summary": summary, "now": now}
+
+
+def feed_health_payload(hours=24):
+    """Feed-health report plus 24 h uptime/sparklines from the
+    minute samples when SQLite history is on. Works (current
+    state only) when history is disabled."""
+    report = feed_health_report(messages_rate=_messages_rate())
+    if history is not None and history.enabled:
+        try:
+            sampled = history.feed_health(hours)
+        except Exception:
+            sampled = {"sources": {}}
+        for name, entry in sampled.get("sources", {}).items():
+            if name in report["sources"]:
+                report["sources"][name]["uptime_pct"] = \
+                    entry.get("uptime_pct")
+                report["sources"][name]["samples"] = \
+                    entry.get("samples") or []
+    report["hours"] = hours
+    return report
+
+
 def stats():
     expire()
     with lock:
@@ -4226,14 +5187,7 @@ def stats():
                 d = haversine_nm(rcv["lat"], rcv["lon"],
                                  r["lat"], r["lon"])
                 max_range = d if max_range is None else max(max_range, d)
-    rate = None
-    if STATS_URL:
-        try:
-            rate = cached("stats-rate", 10,
-                          lambda: parse_stats_rate(
-                              fetch_json(STATS_URL, timeout=5)))
-        except Exception:
-            rate = None
+    rate = _messages_rate()
     return {
         "uptime_s": round(time.time() - START_TIME),
         "tracked": len(rows),
@@ -4263,10 +5217,16 @@ def config():
         "receivers": receivers_list(),
         "features": {
             "history": bool(history and history.enabled),
-            # Playback also works via routed QuestDB/Parquet reads.
+            # Playback/heatmap also work via routed
+            # QuestDB/Parquet reads when STORAGE_READS is on.
             "playback": bool((history and history.enabled)
                              or (storage_cfg
                                  and storage_cfg.storage_reads)),
+            "heatmap": bool((history and history.enabled)
+                            or (storage_cfg
+                                and storage_cfg.storage_reads)),
+            "search": True,
+            "feed_health": True,
             # Alerts are always recorded for /api/alerts + the panel;
             # the webhook only controls external delivery.
             "alerts": True,
@@ -4288,7 +5248,9 @@ def config():
             "storage": storage_cfg is not None,
             "compaction": HISTORY_COMPACT_ENABLE,
         },
-        "sources_enabled": sorted(source_status.keys()),
+        "sources_enabled": sorted(
+            name for name, d in _source_definitions().items()
+            if d["enabled"]),
         # Browser-visible by design: it rides in CARTO tile URLs.
         "carto_api_key": CARTO_API_KEY,
     }
@@ -4367,6 +5329,8 @@ class Handler(BaseHTTPRequestHandler):
                                             and photo_cache.enabled),
                             "error": (photo_cache.error
                                       if photo_cache else None)}}
+            body["feed_health"] = feed_health_report(
+                messages_rate=_messages_rate())
             self.send_json(body)
         elif path == "/api/storage":
             self.send_json(storage_status())
@@ -4411,6 +5375,14 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 limit = 3000
             self.send_json(snapshot(bbox, limit))
+        elif path == "/api/search":
+            try:
+                limit = min(100, max(1, int(
+                    qs.get("limit", ["50"])[0])))
+            except ValueError:
+                limit = 50
+            self.send_json(search_aircraft(
+                qs.get("q", [""])[0], limit=limit))
         elif path == "/api/trails":
             self.send_json(trails_snapshot(
                 parse_bbox(qs), hex_id=qs.get("hex", [None])[0]))
@@ -4437,19 +5409,33 @@ class Handler(BaseHTTPRequestHandler):
             kind = qs.get("kind", ["all"])[0]
             if kind not in ("all", "military", "emergency"):
                 raise ValueError("kind")
-            if history is None or not history.enabled:
+            routed = _routed_heatmap(parse_bbox(qs), frm, to,
+                                     cell, kind)
+            if routed is not None:
+                self.send_json(routed)
+            elif history is None or not history.enabled:
                 self.send_json({"cell": cell, "kind": kind, "cells": [],
                                 "truncated": False,
+                                "source": "sqlite",
                                 "error": "history disabled"})
             else:
-                self.send_json(history.heatmap(parse_bbox(qs), frm, to,
-                                              cell, kind))
+                data = history.heatmap(parse_bbox(qs), frm, to,
+                                       cell, kind)
+                data["source"] = "sqlite"
+                self.send_json(data)
         elif path.startswith("/api/history/"):
             frm, to = self.time_range(qs)
             hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1])
-            pts = history.query(frm=frm, to=to, hex_id=hex_id,
-                                limit=10000) if history else []
-            self.send_json({"hex": hex_id.lower(), "points": pts})
+            try:
+                limit = min(50000, max(1, int(
+                    qs.get("limit", ["10000"])[0])))
+            except ValueError:
+                limit = 10000
+            payload = _history_payload(None, frm, to, limit,
+                                       hex_id=hex_id.lower(),
+                                       sampled=True)
+            payload["hex"] = hex_id.lower()
+            self.send_json(payload)
         elif path == "/api/coverage":
             days = min(365.0, max(1.0, float(qs.get("days", ["30"])[0])))
             name = qs.get("receiver", ["local"])[0]
@@ -4469,8 +5455,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(receiver_stats())
         elif path == "/api/feed-health":
             hours = min(168.0, max(1.0, float(qs.get("hours", ["24"])[0])))
-            self.send_json(history.feed_health(hours) if history
-                           else {"sources": {}})
+            self.send_json(feed_health_payload(hours))
         elif path == "/api/rhythm":
             days = min(90.0, max(1.0, float(qs.get("days", ["7"])[0])))
             self.send_json(history.rhythm(days) if history
@@ -4780,8 +5765,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_csv_history(self, qs):
         frm, to = self.time_range(qs)
-        points = history.query(bbox=parse_bbox(qs), frm=frm, to=to,
-                               limit=50000) if history else []
+        try:
+            limit = min(200000, max(1, int(
+                qs.get("limit", ["50000"])[0])))
+        except ValueError:
+            limit = 50000
+        # Export is capped oldest-first (never silently sampled);
+        # truncation/source/count ride in headers so a capped
+        # export cannot masquerade as complete.
+        payload = _history_payload(parse_bbox(qs), frm, to, limit,
+                                   sampled=False)
+        points = payload["points"]
         buf = io.StringIO()
         fields = ["ts", "hex", "flight", "t", "lat", "lon", "alt", "gs",
                   "squawk", "source", "military"]
@@ -4791,7 +5785,13 @@ class Handler(BaseHTTPRequestHandler):
         writer.writerows(self._csv_safe(r) for r in points)
         self.send_body(buf.getvalue(), "text/csv", 200,
                        {"Content-Disposition":
-                        "attachment; filename=history.csv"})
+                        "attachment; filename=history.csv",
+                        "X-History-Source": payload["source"],
+                        "X-History-Count": str(payload["count"]),
+                        "X-History-Returned": str(len(points)),
+                        "X-History-Truncated":
+                            "true" if payload["truncated"]
+                            else "false"})
 
     def handle_photo_image(self, path):
         hex_id = urllib.parse.unquote(path.split("/")[-2])
@@ -4836,15 +5836,14 @@ class Handler(BaseHTTPRequestHandler):
             limit = min(50000, max(1, int(qs.get("limit", ["5000"])[0])))
         except ValueError:
             limit = 5000
-        routed = _routed_points(parse_bbox(qs), frm, to, limit)
-        if routed is not None:
-            self.send_json({"points": routed, "source": "storage"})
-            return
-        if history is None or not history.enabled:
-            self.send_json({"points": [], "error": "history disabled"})
-            return
-        self.send_json({"points": history.query(
-            bbox=parse_bbox(qs), frm=frm, to=to, limit=limit)})
+        # Playback: time-bucketed sampling across the whole
+        # window when over the cap (sampled=0 opts back into
+        # oldest-first). Routed storage when STORAGE_READS is
+        # on, SQLite fallback otherwise/on storage failure.
+        sampled = qs.get("sampled", ["1"])[0].strip().lower() \
+            not in ("0", "false", "no", "off")
+        self.send_json(_history_payload(parse_bbox(qs), frm, to,
+                                        limit, sampled=sampled))
 
     def handle_metar(self, qs):
         if not METAR_ENABLE:

@@ -48,6 +48,7 @@ __all__ = [
     "drop_partition_sql", "hot_cutoff_ts",
     "duckdb_available", "psycopg_available",
     "cold_history", "cold_heatmap", "cold_playback",
+    "cold_history_count", "cold_history_result", "cold_heatmap_result",
     "merge_hot_cold", "route_sources", "routed_history",
     "POSTGRES_SCHEMA_SQL", "PGStore",
     "point_in_polygon", "point_in_geofence", "rings_from_geojson",
@@ -748,23 +749,46 @@ def _cold_globs(cold_dir, start, end):
     return globs
 
 
+def _cold_query_result(cold_dir, sql_template, params, start, end,
+                       glob_first=True):
+    """(rows, error) for a DuckDB query over the cold glob.
+
+    No matching Parquet files is a legitimate empty archive
+    (rows=[], error=None). Files present but duckdb missing or the
+    query failing is an error, so routed readers can fall back to
+    SQLite instead of serving a silently-empty result. Params are
+    in textual placeholder order; when glob_first the read_parquet
+    glob placeholder comes first and is prepended here, otherwise
+    the caller includes the literal string "@GLOB@" in params at
+    the glob placeholder's position."""
+    globs = _cold_globs(cold_dir, start, end)
+    if not any(_glob.glob(g, recursive=True) for g in globs):
+        return [], None
+    try:
+        import duckdb
+    except Exception as exc:
+        return [], "duckdb unavailable: %s" % exc
+    bound = ([globs] + list(params)) if glob_first else [
+        globs if v == "@GLOB@" else v for v in params]
+    try:
+        conn = duckdb.connect()
+        try:
+            cursor = conn.execute(sql_template, bound)
+            cols = [d[0] for d in cursor.description]
+            return [dict(zip(cols, row))
+                    for row in cursor.fetchall()], None
+        finally:
+            conn.close()
+    except Exception as exc:
+        return [], "cold query failed: %s" % exc
+
+
 def _cold_query(cold_dir, sql_template, params, start, end):
     """Run a parameterized DuckDB query over the cold glob.
     [] when duckdb is missing, no files match, or anything fails."""
-    globs = _cold_globs(cold_dir, start, end)
-    if not any(_glob.glob(g, recursive=True) for g in globs):
-        return []
-    try:
-        import duckdb
-        conn = duckdb.connect()
-        try:
-            cursor = conn.execute(sql_template, [globs] + list(params))
-            cols = [d[0] for d in cursor.description]
-            return [dict(zip(cols, row)) for row in cursor.fetchall()]
-        finally:
-            conn.close()
-    except Exception:
-        return []
+    rows, _err = _cold_query_result(cold_dir, sql_template, params,
+                                    start, end)
+    return rows
 
 
 def _bbox_clause(bbox, params):
@@ -781,27 +805,143 @@ def _bbox_clause(bbox, params):
     return " AND lat BETWEEN ? AND ? AND (lon >= ? OR lon <= ?)"
 
 
+_COLD_COLS = ("ts, hex, lat, lon, alt, gs, track, baro_rate, squawk,"
+              " flight, type, class, military, source, receiver")
+
+
+def _cold_where(start, end, bbox, hex_id, klass, kind, params):
+    """WHERE tail (after the ts range) + params appended in order."""
+    sql = ""
+    sql += _bbox_clause(bbox, params)
+    if hex_id:
+        sql += " AND hex = ?"
+        params.append(str(hex_id).lower())
+    if klass:
+        sql += " AND class = ?"
+        params.append(str(klass).lower())
+    if kind == "military":
+        sql += " AND military = true"
+    elif kind == "emergency":
+        sql += " AND squawk IN ('7500','7600','7700')"
+    elif kind not in (None, "all"):
+        raise ValueError("kind")
+    return sql
+
+
+def cold_history_count(cold_dir, start, end, bbox=None, hex=None,
+                       klass=None, kind=None):
+    """(count, error) of cold positions matching the filters."""
+    if not _finite(start) or not _finite(end):
+        return 0, "bad time range"
+    params = [float(start), float(end)]
+    sql = ("SELECT count(*) AS n FROM read_parquet(?,"
+           " hive_partitioning=false) WHERE ts >= ? AND ts <= ?")
+    sql += _cold_where(start, end, bbox, hex, klass, kind, params)
+    rows, err = _cold_query_result(cold_dir, sql, params, start, end)
+    if err:
+        return 0, err
+    return (int(rows[0]["n"]) if rows else 0), None
+
+
+def cold_history_result(cold_dir, start, end, bbox=None, hex=None,
+                        klass=None, kind=None, limit=100000,
+                        sampled=False, bucket_origin=None,
+                        bucket_width=None, bucket_count=None,
+                        per_bucket=None, stride=None,
+                        known_count=None):
+    """Cold positions with honest cap reporting.
+
+    Returns {rows, count, truncated, sampled, error}. With
+    sampled=True and bucket_* given, at most per_bucket aircraft
+    (first point per hex) are kept per time bucket across the
+    whole window; with stride, every stride-th point in time
+    order (plus the last) is kept. Either way the result spans
+    the window instead of truncating oldest-first. Without
+    sampling, rows are oldest-first capped at limit and
+    truncated says whether more existed."""
+    out = {"rows": [], "count": 0, "truncated": False,
+           "sampled": False, "error": None}
+    if not _finite(start) or not _finite(end):
+        out["error"] = "bad time range"
+        return out
+    limit = max(1, int(limit))
+    count = known_count
+    if count is None:
+        count, err = cold_history_count(cold_dir, start, end, bbox,
+                                        hex, klass, kind)
+        if err:
+            out["error"] = err
+            return out
+    out["count"] = int(count)
+    if count == 0:
+        return out
+    out["truncated"] = count > limit
+    where_params = [float(start), float(end)]
+    where = _cold_where(start, end, bbox, hex, klass, kind,
+                        where_params)
+    base_from = (" FROM read_parquet(?, hive_partitioning=false)"
+                 " WHERE ts >= ? AND ts <= ?" + where)
+    if sampled and count > limit and bucket_width \
+            and _finite(bucket_width) and bucket_width > 0 \
+            and per_bucket:
+        # Bucket params precede the glob placeholder textually.
+        origin = float(bucket_origin if bucket_origin is not None
+                       else start)
+        buckets = max(1, int(bucket_count or 1))
+        sql = ("WITH base AS (SELECT " + _COLD_COLS + ","
+               " LEAST(CAST(floor((ts - ?) / ?) AS BIGINT), ?)"
+               " AS bucket" + base_from + "),"
+               " per_hex AS (SELECT *, ROW_NUMBER() OVER"
+               " (PARTITION BY bucket, hex ORDER BY ts) AS rn1"
+               " FROM base),"
+               " ranked AS (SELECT *, ROW_NUMBER() OVER"
+               " (PARTITION BY bucket ORDER BY hex, ts) AS rn2"
+               " FROM per_hex WHERE rn1 = 1)"
+               " SELECT " + _COLD_COLS + " FROM ranked"
+               " WHERE rn2 <= ? ORDER BY ts, hex LIMIT ?")
+        params = [origin, float(bucket_width), buckets - 1, "@GLOB@"] \
+            + where_params + [max(1, int(per_bucket)), limit]
+        rows, err = _cold_query_result(cold_dir, sql, params,
+                                       start, end, glob_first=False)
+        out["sampled"] = True
+    elif sampled and count > limit and stride and int(stride) > 1:
+        sql = ("WITH base AS (SELECT " + _COLD_COLS + base_from + "),"
+               " ranked AS (SELECT *, ROW_NUMBER() OVER"
+               " (ORDER BY ts, hex) AS rn, count(*) OVER () AS total"
+               " FROM base)"
+               " SELECT " + _COLD_COLS + " FROM ranked"
+               " WHERE (rn - 1) % ? = 0 OR rn = total"
+               " ORDER BY ts, hex LIMIT ?")
+        params = ["@GLOB@"] + where_params \
+            + [int(stride), limit + 1]
+        rows, err = _cold_query_result(cold_dir, sql, params,
+                                       start, end, glob_first=False)
+        out["sampled"] = True
+        if len(rows) > limit:
+            rows = rows[:limit - 1] + rows[-1:]
+    else:
+        sql = ("SELECT " + _COLD_COLS + base_from
+               + " ORDER BY ts, hex LIMIT ?")
+        params = where_params + [limit]
+        rows, err = _cold_query_result(cold_dir, sql, params,
+                                       start, end)
+    if err:
+        out["error"] = err
+        out["rows"] = []
+        return out
+    out["rows"] = rows
+    return out
+
+
 def cold_history(cold_dir, start, end, bbox=None, hex=None, klass=None,
                  limit=100000):
     """Cold positions in [start, end] (epoch), oldest first.
     Optional bbox / hex / class filters. [] when unavailable."""
     if not _finite(start) or not _finite(end):
         return []
-    params = [float(start), float(end)]
-    sql = ("SELECT ts, hex, lat, lon, alt, gs, track, baro_rate, squawk,"
-           " flight, type, class, military, source, receiver"
-           " FROM read_parquet(?, hive_partitioning=false)"
-           " WHERE ts >= ? AND ts <= ?")
-    sql += _bbox_clause(bbox, params)
-    if hex:
-        sql += " AND hex = ?"
-        params.append(str(hex).lower())
-    if klass:
-        sql += " AND class = ?"
-        params.append(str(klass).lower())
-    sql += " ORDER BY ts, hex LIMIT ?"
-    params.append(max(1, int(limit)))
-    return _cold_query(cold_dir, sql, params, start, end)
+    return cold_history_result(cold_dir, start, end, bbox=bbox,
+                               hex=hex, klass=klass,
+                               limit=limit)["rows"]
 
 
 def cold_playback(cold_dir, start, end, bbox=None, limit=200000):
@@ -809,39 +949,42 @@ def cold_playback(cold_dir, start, end, bbox=None, limit=200000):
     return cold_history(cold_dir, start, end, bbox=bbox, limit=limit)
 
 
-def cold_heatmap(cold_dir, start, end, cell_deg=0.1, bbox=None,
-                 klass=None):
-    """Aggregated [{lat, lon, count}] at cell centers."""
+def cold_heatmap_result(cold_dir, start, end, cell_deg=0.1, bbox=None,
+                        klass=None, kind=None, limit_cells=20000):
+    """{cells, truncated, error}: aggregated [{lat, lon, count}]
+    at each cell's south-west corner (matching the SQLite
+    heatmap), hottest first capped at limit_cells."""
+    out = {"cells": [], "truncated": False, "error": None}
     if not _finite(start) or not _finite(end):
-        return []
+        out["error"] = "bad time range"
+        return out
     cell = float(cell_deg) if _finite(cell_deg) and cell_deg > 0 else 0.1
-    sql = ("SELECT floor(lat / ?) * ? + ? / 2 AS lat,"
-           " floor(lon / ?) * ? + ? / 2 AS lon, count(*) AS count"
+    sql = ("SELECT floor(lat / ?) * ? AS lat,"
+           " floor(lon / ?) * ? AS lon, count(*) AS count"
            " FROM read_parquet(?, hive_partitioning=false)"
            " WHERE ts >= ? AND ts <= ?")
     # Placeholders are positional and the cell params precede the
     # glob in the SQL text, so params are built in textual order.
-    params = [cell] * 6
+    params = [cell] * 4 + ["@GLOB@"]
     where = [float(start), float(end)]
-    sql += _bbox_clause(bbox, where)
-    if klass:
-        sql += " AND class = ?"
-        where.append(str(klass).lower())
-    sql += " GROUP BY 1, 2 ORDER BY count DESC"
-    globs = _cold_globs(cold_dir, start, end)
-    if not any(_glob.glob(g, recursive=True) for g in globs):
-        return []
-    try:
-        import duckdb
-        conn = duckdb.connect()
-        try:
-            cursor = conn.execute(sql, params + [globs] + where)
-            cols = [d[0] for d in cursor.description]
-            return [dict(zip(cols, row)) for row in cursor.fetchall()]
-        finally:
-            conn.close()
-    except Exception:
-        return []
+    sql += _cold_where(start, end, bbox, None, klass, kind, where)
+    sql += " GROUP BY 1, 2 ORDER BY count DESC LIMIT ?"
+    rows, err = _cold_query_result(
+        cold_dir, sql, params + where + [max(1, int(limit_cells)) + 1],
+        start, end, glob_first=False)
+    if err:
+        out["error"] = err
+        return out
+    out["truncated"] = len(rows) > limit_cells
+    out["cells"] = rows[:limit_cells]
+    return out
+
+
+def cold_heatmap(cold_dir, start, end, cell_deg=0.1, bbox=None,
+                 klass=None):
+    """Aggregated [{lat, lon, count}] at cell south-west corners."""
+    return cold_heatmap_result(cold_dir, start, end, cell_deg,
+                               bbox, klass)["cells"]
 
 
 # ------------------------------------------------------------- query router

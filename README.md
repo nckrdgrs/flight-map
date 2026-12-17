@@ -179,7 +179,12 @@ The global map (`:8081`) includes:
 - **Map UI:** aircraft trails (the Trails layer shows all; clicking
   an aircraft always shows its own trail in orange, independent of
   that toggle, until its detail panel closes), filters (e.g. by
-  source/type/altitude), search, follow-an-aircraft,
+  source/type/altitude), global search (server-side across **all**
+  tracked aircraft by callsign/hex/registration — exact, then
+  prefix, then contains, punctuation-insensitive; in-view hits show
+  instantly and merge under the server results, click a result or
+  an exact match to pan/select; `/api/search?q=&limit=` capped at
+  100 with total/truncated), follow-an-aircraft,
   nearest-aircraft readout, range rings around your antenna, a
   day/night terminator overlay, and a METAR weather overlay.
 - **Layout:** three menu buttons aligned in one column at the
@@ -223,8 +228,11 @@ The global map (`:8081`) includes:
   watchlist ring, interesting markers, rare/first-seen markers, and
   marker colour by altitude, aircraft category, or data source
   (emergencies always red).
-- **Playback and heatmap** from the locally recorded history (see
-  History below).
+- **Playback and heatmap** from recorded history (see History
+  below). Playback is time-bucketed sampled across the whole
+  window when over its point cap (no oldest-first truncation
+  dropping the newest data), and the panel says how many of how
+  many points, the bucket size, and the source.
 - **Alerts** to a webhook for watched/interesting aircraft nearby
   (off by default; see Alerts below).
 - **Sources:** local receiver, adsb.fi snapshot, FlyItalyADSB
@@ -262,8 +270,20 @@ history DB and degrades gracefully if history is disabled.
 - **Receiver stats** — aircraft seen today / 7 days, message rate,
   current and record max range, ADS-B vs MLAT counts among local
   aircraft, per-source counts (`/api/receiver-stats`).
-- **Feed health** — per-source uptime % and count sparkline over
-  24 h from minute samples (`/api/feed-health`).
+- **Feed health** — per-source health in the left-menu **Status**
+  section (and with 24 h uptime %/count sparklines in Receiver):
+  every known source, enabled or not, with red/amber/green/grey
+  state, fix hints, aircraft count, tracked count, data age and
+  poll age. Local receiver shows decoding state and messages/s
+  when readsb `stats.json` is observable (labelled "not
+  observable" otherwise); adsb.fi shows snapshot locked/unlocked;
+  FlyItalyADSB/adsb.lol/airplanes.live/ADSBHub show their poll or
+  stream state. States deduced from poll results or attributed
+  aircraft are labelled *(inferred)* — feed-connection state
+  inside ultrafeeder/aggregators is not observable from
+  globalmap and is never claimed. `/api/feed-health` (also in
+  `/api/health` as `feed_health`); works with SQLite history off,
+  sparklines/uptime need it on.
 - **Traffic rhythm** — hourly distinct aircraft, military vs
   civil, 7 days (`/api/rhythm`); older hours come from rollups.
 
@@ -493,7 +513,8 @@ sudo chown -R 65534:65534 data/globalmap
 ```
 
 Set `HISTORY_ENABLE=false` to stop recording (playback/heatmap
-then only cover whatever is already stored). The database files
+then only cover whatever is already stored — or routed
+QuestDB/Parquet when `STORAGE_READS=true`, below). The database files
 are git-ignored; scheduled backups land in
 `data/globalmap/backups/` (see above).
 
@@ -523,10 +544,11 @@ fallback (below).
                                                 (small relational +
                                                  spatial data only)
 
-  reads: with STORAGE_READS=true, history/playback route across
-         QuestDB (hot window) + DuckDB over Parquet (cold);
-         heatmap, per-aircraft track and history CSV export stay
-         on SQLite for now. STORAGE_READS=false = all SQLite.
+  reads: with STORAGE_READS=true, history/playback, heatmap,
+         per-aircraft track and history CSV export all route
+         across QuestDB (hot window) + DuckDB over Parquet
+         (cold), falling back to SQLite if a needed layer is
+         down/disabled. STORAGE_READS=false = all SQLite.
 ```
 
 | Layer | Tool | Job | Data lives in |
@@ -591,6 +613,26 @@ with URL-special characters. Rotating the password later: the
 `docker compose exec postgis psql -U flightmap -c "ALTER USER flightmap PASSWORD '<new>';"`,
 then update `.env` to match and restart globalmap.
 
+**Routed reads.** With `STORAGE_READS=true`: playback
+(`/api/history`, time-bucketed sampling across the whole window
+over the cap; `sampled=0` opts back into oldest-first), heatmap
+(`/api/heatmap`, aggregated per layer and merged, all/military/
+emergency kinds, hottest-20,000-cells truncation flagged),
+per-aircraft history (`/api/history/<hex>`, stride-sampled over
+the cap keeping first/last) and history CSV export
+(`/api/export/history.csv`, capped oldest-first — never silently
+sampled — with `X-History-Source/-Count/-Returned/-Truncated`
+headers; `limit` up to 200000) all read hot+cold, split at the
+hot-retention cutoff with the point cap allocated across layers
+by matching count. Responses carry `source`
+(`storage`/`sqlite`), `count`, `returned`, `truncated` and
+`sampled` so a capped or sampled result cannot masquerade as
+complete. If a needed layer is disabled or errors, the read
+falls back to SQLite instead of serving empty/partial storage
+results; an empty-but-healthy storage layer is served as empty
+(that is the cutover you opted into — flip `STORAGE_READS=false`
+to compare against SQLite while soaking).
+
 **Graceful degradation and the SQLite fallback.** Each layer has
 an enable flag (`QUESTDB_ENABLE`, `POSTGRES_ENABLE`,
 `COLD_ENABLE`, all default true) and globalmap starts and serves
@@ -601,9 +643,9 @@ PostGIS is down, geofences/events/registry are unavailable and the
 rest works; cold reads just cover less history. History reads
 stay on SQLite while `STORAGE_READS=false` (the default) while
 the new layers fill and soak; flip it to `true` to route
-history/playback reads across hot + cold (heatmap, per-aircraft
-track and CSV export remain SQLite), and back to `false` any
-time to fall back. If a needed storage layer is down or
+history/playback, heatmap, per-aircraft track and CSV export
+reads across hot + cold, and back to `false` any time to fall
+back. If a needed storage layer is down or
 disabled, routed history falls back to SQLite instead of
 serving empty results.
 Note the enable flags tell globalmap not to use a layer; the

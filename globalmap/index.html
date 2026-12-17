@@ -199,6 +199,15 @@
   .sect-head { font-weight: 600; margin: 10px 0 2px; }
   .feed-row { display: flex; align-items: center; gap: 6px; margin: 3px 0; }
   .feed-name { flex: 0 0 86px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .feed-health { margin-top: 6px; }
+  .feed-health .feed-row { align-items: flex-start; flex-wrap: wrap; }
+  .feed-state-green { color: #2ecc71; }
+  .feed-state-amber { color: #ffb300; }
+  .feed-state-red { color: #ff6b6b; }
+  .feed-state-grey { color: #9aa4b0; }
+  .feed-hint { flex-basis: 100%; margin-left: 14px; }
+  #searchResults { margin: 4px 0; padding-left: 18px; }
+  #searchResults li { cursor: pointer; margin: 2px 0; }
   .spark { flex: 0 0 72px; background: rgba(255,255,255,.04); border-radius: 3px; }
   .visitor-row { display: flex; align-items: center; gap: 8px; }
   .visitor-thumb { width: 56px; height: 38px; object-fit: cover; border-radius: 4px;
@@ -472,13 +481,15 @@
     <details open id="statusSection" data-cat="status">
       <summary>Status</summary>
       <div id="statusText">loading…</div>
+      <div id="feedHealthStatus" class="feed-health muted">feed health loading…</div>
     </details>
 
     <details open id="searchSection" data-cat="search">
       <summary>Search</summary>
-      <input type="text" id="searchBox" placeholder="callsign / hex / registration">
+      <input type="text" id="searchBox" placeholder="callsign / hex / registration (all tracked)">
       <button id="searchBtn" type="button">Find</button>
       <div class="muted" id="searchMsg"></div>
+      <ul class="list" id="searchResults"></ul>
     </details>
 
 
@@ -597,6 +608,7 @@
       <input type="range" id="pbScrub" min="0" max="3600" step="10" value="0" disabled>
       <button id="pbPlay" type="button" disabled>▶ Play</button>
       <span class="muted" id="pbTime">live</span>
+      <div class="muted" id="pbNote"></div>
     </details>
 
     
@@ -1089,7 +1101,7 @@ let iconManifest = null;             // /api/icons: types/prefixes/custom
 const iconSvgCache = new Map();      // icon name -> svg text (or null)
 const iconPending = new Set();       // names being fetched
 let suppressMove = false;
-let playback = {active: false, playing: false, from: 0, to: 0, byHex: new Map(), timer: null};
+let playback = {active: false, playing: false, from: 0, to: 0, byHex: new Map(), timer: null, bucketWidth: null, sampled: false};
 let interestingHexes = new Set(), rareHexes = new Set();
 let interestingLoadedAt = 0, rareLoadedAt = 0;
 
@@ -2414,23 +2426,115 @@ function findAndFollow(ac) {
   map.setView([ac.lat, ac.lon], Math.max(map.getZoom(), 10));
   openAircraftDetail(ac);
 }
-function doSearch() {
-  const q = $("searchBox").value.trim().toLowerCase();
+let searchSeq = 0;
+function searchNorm(v) {
+  return String(v || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+function localSearch(q) {
+  /* Instant results from aircraft already loaded in the viewport;
+     merged under the server-wide results when they land. */
+  const nq = searchNorm(q.replace(/^~/, ""));
+  if (!nq) return [];
+  const scored = [];
+  for (const e of entries.values()) {
+    const ac = e.ac;
+    let best = null;
+    for (const field of ["flight", "hex", "r"]) {
+      const value = searchNorm(field === "hex"
+        ? String(ac.hex || "").replace(/^~/, "") : ac[field]);
+      if (!value) continue;
+      const kind = value === nq ? 0 : value.startsWith(nq) ? 1
+        : value.includes(nq) ? 2 : -1;
+      if (kind >= 0 && (best === null || kind < best.kind))
+        best = {kind: kind, field: field};
+    }
+    if (best) scored.push({ac: ac, kind: best.kind, field: best.field});
+  }
+  scored.sort((a, b) => a.kind - b.kind);
+  return scored.map(x => Object.assign({}, x.ac,
+    {match: {field: x.field,
+             kind: ["exact", "prefix", "contains"][x.kind]},
+     local: true}));
+}
+function renderSearchResults(results, note) {
+  const ul = $("searchResults");
+  ul.innerHTML = "";
+  for (const ac of results.slice(0, 20)) {
+    const bits = [labelFor(ac), String(ac.hex || "").toUpperCase()];
+    if (ac.r) bits.push(ac.r);
+    if (ac.t) bits.push(ac.t);
+    if (ac.source) bits.push(ac.source);
+    if (typeof ac.age_s === "number") bits.push(Math.round(ac.age_s) + " s old");
+    if (ac.match) bits.push(ac.match.kind + " " + ac.match.field + " match");
+    const li = document.createElement("li");
+    li.textContent = bits.join(" · ");
+    li.addEventListener("click", () => {
+      $("searchMsg").textContent = "Found " + labelFor(ac) +
+        " (" + String(ac.hex).toUpperCase() + ")";
+      gotoSearchHit(ac);
+    });
+    ul.appendChild(li);
+  }
+  if (note) $("searchMsg").textContent = note;
+}
+function gotoSearchHit(ac) {
+  const e = entries.get(ac.hex);
+  if (e) { findAndFollow(e.ac); return; }
+  /* Not loaded (outside viewport): pan there, follow, and open
+     the detail once the next poll loads it. */
+  if (typeof ac.lat === "number" && typeof ac.lon === "number")
+    map.setView([ac.lat, ac.lon], Math.max(map.getZoom(), 10));
+  setFollow(ac.hex);
+  if (typeof setPendingSelected === "function")
+    setPendingSelected(ac.hex);
+  openAircraftDetail(ac);
+}
+async function doSearch() {
+  const q = $("searchBox").value.trim();
   if (!q) return;
-  const all = [...entries.values()].map(e => e.ac);
-  const exact = all.find(ac =>
-    String(ac.flight || "").trim().toLowerCase() === q ||
-    String(ac.hex).toLowerCase() === q ||
-    String(ac.r || "").toLowerCase() === q);
-  const hit = exact || all.find(ac =>
-    String(ac.flight || "").toLowerCase().includes(q) ||
-    String(ac.hex).toLowerCase().includes(q) ||
-    String(ac.r || "").toLowerCase().includes(q));
-  if (hit) {
-    $("searchMsg").textContent = "Found " + labelFor(hit) + " (" + hit.hex.toUpperCase() + ")";
-    findAndFollow(hit);
-  } else {
-    $("searchMsg").textContent = "No match among currently loaded aircraft.";
+  const seq = ++searchSeq;
+  const local = localSearch(q);
+  const localExact = local.find(ac => ac.match.kind === "exact");
+  if (local.length)
+    renderSearchResults(local, local.length + " in view — searching all tracked aircraft…");
+  else
+    renderSearchResults([], "Searching all tracked aircraft…");
+  if (localExact) gotoSearchHit(localExact);   // instant, as before
+  try {
+    const data = await getJSON("/api/search?q=" +
+      encodeURIComponent(q) + "&limit=50");
+    if (seq !== searchSeq) return;             // newer search won
+    const server = Array.isArray(data.results) ? data.results : [];
+    const seen = new Set(server.map(ac => ac.hex));
+    /* Server order is authoritative (exact > prefix > contains,
+       freshest first); local-only hits (just expired server-side
+       or not yet merged) append after. */
+    const merged = server.concat(local.filter(ac => !seen.has(ac.hex)));
+    if (!merged.length) {
+      renderSearchResults([], "No match among all tracked aircraft.");
+      return;
+    }
+    const total = typeof data.total === "number" ? data.total : merged.length;
+    const note = total + " match" + (total === 1 ? "" : "es") +
+      " among all tracked aircraft" +
+      (data.truncated ? " (showing first " + merged.length + ")" : "") +
+      (merged.length > 1 && !merged.some(ac => ac.match && ac.match.kind === "exact")
+        ? " — click one to pan to it" : "");
+    renderSearchResults(merged, note);
+    const exact = merged.find(ac => ac.match && ac.match.kind === "exact");
+    if (exact && (!localExact || exact.hex !== localExact.hex))
+      gotoSearchHit(exact);
+    else if (!localExact && merged.length === 1)
+      gotoSearchHit(merged[0]);
+  } catch (e) {
+    if (seq !== searchSeq) return;
+    if (local.length) {
+      renderSearchResults(local,
+        "Server search unavailable (" + e.message + ") — in-view results only.");
+      if (!localExact && local.length === 1) gotoSearchHit(local[0]);
+    } else {
+      renderSearchResults([], "Search unavailable: " + e.message);
+    }
   }
 }
 $("searchBtn").addEventListener("click", doSearch);
@@ -2601,7 +2705,9 @@ $("lMetar").addEventListener("change", () => {
 /* ---------- heatmap ---------- */
 let heatSeq = 0;
 async function refreshHeatmap() {
-  if (!$("lHeatmap").checked || !config.features.history) return;
+  if (!$("lHeatmap").checked ||
+      !(config.features.heatmap !== undefined
+        ? config.features.heatmap : config.features.history)) return;
   /* A slow earlier response must not overwrite a newer view/filter. */
   const seq = ++heatSeq;
   const now = Math.floor(Date.now() / 1000);
@@ -2621,10 +2727,16 @@ async function refreshHeatmap() {
       "&kind=" + encodeURIComponent(kind));
     if (seq !== heatSeq || !$("lHeatmap").checked) return;
     heatLayer.clearLayers();
-    $("heatNote").textContent = data.truncated
-      ? "Showing the hottest 20,000 cells — zoom in or pick a " +
-        "coarser detail for full coverage."
-      : "";
+    $("heatNote").textContent = data.error
+      ? "Heatmap unavailable: " + data.error
+      : (data.truncated
+        ? "Showing the hottest 20,000 cells — zoom in or pick a " +
+          "coarser detail for full coverage."
+        : "") +
+        (data.source ? (data.truncated ? " " : "") +
+          "Source: " + (data.source === "storage"
+            ? "QuestDB/Parquet (routed)" : "SQLite history") + "."
+          : "");
     const cell = typeof data.cell === "number" ? data.cell : 0.5;
     const cells = data.cells || [];
     const max = cells.reduce((m, c) => Math.max(m, c.count || 0), 1);
@@ -2727,7 +2839,27 @@ async function fetchHistory(preserveWindow) {
   $("pbTime").textContent = "loading history…";
   try {
     const data = await getJSON("/api/history?bbox=" + bboxParam() +
-      "&from=" + playback.from + "&to=" + playback.to + "&limit=5000");
+      "&from=" + playback.from + "&to=" + playback.to +
+      "&limit=20000&sampled=1");
+    playback.bucketWidth = (typeof data.bucket_width_s === "number")
+      ? data.bucket_width_s : null;
+    playback.sampled = !!data.sampled;
+    const note = $("pbNote");
+    if (note) note.textContent = data.error
+      ? "History unavailable: " + data.error
+      : (typeof data.count === "number"
+        ? (data.returned != null ? data.returned
+             : (data.points || []).length).toLocaleString() + " of " +
+          data.count.toLocaleString() + " points" +
+          (data.sampled
+            ? " — time-bucketed sample across the whole window" +
+              (playback.bucketWidth
+                ? " (~" + Math.round(playback.bucketWidth) + " s buckets)"
+                : "")
+            : data.truncated ? " — capped" : "") +
+          " · source: " + (data.source === "storage"
+            ? "QuestDB/Parquet (routed)" : "SQLite history")
+        : "");
     playback.byHex = new Map();
     for (const p of data.points || []) {
       if (typeof p.lat !== "number" || typeof p.lon !== "number" || !p.hex) continue;
@@ -2737,7 +2869,9 @@ async function fetchHistory(preserveWindow) {
     for (const pts of playback.byHex.values()) pts.sort((a, b) => a.ts - b.ts);
   } catch (e) {
     playback.byHex = new Map();
+    playback.bucketWidth = null;
     $("pbTime").textContent = "history unavailable";
+    if ($("pbNote")) $("pbNote").textContent = "";
   }
   renderPlayback();
 }
@@ -2754,7 +2888,9 @@ function renderPlayback() {
       if (!best || Math.abs(pts[mid].ts - t) < Math.abs(best.ts - t)) best = pts[mid];
       if (pts[mid].ts < t) lo = mid + 1; else hi = mid - 1;
     }
-    if (!best || Math.abs(best.ts - t) > 60) continue;
+    const tol = playback.sampled && playback.bucketWidth
+      ? Math.max(60, playback.bucketWidth * 0.75) : 60;
+    if (!best || Math.abs(best.ts - t) > tol) continue;
     const idx = pts.indexOf(best);
     const other = pts[idx + 1] || pts[idx - 1];
     const ac = {hex: hex, flight: best.flight, r: null, t: best.t || null,
@@ -2779,7 +2915,8 @@ function renderPlayback() {
     });
     shown++;
   }
-  $("pbTime").textContent = new Date(t * 1000).toLocaleString() + " · " + shown + " aircraft";
+  $("pbTime").textContent = new Date(t * 1000).toLocaleString() + " · " + shown + " aircraft" +
+    (playback.sampled ? " (sampled)" : "");
   setStatus("PLAYBACK — live polling paused");
 }
 function stopPlaybackTimer() {
@@ -3029,35 +3166,98 @@ async function refreshReceiverStats() {
     if (cv) sparkline(cv, samples.map(x => numOrNull(x && x.messages_rate)), "#2ecc71");
   } catch (e) { $("receiverStats").textContent = historyOffNote(e); }
 }
+function fmtAgeS(v) {
+  if (typeof v !== "number" || !isFinite(v)) return null;
+  if (v < 90) return Math.round(v) + " s";
+  if (v < 5400) return Math.round(v / 60) + " min";
+  return (v / 3600).toFixed(1) + " h";
+}
+const FEED_STATE_COLORS = {green: "#2ecc71", amber: "#ffb300",
+                           red: "#ff6b6b", grey: "#9aa4b0"};
+function feedHealthRow(name, src, withSpark) {
+  const state = FEED_STATE_COLORS[src.state] ? src.state
+    : (src.ok ? "green" : "red");
+  const row = document.createElement("div");
+  row.className = "feed-row";
+  const label = document.createElement("span");
+  label.className = "feed-name feed-state-" + state;
+  label.textContent = "● " + (src.label || name);
+  label.title = name + " — " + state +
+    (src.basis ? " (" + src.basis + ")" : "");
+  row.appendChild(label);
+  if (withSpark) {
+    const cv = document.createElement("canvas");
+    cv.width = 72; cv.height = 18; cv.className = "spark";
+    const samples = Array.isArray(src.samples) ? src.samples : [];
+    sparkline(cv, samples.map(x => x && x.ok ? (numOrNull(x.count) || 0) : 0),
+              FEED_STATE_COLORS[state]);
+    row.appendChild(cv);
+  }
+  const bits = [];
+  if (src.reason) bits.push(src.reason);
+  if (src.decoding && src.kind === "receiver" &&
+      src.reason !== src.decoding) bits.push(src.decoding);
+  if (src.snapshot && name === "adsbfi")
+    bits.push("snapshot " + src.snapshot);
+  if (typeof src.messages_rate === "number")
+    bits.push(fmtNum(src.messages_rate, 1) + " msg/s");
+  else if (name === "local" && src.messages_rate_note)
+    bits.push("msg/s " + src.messages_rate_note);
+  if (src.count != null)
+    bits.push(src.count.toLocaleString() + " " +
+      (src.count_label || "aircraft"));
+  if (typeof src.tracked === "number" && src.enabled)
+    bits.push(src.tracked.toLocaleString() + " tracked");
+  const dataAge = fmtAgeS(src.data_age_s);
+  if (dataAge) bits.push("data " + dataAge + " old");
+  const pollAge = fmtAgeS(src.poll_age_s);
+  if (pollAge && src.enabled) bits.push("polled " + pollAge + " ago");
+  if (src.uptime_pct != null)
+    bits.push("up " + fmtNum(src.uptime_pct, 1) + "%/24h");
+  if (src.basis === "inferred") bits.push("(inferred)");
+  const meta = document.createElement("span");
+  meta.className = "muted";
+  meta.textContent = bits.join(" · ");
+  row.appendChild(meta);
+  if (src.hint && state !== "green") {
+    const hint = document.createElement("div");
+    hint.className = "feed-hint muted";
+    hint.textContent = "Fix: " + src.hint;
+    row.appendChild(hint);
+  }
+  return row;
+}
+function renderFeedHealth(data) {
+  const sources = (data && data.sources) || {};
+  const names = Object.keys(sources);
+  for (const [id, withSpark] of [["feedHealthStatus", false],
+                                 ["feedHealth", true]]) {
+    const box = $(id);
+    if (!box) continue;
+    box.innerHTML = names.length ? ""
+      : '<div class="muted">no feed data</div>';
+    for (const name of names)
+      box.appendChild(feedHealthRow(name, sources[name] || {},
+                                    withSpark));
+  }
+}
+let feedHealthInflight = null;
 async function refreshFeedHealth() {
-  const box = $("feedHealth");
-  try {
-    const data = await getJSON("/api/feed-health");
-    const sources = (data && data.sources) || {};
-    const names = Object.keys(sources);
-    box.innerHTML = names.length ? "" : '<div class="muted">no feed data</div>';
-    for (const name of names) {
-      const s = sources[name] || {};
-      const row = document.createElement("div");
-      row.className = "feed-row";
-      const label = document.createElement("span");
-      label.className = "feed-name";
-      label.textContent = (s.ok ? "● " : "○ ") + name;
-      label.style.color = s.ok ? "#2ecc71" : "#ff6b6b";
-      const meta = document.createElement("span");
-      meta.className = "muted";
-      meta.textContent = (s.count != null ? s.count + " ac" : "") +
-        (s.uptime_pct != null ? " · up " + fmtNum(s.uptime_pct, 1) + "%" : "") +
-        (s.error ? " · " + s.error : "");
-      const cv = document.createElement("canvas");
-      cv.width = 72; cv.height = 18; cv.className = "spark";
-      const samples = Array.isArray(s.samples) ? s.samples : [];
-      sparkline(cv, samples.map(x => x && x.ok ? (numOrNull(x.count) || 0) : 0),
-                s.ok ? "#29b6f6" : "#ff6b6b");
-      row.appendChild(label); row.appendChild(cv); row.appendChild(meta);
-      box.appendChild(row);
+  if (feedHealthInflight) return feedHealthInflight;
+  feedHealthInflight = (async () => {
+    try {
+      renderFeedHealth(await getJSON("/api/feed-health"));
+    } catch (e) {
+      for (const id of ["feedHealthStatus", "feedHealth"]) {
+        const box = $(id);
+        if (box) box.innerHTML = '<div class="muted">feed health unavailable — ' +
+          esc(e.message) + "</div>";
+      }
+    } finally {
+      feedHealthInflight = null;
     }
-  } catch (e) { box.innerHTML = '<div class="muted">' + esc(historyOffNote(e)) + "</div>"; }
+  })();
+  return feedHealthInflight;
 }
 function drawRhythm(data) {
   const cv = $("rhythmCanvas"); if (!cv) return;
@@ -4836,12 +5036,14 @@ function applyReceiversFromConfig(cfg) {
 function applyFeatures() {
   const f = config.features;
   $("lMetar").disabled = !f.metar;
-  $("lHeatmap").disabled = !f.history;
+  $("lHeatmap").disabled = !(f.heatmap !== undefined ? f.heatmap
+                                                      : f.history);
   /* A restored-on layer whose feature is off must not draw (its checkbox
      is disabled, so the user could not turn it off); the checked state
      is kept so the preference returns if the feature is re-enabled. */
   if (!f.metar) metarLayer.clearLayers();
-  if (!f.history) heatLayer.clearLayers();
+  if (!(f.heatmap !== undefined ? f.heatmap : f.history))
+    heatLayer.clearLayers();
   $("pbToggle").disabled = !(f.playback !== undefined ? f.playback
                                                      : f.history);
   if (!f.alerts) $("alertsSection").style.display = "none";
@@ -4915,6 +5117,7 @@ async function init() {
   if (sectionOpen("eventsSection") || !featureOn("events")) refreshEvents();
   refreshStorage();
   refreshStats();  setInterval(refreshStats, 10000);
+  refreshFeedHealth();  setInterval(refreshFeedHealth, 60000);
   refreshAlerts(); setInterval(refreshAlerts, 15000);
   setInterval(refreshAircraft, 5000);
   refreshAircraft();

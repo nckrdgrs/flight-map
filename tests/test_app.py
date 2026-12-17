@@ -1018,7 +1018,9 @@ class FrontendPersistenceTest(unittest.TestCase):
         # fetch and draw anyway, with the checkbox disabled.
         self.assertIn('!$("lMetar").checked || !config.features.metar',
                       self.html)
-        self.assertIn('!$("lHeatmap").checked || !config.features.history',
+        # Heatmap gates on its own feature flag now (routed
+        # storage can serve it with SQLite history disabled).
+        self.assertIn('config.features.heatmap !== undefined',
                       self.html)
 
 
