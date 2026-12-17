@@ -255,7 +255,6 @@
 <div id="followbar"><span id="followText"></span><button id="stopFollow" type="button">Stop following</button></div>
 
 <nav id="menuRail" aria-label="Map menus">
-  <button id="railPanel" type="button" title="Settings menu" aria-label="Toggle settings menu" aria-expanded="true">☰</button>
   <button id="railFilters" type="button" title="Filters (f)" aria-label="Toggle filters menu" aria-expanded="false">⧩<span class="rail-badge" id="filterBadge"></span></button>
   <button id="railLayers" type="button" title="Layers (y)" aria-label="Toggle layers menu" aria-expanded="false">▱</button>
 </nav>
@@ -412,7 +411,7 @@
 </div>
 
 <div id="panel" class="side-panel">
-  <div id="panelHead" class="side-head"><b>Flight map</b><button id="panelToggle" type="button" aria-label="Toggle panel">☰</button></div>
+  <div id="panelHead" class="side-head"><b>Flight map</b><button id="panelToggle" type="button" title="Settings menu" aria-label="Toggle settings menu" aria-expanded="true">☰</button></div>
   <div id="panelBody" class="side-body">
     <details open id="statusSection" data-cat="status">
       <summary>Status</summary>
@@ -899,6 +898,7 @@ function restoreState() {
     if (typeof state.panelCollapsed === "boolean" &&
         window.innerWidth > 700)
       $("panel").classList.toggle("collapsed", state.panelCollapsed);
+    syncPanelToggle();
     /* infoCollapsed is new; older saved state only has legendCollapsed
        (the old right-side legend menu) -- migrate it so the right
        panel starts in the state the user left the legend in. */
@@ -2615,7 +2615,15 @@ $("pbPlay").addEventListener("click", () => {
 });
 
 /* ---------- panel collapse ---------- */
-$("panelToggle").addEventListener("click", () => $("panel").classList.toggle("collapsed"));
+function syncPanelToggle() {
+  $("panelToggle").setAttribute("aria-expanded",
+    $("panel").classList.contains("collapsed") ? "false" : "true");
+}
+function togglePanel(force) {
+  $("panel").classList.toggle("collapsed", force);
+  syncPanelToggle(); saveState();
+}
+$("panelToggle").addEventListener("click", () => togglePanel());
 $("infoToggle").addEventListener("click", toggleInfoPanel);
 $("detailClose").addEventListener("click", closeAircraftDetail);
 $("legendSearch").addEventListener("input", renderLegend);
@@ -2644,12 +2652,11 @@ for (const el of document.querySelectorAll(
   el.addEventListener("change", saveState);
   el.addEventListener("input", saveState);
 }
-$("panelToggle").addEventListener("click", saveState);
 /* Only user moves are saved: follow-mode pans, receiver centering and
    view restore set suppressMove and must not overwrite the saved view. */
 map.on("moveend", () => { if (!suppressMove) saveState(); });
 if (window.innerWidth <= 700) {
-  $("panel").classList.add("collapsed");
+  $("panel").classList.add("collapsed"); syncPanelToggle();
   $("infoPanel").classList.add("collapsed");
 }
 syncRightDock();
@@ -3617,10 +3624,9 @@ function paletteActions() {
     {label: "Marker colour: source", run: () => { $("lColorMode").value = "source"; refreshIcons(); saveState(); }},
     {label: "Stop following", run: () => setFollow(null)},
     {label: "Toggle info panel (right)", run: toggleInfoPanel},
-    {label: "Toggle settings menu (left)", run: () => {
-      $("panel").classList.toggle("collapsed"); saveState(); }},
+    {label: "Toggle settings menu (left)", run: () => togglePanel()},
     {label: "Show status (left menu)", run: () => {
-      $("panel").classList.remove("collapsed");
+      togglePanel(false);
       $("statusSection").open = true; saveState(); }},
     {label: "Close aircraft detail panel", run: closeAircraftDetail},
     {label: "Copy share link", run: copyShareLink},
@@ -3690,7 +3696,7 @@ document.addEventListener("keydown", ev => {
   if (typing || ev.ctrlKey || ev.metaKey || ev.altKey) return;
   switch (ev.key) {
     case "/": ev.preventDefault();
-      $("panel").classList.remove("collapsed"); $("searchBox").focus(); break;
+      togglePanel(false); $("searchBox").focus(); break;
     case "m": toggleClass("military"); break;
     case "e": toggleClass("emergency"); break;
     case "h": toggleCheckbox("lHeatmap"); break;
@@ -3705,12 +3711,6 @@ document.addEventListener("keydown", ev => {
 
 /* ----- wiring for the new sections ----- */
 function wireNewSections() {
-  $("railPanel").addEventListener("click", () => {
-    $("panel").classList.toggle("collapsed");
-    $("railPanel").setAttribute("aria-expanded",
-      $("panel").classList.contains("collapsed") ? "false" : "true");
-    saveState();
-  });
   $("railFilters").addEventListener("click", () => toggleMenu("filters"));
   $("railLayers").addEventListener("click", () => toggleMenu("layers"));
   $("filtersClose").addEventListener("click", () => setMenuOpen("filters", false));
@@ -3748,7 +3748,7 @@ function wireNewSections() {
   /* mobile bottom-sheet handle: tap the header (not the button) to expand */
   $("panelHead").addEventListener("click", ev => {
     if (window.innerWidth <= 700 && ev.target !== $("panelToggle")) {
-      $("panel").classList.toggle("collapsed"); saveState();
+      togglePanel();
     }
   });
   $("infoHead").addEventListener("click", ev => {
@@ -3843,8 +3843,7 @@ async function init() {
   refreshPlaneAlertStatus();
   refreshMarkerSets(true);
   $("lTrailOpacityVal").textContent = $("lTrailOpacity").value + "%";
-  $("railPanel").setAttribute("aria-expanded",
-    $("panel").classList.contains("collapsed") ? "false" : "true");
+  syncPanelToggle();
   updateFilterBadge();
   if (sectionOpen("receiverSection")) refreshReceiverSection();
   if (sectionOpen("analysisSection")) refreshAnalysis();

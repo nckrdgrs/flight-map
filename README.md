@@ -127,11 +127,12 @@ The global map (`:8081`) includes:
   source/type/altitude), search, follow-an-aircraft,
   nearest-aircraft readout, range rings around your antenna, a
   day/night terminator overlay, and a METAR weather overlay.
-- **Layout:** a left icon rail opens three menus: the hamburger
+- **Layout:** the **Flight map** panel header's ☰ toggles the
   settings menu (search, watchlist, saved views/share/export/
-  screenshot, settings incl. basemap and icon size, playback),
-  a dedicated **Filters** menu (`f` key, badge shows active-filter
-  count), and a dedicated **Layers** menu (`y` key). Filters and
+  screenshot, settings incl. basemap and icon size, playback);
+  a left icon rail beside it opens a dedicated **Filters** menu
+  (`f` key, badge shows active-filter count) and a dedicated
+  **Layers** menu (`y` key). Filters and
   Layers are no longer categories inside the hamburger menu; their
   open/closed state and every control persist in the browser, in
   saved views, and in share URLs. On mobile they are bottom sheets. Analysis/stats/informational sections live
