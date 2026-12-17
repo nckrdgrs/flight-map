@@ -163,6 +163,18 @@ Then open:
 
 The global map (`:8081`) includes:
 
+- **Trail backfill:** clicking an aircraft merges your own history
+  (in-memory + SQLite, or QuestDB/Parquet when `STORAGE_READS=true`)
+  with the adsb.lol stored trace (`/1/trace/full/{hex}`, metered;
+  `ADSB_LOL_API_KEY` raises quota), deduped and trimmed to the
+  current flight, so the trail covers the flight even if this stack
+  just started. Own points draw solid orange, adsb.lol backfill
+  dashed; the detail panel shows span and per-source counts.
+  Upstream 404/429/network failure degrades to own-history-only.
+  Controls: `TRAIL_BACKFILL_ENABLE` (default true),
+  `TRAIL_BACKFILL_HOURS` (24), `TRAIL_BACKFILL_CACHE_S` (300,
+  per-hex upstream cache), `TRAIL_BACKFILL_MAX_POINTS` (3000,
+  downsample cap). Non-ICAO (`~`) hexes use own history only.
 - **Map UI:** aircraft trails (the Trails layer shows all; clicking
   an aircraft always shows its own trail in orange, independent of
   that toggle, until its detail panel closes), filters (e.g. by

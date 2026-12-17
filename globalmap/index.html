@@ -1898,6 +1898,7 @@ function detailHtml(ac) {
     '<div class="sect" data-sect="route"></div>' +
     '<div class="sect" data-sect="photo"></div>' +
     '<div class="sect" data-sect="airframes"></div>' +
+    '<div class="sect" data-sect="trail"></div>' +
     '<div class="sect" data-sect="prediction"></div>' +
     '<div class="sect" data-sect="profile"><b>Altitude / speed (6 h)</b><br>' +
     '<canvas width="260" height="110" style="width:100%"></canvas></div>' +
@@ -2240,20 +2241,59 @@ function refreshDetailLive() {
   }
 }
 let selectedHex = null;   // aircraft whose trail is shown on click
+let selectedTrailSeq = 0;
+function drawSelectedTrail(points) {
+  /* Own-history points solid orange; adsb.lol backfill dashed so
+     it is obvious which part this stack recorded itself. Segment
+     boundaries are shared so the line stays continuous. */
+  selectedTrailLayer.clearLayers();
+  let seg = [], segSrc = null;
+  const flush = () => {
+    if (seg.length >= 2)
+      L.polyline(seg, {color: "#ff9100", weight: 3,
+        opacity: segSrc === "adsblol" ? 0.75 : 0.9,
+        dashArray: segSrc === "adsblol" ? "6 6" : null,
+        interactive: false}).addTo(selectedTrailLayer);
+  };
+  for (const p of points) {
+    if (segSrc !== null && p.src !== segSrc) {
+      seg.push([p.lat, p.lon]); flush();
+      seg = [[p.lat, p.lon]]; segSrc = p.src;
+    } else {
+      seg.push([p.lat, p.lon]); segSrc = p.src;
+    }
+  }
+  flush();
+}
 async function refreshSelectedTrail() {
   if (!selectedHex) return;
+  const hex = selectedHex, seq = ++selectedTrailSeq;
   try {
-    const data = await getJSON("/api/trails?hex=" +
-                               encodeURIComponent(selectedHex));
-    const pts = ((data.trails || {})[selectedHex] || [])
-      .filter(p => typeof p[0] === "number" && typeof p[1] === "number")
-      .map(p => [p[0], p[1]]);
-    const e = entries.get(selectedHex);
-    if (e && typeof e.ac.lat === "number") pts.push([e.ac.lat, e.ac.lon]);
-    selectedTrailLayer.clearLayers();
-    if (pts.length >= 2)
-      L.polyline(pts, {color: "#ff9100", weight: 3, opacity: 0.9,
-                       interactive: false}).addTo(selectedTrailLayer);
+    const data = await getJSON("/api/trail/" +
+                               encodeURIComponent(hex));
+    if (seq !== selectedTrailSeq || selectedHex !== hex) return;
+    const pts = (data.points || [])
+      .filter(p => typeof p.lat === "number" &&
+                   typeof p.lon === "number")
+      .map(p => ({lat: p.lat, lon: p.lon,
+                  src: p.src === "adsblol" ? "adsblol" : "own"}));
+    const e = entries.get(hex);
+    if (e && typeof e.ac.lat === "number")
+      pts.push({lat: e.ac.lat, lon: e.ac.lon, src: "own"});
+    drawSelectedTrail(pts);
+    const sect = $("detailBody") &&
+      $("detailBody").querySelector('[data-sect="trail"]');
+    if (sect && detailHex === hex) {
+      const c = data.counts || {};
+      const span = data.span_s >= 3600
+        ? (data.span_s / 3600).toFixed(1) + " h"
+        : Math.round((data.span_s || 0) / 60) + " min";
+      sect.textContent = pts.length >= 2
+        ? "Trail " + span + " · " + (c.own || 0) + " own + " +
+          (c.adsblol || 0) + " adsb.lol backfill (dashed)" +
+          (data.upstream_error ? " · " + data.upstream_error : "")
+        : (data.upstream_error || "");
+    }
   } catch (err) { /* keep old selected trail on error */ }
 }
 function showSelectedTrail(hex) {

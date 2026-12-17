@@ -108,6 +108,16 @@ ADSB_LOL_KEY = os.environ.get("ADSB_LOL_API_KEY", "").strip()
 # No-key adsb.lol is 500 req/day/IP: 180 s poll = 480/day. With a
 # feeder key (7200/day) 60 s is fine. Explicit env wins.
 ADSB_LOL_POLL_S = _env_float("ADSB_LOL_POLL_S", 60 if ADSB_LOL_KEY else 180)
+# Trail backfill on aircraft select: merge own history with the
+# adsb.lol stored trace (metered /1/trace/full/{hex}; feeder key
+# via ADSB_LOL_API_KEY raises quota). Cached per hex.
+TRAIL_BACKFILL_ENABLE = _env_bool("TRAIL_BACKFILL_ENABLE", True)
+TRAIL_BACKFILL_HOURS = min(72.0, max(1.0, _env_float(
+    "TRAIL_BACKFILL_HOURS", 24)))
+TRAIL_BACKFILL_CACHE_S = max(30.0, _env_float(
+    "TRAIL_BACKFILL_CACHE_S", 300))
+TRAIL_BACKFILL_MAX_POINTS = int(min(10000, max(100, _env_float(
+    "TRAIL_BACKFILL_MAX_POINTS", 3000))))
 AIRPLANES_ENABLE = _env_bool("AIRPLANES_LIVE_ENABLE")
 AIRPLANES_POLL_S = _env_float("AIRPLANES_POLL_S", 60)
 
@@ -300,7 +310,10 @@ def fetch_json(url, headers=None, timeout=20,
         raw = resp.read(max_bytes + 1)
         if len(raw) > max_bytes:
             raise ValueError("response too large")
-        if resp.headers.get("Content-Encoding") == "gzip":
+        if resp.headers.get("Content-Encoding") == "gzip" \
+                or raw[:2] == b"\x1f\x8b":
+            # adsb.lol trace responses are gzip JSON; do not rely
+            # solely on the header being present.
             raw = _gunzip_bounded(raw, max_bytes)
     return json.loads(raw.decode("utf-8"))
 
@@ -3926,6 +3939,189 @@ def trails_snapshot(bbox=None, limit=500, hex_id=None):
     return {"trails": out}
 
 
+# ---------------------------------------------------------------- trail
+# Selected-aircraft trail backfill: own history (in-memory +
+# SQLite / routed QuestDB+Parquet) merged with the adsb.lol stored
+# trace, so clicking an aircraft shows the current flight even if
+# this stack only started minutes ago. Upstream points are tagged
+# src="adsblol" (frontend draws them dashed), own src="own".
+_trail_cache = {}       # hex -> (expires, points, error)
+_trail_cache_lock = threading.Lock()
+
+
+def parse_adsblol_trace(payload, frm=None, to=None):
+    """readsb trace JSON -> [{ts, lat, lon, alt, gs, src}].
+
+    Shape (verified live + OpenAPI 2026-12-16): {icao, timestamp,
+    trace: [[offset_s, lat, lon, alt_ft|"ground", gs_kt, track,
+    flags, vr_fpm, extra|null, source, ...], ...]}. flags bit 1 =
+    stale position (skipped), bit 2 = new leg. Malformed points
+    are dropped, never fatal.
+    """
+    if not isinstance(payload, dict):
+        return []
+    base = payload.get("timestamp")
+    trace = payload.get("trace")
+    if not _finite_number(base) or not isinstance(trace, list):
+        return []
+    out = []
+    for pt in trace:
+        if not isinstance(pt, (list, tuple)) or len(pt) < 3:
+            continue
+        offset, lat, lon = pt[0], pt[1], pt[2]
+        if not _finite_number(offset) or not _valid_lat_lon(lat, lon):
+            continue
+        flags = pt[6] if len(pt) > 6 and _finite_number(pt[6]) else 0
+        if int(flags) & 1:      # stale position, not a real fix
+            continue
+        ts = base + offset
+        if frm is not None and ts < frm:
+            continue
+        if to is not None and ts > to:
+            continue
+        alt = pt[3] if len(pt) > 3 else None
+        gs = pt[4] if len(pt) > 4 else None
+        out.append({"ts": ts, "lat": lat, "lon": lon,
+                    "alt": alt if _finite_number(alt) else None,
+                    "gs": gs if _finite_number(gs) else None,
+                    "src": "adsblol"})
+    out.sort(key=lambda r: r["ts"])
+    return out
+
+
+def fetch_adsblol_trace(hex_id):
+    """One metered adsb.lol trace request. Raises on HTTP/network
+    error; caller degrades to own-history-only."""
+    url = "https://api.adsb.lol/1/trace/full/%s" % hex_id
+    headers = {"x-api-key": ADSB_LOL_KEY} if ADSB_LOL_KEY else None
+    return fetch_json(url, headers=headers, timeout=15,
+                      max_bytes=32 * 1024 * 1024)
+
+
+def _adsblol_trace_points(hex_id, frm, to, now=None):
+    """Cached upstream trace points + error string ('' on success).
+    Positive cache TRAIL_BACKFILL_CACHE_S, negative 60 s so a 404 /
+    429 does not hammer the metered quota on every click/refresh."""
+    now = time.time() if now is None else now
+    with _trail_cache_lock:
+        hit = _trail_cache.get(hex_id)
+        if hit and hit[0] > now:
+            return list(hit[1]), hit[2]
+    points, error = [], ""
+    try:
+        points = parse_adsblol_trace(
+            fetch_adsblol_trace(hex_id), frm=frm, to=to)
+    except Exception as exc:  # 404 no trace, 429 quota, network...
+        code = getattr(exc, "code", None)
+        error = ("adsb.lol trace HTTP %s" % code) if code else \
+            ("adsb.lol trace unavailable: %s" % exc)
+    ttl = TRAIL_BACKFILL_CACHE_S if not error else 60.0
+    with _trail_cache_lock:
+        if len(_trail_cache) >= 512:   # bound: clicks are unbounded
+            for k in [k for k, v in _trail_cache.items()
+                      if v[0] <= now]:
+                del _trail_cache[k]
+            while len(_trail_cache) >= 512:
+                _trail_cache.pop(next(iter(_trail_cache)))
+        _trail_cache[hex_id] = (now + ttl, list(points), error)
+    return points, error
+
+
+def _own_trail_points(hex_id, frm, to):
+    """Own points: routed QuestDB/Parquet when STORAGE_READS is on
+    (SQLite fallback inside _routed_points contract), else SQLite,
+    plus in-memory trail (freshest, may not be recorded yet)."""
+    rows = None
+    try:
+        rows = _routed_points(None, frm, to, 50000, hex_id=hex_id)
+    except Exception:
+        rows = None
+    if rows is None:
+        rows = history.query(frm=frm, to=to, hex_id=hex_id,
+                             limit=50000) \
+            if history is not None and history.enabled else []
+    out = []
+    for r in rows or []:
+        if _finite_number(r.get("ts")) and _valid_lat_lon(
+                r.get("lat"), r.get("lon")):
+            out.append({"ts": r["ts"], "lat": r["lat"],
+                        "lon": r["lon"],
+                        "alt": r.get("alt") if _finite_number(
+                            r.get("alt")) else None,
+                        "gs": r.get("gs") if _finite_number(
+                            r.get("gs")) else None,
+                        "src": "own"})
+    with lock:
+        mem = list(trails.get(hex_id, []))
+    for pt in mem:
+        if len(pt) >= 3 and _valid_lat_lon(pt[0], pt[1]) \
+                and _finite_number(pt[2]) and frm <= pt[2] <= to:
+            out.append({"ts": pt[2], "lat": pt[0], "lon": pt[1],
+                        "alt": None, "gs": None, "src": "own"})
+    out.sort(key=lambda r: r["ts"])
+    return out
+
+
+def merge_trail_points(own, upstream, max_points=None):
+    """Merge own + upstream, dedupe near-duplicates (own wins),
+    trim to the current leg, downsample to the point cap."""
+    max_points = TRAIL_BACKFILL_MAX_POINTS if max_points is None \
+        else max_points
+    merged = []
+    for pt in sorted(list(own) + list(upstream),
+                     key=lambda r: r["ts"]):
+        if merged and pt["ts"] - merged[-1]["ts"] <= 2.0 and \
+                abs(pt["lat"] - merged[-1]["lat"]) < 0.01 and \
+                abs(pt["lon"] - merged[-1]["lon"]) < 0.01:
+            if merged[-1]["src"] != "own" and pt["src"] == "own":
+                merged[-1] = pt     # same fix: prefer own record
+            continue
+        merged.append(pt)
+    # Current flight only: a >1 h gap means a previous leg/flight
+    # (readsb traces span the whole day). Keep the last segment.
+    cut = 0
+    for i in range(1, len(merged)):
+        if merged[i]["ts"] - merged[i - 1]["ts"] > 3600:
+            cut = i
+    if cut and len(merged) - cut >= 2:
+        merged = merged[cut:]
+    if len(merged) > max_points and max_points >= 2:
+        step = (len(merged) - 1) / float(max_points - 1)
+        merged = [merged[round(i * step)]
+                  for i in range(max_points)]
+    return merged
+
+
+def trail_backfill(hex_id, now=None):
+    """GET /api/trail/{hex} payload. Never raises for upstream
+    problems: own trail still returns, error noted."""
+    now = time.time() if now is None else now
+    hex_id = str(hex_id).strip().lower()
+    frm = now - TRAIL_BACKFILL_HOURS * 3600
+    own = _own_trail_points(hex_id, frm, now)
+    upstream, error = [], ""
+    if not TRAIL_BACKFILL_ENABLE:
+        error = "trail backfill disabled"
+    elif not re.fullmatch(r"[0-9a-f]{6}", hex_id):
+        # ~-prefixed non-ICAO / anonymous addresses have no
+        # adsb.lol trace; own history only.
+        error = "no upstream trace for non-ICAO hex"
+    else:
+        upstream, error = _adsblol_trace_points(hex_id, frm, now,
+                                                now=now)
+    points = merge_trail_points(own, upstream)
+    counts = {"own": sum(1 for p in points if p["src"] == "own"),
+              "adsblol": sum(1 for p in points
+                             if p["src"] == "adsblol")}
+    return {"hex": hex_id, "points": points, "counts": counts,
+            "span_s": round(points[-1]["ts"] - points[0]["ts"])
+            if len(points) >= 2 else 0,
+            "from": points[0]["ts"] if points else None,
+            "to": points[-1]["ts"] if points else None,
+            "upstream_error": error,
+            "backfill_enabled": TRAIL_BACKFILL_ENABLE}
+
+
 def stats():
     expire()
     with lock:
@@ -3995,6 +4191,7 @@ def config():
             "watchlist_ui": True,
             "plane_alert": PLANE_ALERT_ENABLE,
             "wikipedia_image": WIKIPEDIA_IMAGE_ENABLE,
+            "trail_backfill": TRAIL_BACKFILL_ENABLE,
             "backup": HISTORY_BACKUP_ENABLE,
             "geofences": bool(pg_store),
             "events": bool(pg_store),
@@ -4127,6 +4324,12 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/trails":
             self.send_json(trails_snapshot(
                 parse_bbox(qs), hex_id=qs.get("hex", [None])[0]))
+        elif path.startswith("/api/trail/"):
+            hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1])
+            if not re.fullmatch(r"~?[0-9a-fA-F]{6}", hex_id or ""):
+                self.send_json({"error": "bad hex"}, 400)
+            else:
+                self.send_json(trail_backfill(hex_id.lower()))
         elif path == "/api/metar":
             self.handle_metar(qs)
         elif path == "/api/history":
