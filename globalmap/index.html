@@ -194,6 +194,30 @@
   }
 
   .mil-text { color: #e040fb; }
+  /* Staleness honesty: older data fades + desaturates (emergencies
+     never fade; see staleBucket). Bucket classes from iconFor. */
+  .plane-wrap.stale-1 { opacity: .8; filter: saturate(.65); }
+  .plane-wrap.stale-2 { opacity: .58; filter: saturate(.35); }
+  .plane-wrap.stale-3 { opacity: .4; filter: saturate(.12); }
+  .cluster-badge {
+    width: 34px; height: 34px; border-radius: 50%; cursor: pointer;
+    background: rgba(21,101,192,.88); color: #fff; font-weight: 800;
+    font-size: 12px; line-height: 34px; text-align: center;
+    border: 2px solid rgba(255,255,255,.85);
+    box-shadow: 0 1px 6px rgba(0,0,0,.55);
+  }
+  .cluster-icon { background: transparent; border: 0; }
+  .trail-scrub-tip {
+    background: rgba(18,22,28,.94); color: #e8eaed; border: 1px solid #333a44;
+    box-shadow: 0 2px 8px rgba(0,0,0,.5); font-size: 12px; white-space: nowrap;
+  }
+  .trail-scrub-tip::before { display: none; }
+  .alt-legend-bar {
+    height: 8px; border-radius: 4px; margin: 3px 0 1px;
+    background: linear-gradient(90deg,#2ecc71,#29b6f6 28%,#ffb300 62%,#ff7043 82%,#ff1744);
+  }
+  .alt-legend-scale { display: flex; justify-content: space-between;
+    color: #9aa4b0; font-size: 10px; }
   .chart { display: block; width: 100%; max-width: 280px; margin: 4px auto;
            background: rgba(255,255,255,.04); border-radius: 6px; }
   .sect-head { font-weight: 600; margin: 10px 0 2px; }
@@ -442,6 +466,12 @@
       <label><input type="checkbox" id="lWatchlistRing" checked> Watchlist ring + star badge</label>
       <label><input type="checkbox" id="lInterestingMarkers"> Interesting markers</label>
       <label><input type="checkbox" id="lRareMarkers"> Rare / first-seen markers</label>
+      <label><input type="checkbox" id="lStaleFade" checked> Fade stale aircraft by data age
+        <span class="muted">(also caps extrapolation; emergencies never fade)</span></label>
+      <label><input type="checkbox" id="lLabelDeclutter" checked> Declutter overlapping labels
+        <span class="muted">(emergency/military/selected labels win)</span></label>
+      <label><input type="checkbox" id="lCluster" checked> Cluster aircraft at low zoom (≤ 6)
+        <span class="muted">(count badges; emergency/military/selected/followed/watchlisted never clustered)</span></label>
       <label>Marker colour by
         <select id="lColorMode">
           <option value="altitude" selected>Altitude (military/emergency override)</option>
@@ -473,6 +503,10 @@
       <label><input type="checkbox" id="lTrailFade" checked> Fade older trail segments</label>
       <label>Trail opacity <span id="lTrailOpacityVal">55%</span>
         <input type="range" id="lTrailOpacity" min="10" max="100" step="5" value="55"></label>
+      <label><input type="checkbox" id="lTrailAltColor" checked> Colour selected trail by altitude
+        <span class="muted">(dashed = adsb.lol backfill; hover trail to scrub time/alt/speed)</span></label>
+      <div class="alt-legend-bar" aria-hidden="true"></div>
+      <div class="alt-legend-scale"><span>ground</span><span>10k</span><span>25k</span><span>35k</span><span>45k+ ft</span></div>
   </div>
 </div>
 
@@ -588,6 +622,8 @@
       <label>Aircraft icon size <span id="sIconSizeVal">100%</span>
         <input type="range" id="sIconSize" min="50" max="250" step="5" value="100">
       </label>
+      <label><input type="checkbox" id="lFollowFrameTrail"> Follow: frame trail (auto-zoom)
+        <span class="muted">(frames aircraft + selected trail when following starts; dragging or zooming the map stops following)</span></label>
       <div class="muted">Filters, layers, settings and map position are
         saved in this browser and restored on reload.</div>
       <button id="helpBtn" type="button">Keyboard shortcuts (?)</button>
@@ -923,8 +959,13 @@ function syncRightDock() {
   document.body.classList.toggle("right-open", detail || !collapsed);
   document.body.classList.toggle("right-rail", !detail && collapsed);
   if (typeof map !== "undefined" && map.invalidateSize) {
-    requestAnimationFrame(() => map.invalidateSize());
-    setTimeout(() => map.invalidateSize(), 220);
+    const resize = () => {
+      if (typeof followProgrammaticUntil !== "undefined")
+        followProgrammaticUntil = Date.now() + 400;
+      map.invalidateSize();
+    };
+    requestAnimationFrame(resize);
+    setTimeout(resize, 220);
   }
 }
 function toggleInfoPanel() {
@@ -1081,6 +1122,7 @@ const trailLayer = L.layerGroup().addTo(map);
 const selectedTrailLayer = L.layerGroup().addTo(map);
 const metarLayer = L.layerGroup().addTo(map);
 const aircraftLayer = L.layerGroup().addTo(map);
+const clusterLayer = L.layerGroup().addTo(map);
 const playbackLayer = L.layerGroup().addTo(map);
 const corridorLayer = L.layerGroup().addTo(map);
 const predictionLayer = L.layerGroup().addTo(map);
@@ -1178,6 +1220,210 @@ function labelsVisible() {
 function isWatchlisted(ac) {
   return !!watchState && starStateFor(ac).on;
 }
+
+/* marker-display-logic:start -- pure staleness / trail-colour /
+   declutter / clustering logic (refinement bundle 2, items 5-8);
+   the regression test extracts this block and runs it under node.
+   No DOM, no Leaflet: callers project to container pixels first. */
+/* Age buckets tuned to the feed mix: the adsb.fi snapshot cycles
+   ~30 s, so <=35 s is "as fresh as that source gets"; local data
+   is normally <5 s. Unknown age = bucket 0 (never fade on no
+   evidence; the detail panel says age unknown instead). */
+function staleBucket(ageS) {
+  if (typeof ageS !== "number" || !isFinite(ageS) || ageS < 0) return 0;
+  if (ageS <= 35) return 0;
+  if (ageS <= 90) return 1;
+  if (ageS <= 300) return 2;
+  return 3;
+}
+function staleLabel(ageS) {
+  if (typeof ageS !== "number" || !isFinite(ageS) || ageS < 0)
+    return "unknown";
+  return ["fresh", "aging", "stale", "very stale"][staleBucket(ageS)];
+}
+function formatAge(ageS) {
+  if (typeof ageS !== "number" || !isFinite(ageS) || ageS < 0)
+    return "unknown";
+  if (ageS < 1) return "<1 s";
+  if (ageS < 90) return Math.round(ageS) + " s";
+  if (ageS < 3600) {
+    const m = Math.floor(ageS / 60), sec = Math.round(ageS % 60);
+    return sec ? m + " min " + String(sec).padStart(2, "0") + " s"
+               : m + " min";
+  }
+  const h = Math.floor(ageS / 3600);
+  const m = Math.round((ageS % 3600) / 60);
+  return m ? h + " h " + String(m).padStart(2, "0") + " min" : h + " h";
+}
+/* Extrapolation confidence by age: full rate for the first 12 s
+   (covers local polling + smoothing), then a diminishing curve
+   asymptoting at 25 s of travel, so a minutes-old fix creeps to
+   a stop instead of sailing on at full speed for the old flat
+   35 s cap. Monotonic, so markers never jump backwards when a
+   threshold is crossed. Toggle off = the old flat 35 s cap. */
+function extrapolateSeconds(ageS, capped) {
+  const age = (typeof ageS === "number" && isFinite(ageS))
+    ? Math.max(0, ageS) : 0;
+  if (!capped) return Math.min(age, 35);
+  if (age <= 12) return age;
+  return 12 + 13 * (1 - Math.exp(-(age - 12) / 40));
+}
+/* Selected-trail altitude colour: same hues as the marker
+   altitude bands, interpolated. Unknown altitude = the old
+   selected-trail orange, so gaps read as "no data", not ground. */
+const TRAIL_ALT_STOPS = [[0, [46, 204, 113]], [10000, [41, 182, 246]],
+  [25000, [255, 179, 0]], [35000, [255, 112, 67]],
+  [45000, [255, 23, 68]]];
+function altitudeColor(altFt) {
+  if (typeof altFt !== "number" || !isFinite(altFt)) return "#ff9100";
+  const alt = Math.max(0, altFt);
+  for (let i = 1; i < TRAIL_ALT_STOPS.length; i++) {
+    const [a1, c1] = TRAIL_ALT_STOPS[i];
+    if (alt <= a1 || i === TRAIL_ALT_STOPS.length - 1) {
+      const [a0, c0] = TRAIL_ALT_STOPS[i - 1];
+      const f = a1 > a0 ? Math.min(1, Math.max(0, (alt - a0) / (a1 - a0))) : 1;
+      const rgb = c0.map((v, k) => Math.round(v + (c1[k] - v) * f));
+      return "rgb(" + rgb.join(",") + ")";
+    }
+  }
+  return "#ff1744";
+}
+/* One drawn trail segment: colour from the mean known altitude
+   of its ends, own/backfill kept by dash + opacity regardless
+   of colour. altBucket quantises colour so consecutive segments
+   merge into one polyline instead of thousands of 2-point lines. */
+function trailSegmentStyle(p1, p2, altColorOn) {
+  const src = (p2 && p2.src) || (p1 && p1.src) || "own";
+  const alts = [p1, p2].map(p => (p && typeof p.alt === "number" &&
+    isFinite(p.alt)) ? p.alt : null).filter(v => v !== null);
+  const alt = alts.length
+    ? alts.reduce((a, b) => a + b, 0) / alts.length : null;
+  return {
+    src: src,
+    color: altColorOn ? altitudeColor(alt) : "#ff9100",
+    dashArray: src === "adsblol" ? "6 6" : null,
+    opacity: src === "adsblol" ? 0.75 : 0.9,
+    altBucket: alt === null ? "x" : Math.round(alt / 2000),
+  };
+}
+function nearestTrailIndex(items, x, y, maxDistPx) {
+  let best = -1, bestD2 = maxDistPx * maxDistPx;
+  for (let i = 0; i < items.length; i++) {
+    const dx = items[i].x - x, dy = items[i].y - y;
+    const d2 = dx * dx + dy * dy;
+    if (d2 <= bestD2) { bestD2 = d2; best = i; }
+  }
+  return best;
+}
+/* Label priority: emergencies and the aircraft the user is
+   looking at always win; military/watchlist/Plane-Alert next;
+   then local (own receiver) and faster traffic. */
+function labelPriority(ac, opts) {
+  opts = opts || {};
+  let p = 10;
+  if (ac && ac.source === "local") p += 30;
+  if (opts.interesting || opts.rare) p += 40;
+  if (ac && ac.pa) p += 50;
+  if (opts.watchlisted) p += 60;
+  if (isMilitary(ac || {})) p += 70;
+  if (opts.selected || opts.followed) p += 80;
+  if (isEmergency(ac || {})) p += 100;
+  if (ac && typeof ac.gs === "number" && isFinite(ac.gs))
+    p += Math.min(600, Math.max(0, ac.gs)) / 100;
+  return p;
+}
+/* Greedy collision-aware label placement. Items are label boxes
+   {hex, x, y, w, priority, force}: x is the label's left edge,
+   y the marker centre. Forced labels (emergency/selected/
+   followed) are placed first and never hidden, even if they
+   overlap each other. A spatial grid keeps this near-linear at
+   global-view counts. Returns the Set of hexes whose label shows. */
+function planLabelDeclutter(items) {
+  const sorted = [...items].sort((a, b) =>
+    ((b.force ? 1 : 0) - (a.force ? 1 : 0)) ||
+    ((b.priority || 0) - (a.priority || 0)));
+  const cell = 64, grid = new Map(), shown = new Set();
+  const boxOf = it => ({x0: it.x - 2, x1: it.x + (it.w || 60) + 2,
+                        y0: it.y - 8, y1: it.y + 8});
+  for (const it of sorted) {
+    const box = boxOf(it);
+    let collides = false;
+    if (!it.force) {
+      for (let gx = Math.floor(box.x0 / cell);
+           gx <= Math.floor(box.x1 / cell) && !collides; gx++)
+        for (let gy = Math.floor(box.y0 / cell);
+             gy <= Math.floor(box.y1 / cell) && !collides; gy++) {
+          for (const other of grid.get(gx + "," + gy) || []) {
+            if (box.x0 < other.x1 && box.x1 > other.x0 &&
+                box.y0 < other.y1 && box.y1 > other.y0) {
+              collides = true; break;
+            }
+          }
+        }
+    }
+    if (collides) continue;
+    shown.add(it.hex);
+    for (let gx = Math.floor(box.x0 / cell);
+         gx <= Math.floor(box.x1 / cell); gx++)
+      for (let gy = Math.floor(box.y0 / cell);
+           gy <= Math.floor(box.y1 / cell); gy++) {
+        const key = gx + "," + gy;
+        if (!grid.has(key)) grid.set(key, []);
+        grid.get(key).push(box);
+      }
+  }
+  return shown;
+}
+/* Clustering decision (documented in README): emergencies and
+   military are NEVER cluster-hidden, and neither are the
+   selected, followed or watchlisted aircraft -- those are the
+   ones a user scanning a low-zoom map must not lose. Everything
+   else may fold into a count badge at zoom <= 6. */
+function clusterExempt(ac, opts) {
+  opts = opts || {};
+  return isEmergency(ac || {}) || isMilitary(ac || {}) ||
+    !!opts.selected || !!opts.followed || !!opts.watchlisted;
+}
+function clusterCellPx(zoom) {
+  if (typeof zoom !== "number" || !isFinite(zoom) || zoom > 6) return 0;
+  if (zoom <= 4) return 76;
+  if (zoom === 5) return 66;
+  return 56;
+}
+/* Items {hex, x, y, exempt} in container pixels. Groups of 3+
+   non-exempt aircraft in one grid cell become a badge at their
+   centroid; pairs stay as individual markers (a "2" badge hides
+   more than it helps). Returns {singles: Set, clusters: [...]}. */
+function planClusters(items, zoom, enabled) {
+  const singles = new Set(), clusters = [];
+  const cell = enabled ? clusterCellPx(zoom) : 0;
+  if (!cell) {
+    for (const it of items) singles.add(it.hex);
+    return {singles: singles, clusters: clusters};
+  }
+  const groups = new Map();
+  for (const it of items) {
+    if (it.exempt) { singles.add(it.hex); continue; }
+    const key = Math.floor(it.x / cell) + "," + Math.floor(it.y / cell);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(it);
+  }
+  for (const group of groups.values()) {
+    if (group.length < 3) {
+      for (const it of group) singles.add(it.hex);
+      continue;
+    }
+    clusters.push({
+      hexes: group.map(it => it.hex),
+      count: group.length,
+      x: group.reduce((a, it) => a + it.x, 0) / group.length,
+      y: group.reduce((a, it) => a + it.y, 0) / group.length,
+    });
+  }
+  return {singles: singles, clusters: clusters};
+}
+/* marker-display-logic:end */
+
 
 /* Custom icons by aircraft type: builtin SVGs in globalmap/icons/,
    user overrides in data/globalmap/icons/ (served at /icons/<name>.svg).
@@ -1352,13 +1598,17 @@ function renderLegend() {
     ["#f5b301", "Gold ring + ! = Plane-Alert listed"],
     ["#00bcd4", "Cyan dashed ring + ★ = watchlisted"],
     ["#ff9100", "Orange ◆ = interesting"],
-    ["#ab47bc", "Purple ● = rare / first-seen"]
+    ["#ab47bc", "Purple ● = rare / first-seen"],
+    ["#1565c0", "Blue count badge = clustered aircraft (zoom ≤ 6; click to zoom in)"]
   ];
   for (const [c, label] of colours)
     html += '<div class="legend-row"><span class="legend-swatch" style="background:' +
       c + '"></span><span>' + esc(label) + "</span></div>";
   html += '<div class="muted">Ring around an icon = heard by your own ' +
-    "receiver. Icons rotate to track.</div>";
+    "receiver. Icons rotate to track. Faded/desaturated icons are " +
+    "stale data (aging &gt;35 s, stale &gt;90 s, very stale &gt;5 min; " +
+    "emergencies never fade). Selected-trail colour is altitude " +
+    "(green low, red high), dashed = adsb.lol backfill.</div>";
   box.innerHTML = html;
 }
 async function loadIcons() {
@@ -1373,7 +1623,23 @@ async function loadIcons() {
     refreshIcons();
   } catch (e) { /* fallback glyph stays in use */ }
 }
-function iconFor(ac) {
+function staleFadeOn() {
+  const el = $("lStaleFade");
+  return !el || el.checked;
+}
+function iconStaleBucket(ac, opts) {
+  /* Emergencies never fade: a stale 7700 must stay unmissable.
+     Its age is still shown in the detail panel and its
+     extrapolation is still capped. opts.ageS is the live age
+     (poll age + time since poll) so fading progresses between
+     polls and if the merger stalls. */
+  if (!staleFadeOn() || isEmergency(ac)) return 0;
+  const age = (opts && typeof opts.ageS === "number")
+    ? opts.ageS : ac.age_s;
+  return staleBucket(age);
+}
+function iconFor(ac, opts) {
+  opts = opts || {};
   const rot = (typeof ac.track === "number") ? ac.track : 0;
   const name = iconNameFor(ac);
   ensureIcon(name);
@@ -1385,11 +1651,13 @@ function iconFor(ac) {
     $("lInterestingMarkers") && $("lInterestingMarkers").checked;
   const showRare = rareHexes.has(String(ac.hex || "").toLowerCase()) &&
     $("lRareMarkers") && $("lRareMarkers").checked;
+  const bucket = iconStaleBucket(ac, opts);
   const cls = "plane-wrap" + (ac.source === "local" ? " local" : "") +
               (isEmergency(ac) ? " emergency" : "") +
               (showPa ? " plane-alert" : "") +
-              (showWatch ? " watchlisted" : "");
-  const label = labelsVisible()
+              (showWatch ? " watchlisted" : "") +
+              (bucket ? " stale-" + bucket : "");
+  const label = labelsVisible() && !opts.labelHidden
     ? '<span class="plane-label" style="left:' + (size - 2) + 'px">' +
       esc(displayLabel(ac)) + "</span>" : "";
   const color = colorFor(ac);
@@ -1407,7 +1675,8 @@ function iconFor(ac) {
   return L.divIcon({className: "plane-icon", html: html,
                     iconSize: [size, size], iconAnchor: [size / 2, size / 2]});
 }
-function iconKeyFor(ac) {
+function iconKeyFor(ac, opts) {
+  opts = opts || {};
   const name = iconNameFor(ac);
   return [name, iconSvgCache.has(name) && iconSvgCache.get(name) ? 1 : 0,
           iconSizeFor(name, ac),
@@ -1418,14 +1687,126 @@ function iconKeyFor(ac) {
             $("lInterestingMarkers").checked,
           rareHexes.has(String(ac.hex || "").toLowerCase()) &&
             $("lRareMarkers").checked,
-          labelsVisible() ? displayLabel(ac) : "",
+          labelsVisible() && !opts.labelHidden ? displayLabel(ac) : "",
+          iconStaleBucket(ac, opts),
           Math.round(((ac.track || 0) % 360) / 5)].join("|");
 }
 function refreshIcons() {
   for (const e of entries.values()) {
-    const k = iconKeyFor(e.ac);
-    if (k !== e.iconKey) { e.iconKey = k; e.marker.setIcon(iconFor(e.ac)); }
+    const opts = {labelHidden: !!e.labelHidden, ageS: liveAgeS(e)};
+    const k = iconKeyFor(e.ac, opts);
+    if (k !== e.iconKey) {
+      e.iconKey = k; e.marker.setIcon(iconFor(e.ac, opts));
+    }
   }
+}
+/* Age buckets cross thresholds between polls (and if the merger
+   goes unreachable no poll lands at all): re-check icons on a
+   slow tick so fading stays honest. Key comparison makes this
+   a no-op for unchanged markers. */
+setInterval(() => { if (!playback.active) refreshIcons(); }, 15000);
+
+/* ---------- label declutter + low-zoom clustering ----------
+   Layout pass over the aircraft that pass the filters. Runs
+   after applyFilters, on zoom/move end (throttled) and when the
+   toggles change. Clustering only hides markers behind count
+   badges at zoom <= 6; filters, counts, nearest and the
+   Plane-Alert list all work off e.passes, not marker presence,
+   so a clustered aircraft is still counted and findable.
+   Emergencies/military/selected/followed/watchlisted are exempt
+   (clusterExempt). Clicking a badge zooms in two levels. */
+let clusterBadges = [];   // [{lat, lon, count}] for screenshot
+let layoutTimer = null;
+function scheduleMarkerLayout(always) {
+  /* Pan only changes clustering (grid is in container pixels);
+     label collisions are pan-invariant, so move-end layout is
+     gated to cluster zooms and throttled -- follow-mode
+     centering must not rebuild badges every frame. Priority
+     changes (select/follow/exit) pass always=true. */
+  if (layoutTimer || (!always && map.getZoom() > 6)) return;
+  layoutTimer = setTimeout(() => {
+    layoutTimer = null; refreshMarkerLayout();
+  }, always ? 50 : 600);
+}
+function refreshMarkerLayout() {
+  clusterLayer.clearLayers();
+  clusterBadges = [];
+  if (playback.active) return;
+  const size = map.getSize();
+  const inView = pt => pt.x >= -90 && pt.y >= -90 &&
+                       pt.x <= size.x + 90 && pt.y <= size.y + 90;
+  const items = [];
+  for (const e of entries.values()) {
+    e.clustered = false;
+    if (!e.passes) continue;
+    const pt = map.latLngToContainerPoint(e.marker.getLatLng());
+    items.push({e: e, hex: e.ac.hex, x: pt.x, y: pt.y, inView: inView(pt),
+      exempt: clusterExempt(e.ac, {
+        selected: e.ac.hex === selectedHex,
+        followed: e.ac.hex === followHex,
+        watchlisted: isWatchlisted(e.ac)})});
+  }
+  const clusterOn = !$("lCluster") || $("lCluster").checked;
+  const plan = planClusters(
+    items.filter(it => it.inView), map.getZoom(), clusterOn);
+  const clustered = new Set();
+  for (const c of plan.clusters)
+    for (const hex of c.hexes) clustered.add(hex);
+  for (const it of items) {
+    it.e.clustered = clustered.has(it.hex);
+    const show = it.e.passes && !it.e.clustered;
+    if (show && !it.e.visible) {
+      aircraftLayer.addLayer(it.e.marker); it.e.visible = true;
+    } else if (!show && it.e.visible) {
+      aircraftLayer.removeLayer(it.e.marker); it.e.visible = false;
+    }
+  }
+  for (const c of plan.clusters) {
+    const latlng = map.containerPointToLatLng([c.x, c.y]);
+    clusterBadges.push({lat: latlng.lat, lon: latlng.lng, count: c.count});
+    const badge = L.marker(latlng, {
+      icon: L.divIcon({className: "cluster-icon",
+        html: '<div class="cluster-badge" title="' + c.count +
+              ' aircraft — click to zoom in">' + c.count + "</div>",
+        iconSize: [34, 34], iconAnchor: [17, 17]}),
+      keyboard: true,
+      title: c.count + " aircraft — click to zoom in",
+    }).addTo(clusterLayer);
+    badge.on("click", () => {
+      /* A deliberate zoom: exits follow via zoomstart, like any
+         manual zoom. */
+      map.setView(latlng, Math.min(map.getZoom() + 2, 10));
+    });
+  }
+  /* Label declutter over the markers actually shown. */
+  const declutter = (!$("lLabelDeclutter") ||
+                     $("lLabelDeclutter").checked) && labelsVisible();
+  if (declutter) {
+    const labelItems = [];
+    for (const it of items) {
+      if (it.e.clustered || !it.inView) { it.e.labelHidden = false; continue; }
+      const label = displayLabel(it.e.ac);
+      const opts = {
+        selected: it.hex === selectedHex,
+        followed: it.hex === followHex,
+        watchlisted: isWatchlisted(it.e.ac),
+        interesting: interestingHexes.has(
+          String(it.hex).toLowerCase()),
+        rare: rareHexes.has(String(it.hex).toLowerCase())};
+      labelItems.push({hex: it.hex,
+        x: it.x + iconSizeFor(iconNameFor(it.e.ac), it.e.ac) / 2,
+        y: it.y, w: label.length * 6.6 + 6,
+        priority: labelPriority(it.e.ac, opts),
+        force: isEmergency(it.e.ac) || opts.selected || opts.followed});
+    }
+    const shown = planLabelDeclutter(labelItems);
+    for (const it of items)
+      if (it.inView && !it.e.clustered)
+        it.e.labelHidden = !shown.has(it.hex);
+  } else {
+    for (const e of entries.values()) e.labelHidden = false;
+  }
+  refreshIcons();
 }
 
 
@@ -1785,14 +2166,18 @@ async function refreshMarkerSets(force) {
 }
 function applyFilters() {
   for (const e of entries.values()) {
-    const vis = passes(e.ac) && !playback.active;
-    if (vis && !e.visible) { aircraftLayer.addLayer(e.marker); e.visible = true; }
-    if (!vis && e.visible) { aircraftLayer.removeLayer(e.marker); e.visible = false; }
+    e.passes = passes(e.ac) && !playback.active;
+    if (!e.passes && e.visible) {
+      aircraftLayer.removeLayer(e.marker); e.visible = false;
+    }
   }
+  /* Clustering/declutter decide which passing markers are drawn;
+     counts below use e.passes so clustered aircraft still count. */
+  refreshMarkerLayout();
   updateNearest();
   updatePlaneAlertList();
   updateClassCounts();
-  updateFilterBadge([...entries.values()].filter(e => e.visible).length);
+  updateFilterBadge([...entries.values()].filter(e => e.passes).length);
 }
 Object.keys(FILTER_DEFAULTS).forEach(id => {
   $(id).addEventListener("change", () => {
@@ -1833,14 +2218,30 @@ $("paCatsDetails").addEventListener("toggle", saveState);
     refreshIcons(); refreshMarkerSets(true);
   }));
 setInterval(() => refreshMarkerSets(false), 60000);
-map.on("zoomend", () => { refreshIcons(); if (playback.active) renderPlayback(); });
+["lStaleFade"].forEach(id => $(id).addEventListener("change", () => {
+  refreshIcons(); if (playback.active) renderPlayback();
+}));
+["lLabelDeclutter", "lCluster"].forEach(id =>
+  $(id).addEventListener("change", () => {
+    refreshMarkerLayout();
+    if (playback.active) renderPlayback();
+  }));
+map.on("zoomend", () => {
+  refreshMarkerLayout();
+  if (playback.active) renderPlayback();
+});
+map.on("moveend", () => scheduleMarkerLayout());
 
 /* ---------- interpolation ---------- */
 function extrapolated(e, nowMs) {
   const ac = e.ac;
   if (ac.alt_baro === "ground" || typeof ac.gs !== "number" || typeof ac.track !== "number" || ac.gs <= 0)
     return [e.baseLat, e.baseLon];
-  const dt = Math.min(Math.max((nowMs - e.baseTime) / 1000, 0), 35);  // cap ~35 s
+  /* Confidence cap by age (extrapolateSeconds): stale fixes
+     extrapolate less and effectively stop; toggle off restores
+     the old flat 35 s cap. */
+  const dt = extrapolateSeconds((nowMs - e.baseTime) / 1000,
+                                staleFadeOn());
   const distNm = ac.gs * dt / 3600;
   const tr = ac.track * Math.PI / 180;
   const lat = e.baseLat + distNm * Math.cos(tr) / 60;
@@ -1848,7 +2249,7 @@ function extrapolated(e, nowMs) {
   const lon = normLon(e.baseLon + distNm * Math.sin(tr) / (60 * cosLat));
   return [lat, lon];
 }
-let lastFrame = 0, lastFollowPan = 0;
+let lastFrame = 0;
 function animate(ts) {
   requestAnimationFrame(animate);
   const interval = entries.size > 1000 ? 200 : 50;
@@ -1874,34 +2275,151 @@ function animate(ts) {
                           normLon(cur.lng + dLon * alpha)]);
     }
   }
-  if (followHex && ts - lastFollowPan > 1000) {
+  if (followHex) {
+    /* Smooth centering: ease the map centre toward the aircraft
+       every frame (small panBy steps) instead of the old 1 s
+       panTo jump. Deadband avoids tile churn when centred. */
     const e = entries.get(followHex);
     if (e) {
-      lastFollowPan = ts;
-      suppressMove = true;
-      map.panTo(e.marker.getLatLng(), {animate: false});
-      setTimeout(() => { suppressMove = false; }, 50);
+      const pt = map.latLngToContainerPoint(e.marker.getLatLng());
+      const size = map.getSize();
+      const dx = pt.x - size.x / 2, dy = pt.y - size.y / 2;
+      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
+        const alpha = 1 - Math.exp(-interval / 350);
+        followProgrammaticUntil = Date.now() + 150;
+        suppressMove = true;
+        map.panBy([dx * alpha, dy * alpha], {animate: false});
+        suppressMove = false;
+      }
     }
   }
 }
 requestAnimationFrame(animate);
 
 /* ---------- follow ---------- */
-function setFollow(hex) {
-  followHex = hex || null;
+/* Programmatic map moves (follow centering/framing, search pan,
+   view restore, dock resize) must not read as "user grabbed the
+   map". Moves started inside this window are ours; a real drag
+   (dragstart) always exits follow, window or not. */
+let followProgrammaticUntil = 0;
+let followFramePending = false;
+function programmaticMove(fn, ms) {
+  followProgrammaticUntil = Date.now() + (ms || 900);
+  suppressMove = true;
+  try { fn(); } finally {
+    setTimeout(() => { suppressMove = false; }, ms || 900);
+  }
+}
+function followFrameOn() {
+  const el = $("lFollowFrameTrail");
+  return !!el && el.checked;
+}
+function syncFollowUI() {
   const bar = $("followbar");
   if (followHex) {
     const e = entries.get(followHex);
-    $("followText").textContent = "Following " + (e ? labelFor(e.ac) : followHex.toUpperCase());
+    $("followText").textContent = "Following " +
+      (e ? labelFor(e.ac) : followHex.toUpperCase()) +
+      (e ? "" : " (not in view)") + " · drag or zoom map to stop";
     bar.classList.add("on");
-    if (e) { suppressMove = true; map.panTo(e.marker.getLatLng()); setTimeout(() => { suppressMove = false; }, 400); }
   } else {
     bar.classList.remove("on");
+    $("followText").textContent = "";
+  }
+  const btn = document.querySelector("#detailBody [data-follow]");
+  if (btn) btn.textContent =
+    (followHex && btn.dataset.follow === followHex)
+      ? "Stop following" : "Follow";
+}
+function frameFollowTrail() {
+  /* Optional auto-zoom: fit aircraft + its selected trail.
+     Runs when following starts (or when the toggle is switched
+     on mid-follow, or when the trail first lands after a
+     search-follow); smooth centering takes over after that, so
+     the zoom is not fought on every trail refresh. */
+  if (!followHex || !followFrameOn()) return false;
+  const e = entries.get(followHex);
+  const pts = (selectedHex === followHex &&
+               typeof selectedTrailPoints !== "undefined")
+    ? selectedTrailPoints : [];
+  const latlngs = pts.map(p => [p.lat, p.lon]);
+  if (e) latlngs.push([e.ac.lat, e.ac.lon]);
+  if (latlngs.length >= 2) {
+    programmaticMove(() => map.fitBounds(
+      L.latLngBounds(latlngs).pad(0.18), {maxZoom: 12}), 1600);
+    followFramePending = false;
+    return true;
+  }
+  if (e) {
+    programmaticMove(() => map.panTo(e.marker.getLatLng()), 700);
+    followFramePending = true;   // frame once the trail lands
+    return true;
+  }
+  followFramePending = true;
+  return false;
+}
+function setFollow(hex) {
+  followHex = hex || null;
+  followFramePending = false;
+  syncFollowUI();
+  if (followHex) {
+    if (!frameFollowTrail()) {
+      const e = entries.get(followHex);
+      if (e) programmaticMove(
+        () => map.panTo(e.marker.getLatLng()), 700);
+    }
   }
   drawPrediction();
   scheduleUrlUpdate();
+  scheduleMarkerLayout(true);  // followed = cluster-exempt
+}
+function exitFollow() {
+  if (!followHex) return;
+  followHex = null;
+  followFramePending = false;
+  syncFollowUI();
+  drawPrediction();
+  scheduleUrlUpdate();
+  scheduleMarkerLayout(true);
 }
 $("stopFollow").addEventListener("click", () => setFollow(null));
+/* Manual pan/zoom exits follow, with the follow bar + detail
+   button clearing immediately (syncFollowUI). movestart covers
+   drag and keyboard pan; zoomstart covers wheel/pinch/buttons/
+   double-click/box zoom. Our own moves are inside the
+   programmatic window and ignored. */
+map.on("dragstart", exitFollow);
+map.on("movestart", () => {
+  if (followHex && Date.now() > followProgrammaticUntil) exitFollow();
+});
+map.on("zoomstart", () => {
+  if (followHex && Date.now() > followProgrammaticUntil) exitFollow();
+});
+window.addEventListener("resize", () => {
+  /* A resize recentres the map; that is not a manual pan. */
+  followProgrammaticUntil = Date.now() + 600;
+});
+$("lFollowFrameTrail").addEventListener("change", () => {
+  if (followHex && followFrameOn()) frameFollowTrail();
+  else followFramePending = false;
+});
+
+/* Live data age for an entry: server age at poll time plus the
+   time since that poll landed, so the detail panel keeps ageing
+   honestly between polls / if the merger stalls. */
+function liveAgeS(e) {
+  if (!e || typeof e.ac.age_s !== "number") return null;
+  const since = e.receivedAt ? (Date.now() - e.receivedAt) / 1000 : 0;
+  return Math.max(0, e.ac.age_s + since);
+}
+function ageText(ageS) {
+  if (ageS === null || ageS === undefined)
+    return "data age unknown";
+  let txt = "data age " + formatAge(ageS) + " (" + staleLabel(ageS) + ")";
+  if (staleBucket(ageS) >= 2)
+    txt += " — position extrapolated, low confidence";
+  return txt;
+}
 
 /* ---------- aircraft detail panel (right slide-over) ---------- */
 function detailHtml(ac) {
@@ -1918,7 +2436,9 @@ function detailHtml(ac) {
     "squawk " + (emerg ? '<span class="emerg-text">' + esc(ac.squawk) + "</span>" : esc(ac.squawk || "—")) +
     (ac.category ? " · cat " + esc(ac.category) : "") + "<br>" +
     "source " + esc(ac.source || "—") +
-    " · age " + fmtNum(ac.age_s, 0) + " s" +
+    ' · <span data-live="age">' +
+    esc(ageText(typeof ac.age_s === "number" ? ac.age_s : null)) +
+    "</span>" +
     (ac.pa ? '<div class="sect" data-sect="planealert"></div>' : "") +
     '<div class="sect" data-sect="info"></div>' +
     '<div class="sect" data-sect="route"></div>' +
@@ -2105,6 +2625,9 @@ function predictionText(ac) {
   });
   let h = "<b>Prediction</b> (straight-line at current track/speed)<br>" +
           parts.join(" · ");
+  if (staleBucket(ac.age_s) >= 2)
+    h += "<br><span class=\"muted\">stale data (" +
+         esc(formatAge(ac.age_s)) + ") — low confidence</span>";
   if (receiver) {
     const d = haversineNm(receiver.lat, receiver.lon, ac.lat, ac.lon);
     h += "<br>" + d.toFixed(0) + " nm from receiver";
@@ -2218,7 +2741,7 @@ async function toggleStar(ac) {
 function openAircraftDetail(ac) {
   if (!ac || !ac.hex) return;
   detailHex = ac.hex;
-  showSelectedTrail(ac.hex);   // orange trail while selected, Trails toggle or not
+  showSelectedTrail(ac.hex);   // selected trail while open, Trails toggle or not
   const root = openDetailPanel(labelFor(ac), detailHtml(ac));
   const pred = root.querySelector('[data-sect="prediction"]');
   if (pred) {
@@ -2226,7 +2749,9 @@ function openAircraftDetail(ac) {
     if (txt) pred.innerHTML = txt; else pred.remove();
   }
   const btn = root.querySelector("[data-follow]");
-  if (btn) btn.addEventListener("click", () => setFollow(ac.hex));
+  if (btn) btn.addEventListener("click", () =>
+    setFollow(followHex === ac.hex ? null : ac.hex));
+  syncFollowUI();
   $("starMsg").textContent = "";
   paintStar(ac);
   ensureWatchState(ac);
@@ -2259,6 +2784,8 @@ function refreshDetailLive() {
        ? ac.alt_baro.toLocaleString() + " ft" : "—");
   el.textContent = "alt " + alt + " · gs " + fmtNum(ac.gs) +
     " kt · track " + fmtNum(ac.track) + "°";
+  const ageEl = $("detailBody").querySelector('[data-live="age"]');
+  if (ageEl) ageEl.textContent = ageText(liveAgeS(e));
   const pred = $("detailBody")
     .querySelector('[data-sect="prediction"]');
   if (pred) {
@@ -2266,21 +2793,80 @@ function refreshDetailLive() {
     if (txt) pred.innerHTML = txt;
   }
 }
+setInterval(() => { if (detailHex) refreshDetailLive(); }, 5000);
 let selectedHex = null;   // aircraft whose trail is shown on click
 let selectedTrailSeq = 0;
+let selectedTrailPoints = [];  // normalised {ts,lat,lon,alt,gs,src}
+let trailScrubMarker = null, trailScrubTooltip = null;
+/* Trail scrub state + hook for item 9 (detail profile/trail
+   sync): window.flightMapTrailScrub is the live state object
+   {hex, index, point}; every change also fires a
+   "flightmap:trail-scrub" CustomEvent on document with the same
+   detail. Item 9 can drive the map marker from the profile by
+   calling window.flightMapSetTrailScrub(index) (index into
+   selectedTrailPoints order, i.e. time order; -1 clears), and
+   listen for the event to move its profile cursor. */
+const trailScrubState = {hex: null, index: -1, point: null};
+window.flightMapTrailScrub = trailScrubState;
+function trailScrubText(p) {
+  const when = (typeof p.ts === "number" && isFinite(p.ts))
+    ? fmtTime(p.ts) : "time —";
+  const alt = (typeof p.alt === "number" && isFinite(p.alt))
+    ? Math.round(p.alt).toLocaleString() + " ft" : "alt —";
+  const gs = (typeof p.gs === "number" && isFinite(p.gs))
+    ? Math.round(p.gs) + " kt" : "gs —";
+  return when + " · " + alt + " · " + gs + " · " +
+    (p.src === "adsblol" ? "adsb.lol backfill" : "own history");
+}
+function setTrailScrub(index, source) {
+  const p = (index >= 0 && index < selectedTrailPoints.length)
+    ? selectedTrailPoints[index] : null;
+  trailScrubState.hex = p ? selectedHex : null;
+  trailScrubState.index = p ? index : -1;
+  trailScrubState.point = p;
+  if (trailScrubMarker) {
+    if (p) {
+      trailScrubMarker.setLatLng([p.lat, p.drawLon]);
+      if (!selectedTrailLayer.hasLayer(trailScrubMarker))
+        trailScrubMarker.addTo(selectedTrailLayer);
+    } else if (selectedTrailLayer.hasLayer(trailScrubMarker)) {
+      selectedTrailLayer.removeLayer(trailScrubMarker);
+    }
+  }
+  if (trailScrubTooltip) {
+    if (p && source === "map") {
+      trailScrubTooltip.setLatLng([p.lat, p.drawLon])
+        .setContent(esc(trailScrubText(p)));
+      if (!map.hasLayer(trailScrubTooltip))
+        trailScrubTooltip.openOn(map);
+    } else if (map.hasLayer(trailScrubTooltip)) {
+      map.closeTooltip(trailScrubTooltip);
+    }
+  }
+  try {
+    document.dispatchEvent(new CustomEvent("flightmap:trail-scrub", {
+      detail: {hex: trailScrubState.hex, index: trailScrubState.index,
+               point: p, source: source || "map"}}));
+  } catch (e) { /* CustomEvent unsupported: state object still live */ }
+}
+window.flightMapSetTrailScrub = index => setTrailScrub(index, "profile");
 function drawSelectedTrail(points) {
-  /* Own-history points solid orange; adsb.lol backfill dashed so
-     it is obvious which part this stack recorded itself. Segment
-     boundaries are shared so the line stays continuous. */
+  /* Segments coloured by altitude (green low -> red high, see
+     altitudeColor) when the Layers toggle is on; own vs adsb.lol
+     backfill stays readable via solid vs dashed + opacity in
+     both modes. Consecutive segments with the same source and
+     2,000 ft altitude bucket merge into one polyline. A wide
+     invisible polyline on top takes hover for scrubbing, so the
+     visible segments stay non-interactive and aircraft markers
+     remain clickable. */
+  const prevScrub = trailScrubState.index;
+  selectedTrailPoints = points;
   selectedTrailLayer.clearLayers();
-  let seg = [], segSrc = null, prevLon = null;
-  const flush = () => {
-    if (seg.length >= 2)
-      L.polyline(seg, {color: "#ff9100", weight: 3,
-        opacity: segSrc === "adsblol" ? 0.75 : 0.9,
-        dashArray: segSrc === "adsblol" ? "6 6" : null,
-        interactive: false}).addTo(selectedTrailLayer);
-  };
+  trailScrubMarker = null;
+  if (trailScrubTooltip && map.hasLayer(trailScrubTooltip))
+    map.closeTooltip(trailScrubTooltip);
+  const altColorOn = !$("lTrailAltColor") || $("lTrailAltColor").checked;
+  let prevLon = null;
   for (const p of points) {
     /* Unwrap longitude across the antimeridian so a Pacific
        crossing draws the short way, not across the whole map. */
@@ -2290,14 +2876,51 @@ function drawSelectedTrail(points) {
       while (lon - prevLon < -180) lon += 360;
     }
     prevLon = lon;
-    if (segSrc !== null && p.src !== segSrc) {
-      seg.push([p.lat, lon]); flush();
-      seg = [[p.lat, lon]]; segSrc = p.src;
-    } else {
-      seg.push([p.lat, lon]); segSrc = p.src;
-    }
+    p.drawLon = lon;
+  }
+  let seg = [], segStyle = null;
+  const flush = () => {
+    if (seg.length >= 2 && segStyle)
+      L.polyline(seg, {color: segStyle.color, weight: 3,
+        opacity: segStyle.opacity, dashArray: segStyle.dashArray,
+        interactive: false}).addTo(selectedTrailLayer);
+    seg = []; segStyle = null;
+  };
+  for (let i = 1; i < points.length; i++) {
+    const style = trailSegmentStyle(points[i - 1], points[i], altColorOn);
+    const key = style.src + "|" + style.altBucket + "|" + style.color;
+    if (segStyle && segStyle.key !== key) flush();
+    if (!seg.length)
+      seg.push([points[i - 1].lat, points[i - 1].drawLon]);
+    seg.push([points[i].lat, points[i].drawLon]);
+    segStyle = Object.assign({key: key}, style);
   }
   flush();
+  if (points.length >= 2) {
+    const hit = L.polyline(
+      points.map(p => [p.lat, p.drawLon]),
+      {color: "#000", weight: 16, opacity: 0, interactive: true})
+      .addTo(selectedTrailLayer);
+    trailScrubMarker = L.circleMarker([points[0].lat, points[0].drawLon], {
+      radius: 6, color: "#fff", weight: 2, fillColor: "#111",
+      fillOpacity: 0.9, interactive: false});
+    if (!trailScrubTooltip)
+      trailScrubTooltip = L.tooltip({direction: "top", offset: [0, -10],
+        className: "trail-scrub-tip", opacity: 1});
+    const scrubTo = latlng => {
+      const pt = map.latLngToContainerPoint(latlng);
+      const items = selectedTrailPoints.map(p =>
+        map.latLngToContainerPoint([p.lat, p.drawLon]));
+      setTrailScrub(nearestTrailIndex(items, pt.x, pt.y, 28), "map");
+    };
+    hit.on("mouseover mousemove", ev => scrubTo(ev.latlng));
+    hit.on("mouseout", () => setTrailScrub(-1, "map"));
+  }
+  if (prevScrub >= 0 && prevScrub < points.length)
+    setTrailScrub(prevScrub, "refresh");
+  if (followFramePending && followHex &&
+      selectedHex === followHex && points.length >= 2)
+    frameFollowTrail();
 }
 async function refreshSelectedTrail() {
   if (!selectedHex) return;
@@ -2308,14 +2931,24 @@ async function refreshSelectedTrail() {
     if (seq !== selectedTrailSeq || selectedHex !== hex) return;
     const pts = (data.points || [])
       .filter(p => typeof p.lat === "number" &&
-                   typeof p.lon === "number")
+                   typeof p.lon === "number" &&
+                   isFinite(p.lat) && isFinite(p.lon))
       .map(p => ({lat: p.lat, lon: p.lon,
+                  ts: (typeof p.ts === "number" && isFinite(p.ts))
+                    ? p.ts : null,
+                  alt: (typeof p.alt === "number" && isFinite(p.alt))
+                    ? p.alt : null,
+                  gs: (typeof p.gs === "number" && isFinite(p.gs))
+                    ? p.gs : null,
                   src: p.src === "adsblol" ? "adsblol" : "own"}));
     const e = entries.get(hex);
     if (e && typeof e.ac.lat === "number" &&
         typeof e.ac.lon === "number" &&
         isFinite(e.ac.lat) && isFinite(e.ac.lon))
-      pts.push({lat: e.ac.lat, lon: e.ac.lon, src: "own"});
+      pts.push({lat: e.ac.lat, lon: e.ac.lon, ts: Date.now() / 1000,
+                alt: altOf(e.ac),
+                gs: (typeof e.ac.gs === "number") ? e.ac.gs : null,
+                src: "own"});
     drawSelectedTrail(pts);
     const sect = $("detailBody") &&
       $("detailBody").querySelector('[data-sect="trail"]');
@@ -2327,6 +2960,10 @@ async function refreshSelectedTrail() {
       sect.textContent = pts.length >= 2
         ? "Trail " + span + " · " + (c.own || 0) + " own + " +
           (c.adsblol || 0) + " adsb.lol backfill (dashed)" +
+          ((!$("lTrailAltColor") || $("lTrailAltColor").checked)
+            ? " · colour = altitude (green low, red high)"
+            : "") +
+          " · hover trail to scrub" +
           (data.upstream_error ? " · " + data.upstream_error : "")
         : (data.upstream_error || "");
     }
@@ -2336,8 +2973,13 @@ function showSelectedTrail(hex) {
   /* Switching aircraft: drop the previous trail immediately, so
      a slow/failed fetch cannot leave aircraft A's trail drawn
      as if it were aircraft B's. Same-hex refresh keeps it. */
-  if (selectedHex !== hex) selectedTrailLayer.clearLayers();
+  if (selectedHex !== hex) {
+    selectedTrailLayer.clearLayers();
+    selectedTrailPoints = [];
+    setTrailScrub(-1, "map");
+  }
   selectedHex = hex;
+  scheduleMarkerLayout(true);
   refreshSelectedTrail();
   drawPrediction();
   scheduleUrlUpdate();
@@ -2346,11 +2988,17 @@ function clearSelectedTrail(hex) {
   if (hex && selectedHex !== hex) return;
   selectedHex = null;
   selectedTrailSeq++;   // invalidate any in-flight trail fetch
+  selectedTrailPoints = [];
+  setTrailScrub(-1, "map");
   selectedTrailLayer.clearLayers();
+  scheduleMarkerLayout(true);
   drawPrediction();
   scheduleUrlUpdate();
 }
 setInterval(refreshSelectedTrail, 15000);
+$("lTrailAltColor").addEventListener("change", () => {
+  if (selectedTrailPoints.length) drawSelectedTrail(selectedTrailPoints);
+});
 function bindAircraftMarker(entry) {
   /* No Leaflet popup: clicking opens the right-side detail panel. */
   entry.marker.on("click", () => openAircraftDetail(entry.ac));
@@ -2380,6 +3028,8 @@ async function refreshAircraft() {
       if (!e) {
         e = {marker: L.marker([ac.lat, ac.lon], {icon: iconFor(ac)}),
              ac: ac, baseLat: ac.lat, baseLon: ac.lon, baseTime: now,
+             receivedAt: now, passes: false, clustered: false,
+             labelHidden: false,
              iconKey: iconKeyFor(ac), visible: false};
         entries.set(ac.hex, e);
         bindAircraftMarker(e);
@@ -2387,8 +3037,12 @@ async function refreshAircraft() {
       e.ac = ac;
       e.baseLat = ac.lat; e.baseLon = ac.lon;
       e.baseTime = now - (typeof ac.age_s === "number" ? ac.age_s * 1000 : 0);
-      const k = iconKeyFor(ac);
-      if (k !== e.iconKey) { e.iconKey = k; e.marker.setIcon(iconFor(ac)); }
+      e.receivedAt = now;
+      const opts = {labelHidden: !!e.labelHidden};
+      const k = iconKeyFor(ac, opts);
+      if (k !== e.iconKey) {
+        e.iconKey = k; e.marker.setIcon(iconFor(ac, opts));
+      }
       // No snap here: animate() eases the marker to the new position.
     }
     for (const [hex, e] of entries) {
@@ -2410,11 +3064,7 @@ async function refreshAircraft() {
       .map(([k, v]) => k + ": " + (v.ok ? v.count : "ERR " + (v.error || "?"))).join(" · ");
     setStatus(data.returned + "/" + data.total + " aircraft in view" +
               (src ? " · " + src : ""));
-    if (followHex) {
-      const e = entries.get(followHex);
-      $("followText").textContent = e ? "Following " + labelFor(e.ac)
-                                      : "Following " + followHex.toUpperCase() + " (not in view)";
-    }
+    if (followHex) syncFollowUI();
   } catch (err) {
     setStatus("merger unreachable: " + err.message);
   }
@@ -2423,7 +3073,8 @@ async function refreshAircraft() {
 /* ---------- search & nearest ---------- */
 function findAndFollow(ac) {
   setFollow(ac.hex);
-  map.setView([ac.lat, ac.lon], Math.max(map.getZoom(), 10));
+  programmaticMove(() =>
+    map.setView([ac.lat, ac.lon], Math.max(map.getZoom(), 10)), 900);
   openAircraftDetail(ac);
 }
 let searchSeq = 0;
@@ -2544,7 +3195,7 @@ function updateNearest() {
   const ul = $("nearestList");
   if (!receiver) { ul.innerHTML = '<li class="muted">receiver position unknown</li>'; return; }
   const rows = [...entries.values()]
-    .filter(e => e.visible)
+    .filter(e => e.passes)
     .map(e => ({ac: e.ac, nm: haversineNm(receiver.lat, receiver.lon, e.ac.lat, e.ac.lon)}))
     .sort((a, b) => a.nm - b.nm).slice(0, 10);
   ul.innerHTML = rows.length ? "" : '<li class="muted">none in view</li>';
@@ -2880,6 +3531,7 @@ function renderPlayback() {
   const t = playback.from + parseFloat($("pbScrub").value);
   playbackLayer.clearLayers();
   let shown = 0;
+  const pbMarkers = [];
   for (const [hex, pts] of playback.byHex) {
     /* binary search nearest point */
     let lo = 0, hi = pts.length - 1, best = null;
@@ -2901,6 +3553,7 @@ function renderPlayback() {
     else if (idx > 0) ac.track = bearingDeg(pts[idx - 1], best);
     const marker = L.marker([best.lat, best.lon], {icon: iconFor(ac)})
       .addTo(playbackLayer);
+    pbMarkers.push({hex: hex, ac: ac, marker: marker});
     marker.on("click", () => {
       detailHex = null;
       pendingSelectedHex = null;
@@ -2914,6 +3567,22 @@ function renderPlayback() {
         '<br><span class="muted">playback position</span></div>');
     });
     shown++;
+  }
+  /* Same label declutter as live (clustering stays live-only:
+     playback is a historical snapshot, not the live picture). */
+  if ((!$("lLabelDeclutter") || $("lLabelDeclutter").checked) &&
+      labelsVisible() && pbMarkers.length > 1) {
+    const items = pbMarkers.map(m => {
+      const pt = map.latLngToContainerPoint(m.marker.getLatLng());
+      return {hex: m.hex, x: pt.x + 14, y: pt.y,
+              w: displayLabel(m.ac).length * 6.6 + 6,
+              priority: labelPriority(m.ac, {}),
+              force: isEmergency(m.ac)};
+    });
+    const shownLabels = planLabelDeclutter(items);
+    for (const m of pbMarkers)
+      if (!shownLabels.has(m.hex))
+        m.marker.setIcon(iconFor(m.ac, {labelHidden: true}));
   }
   $("pbTime").textContent = new Date(t * 1000).toLocaleString() + " · " + shown + " aircraft" +
     (playback.sampled ? " (sampled)" : "");
@@ -2929,7 +3598,7 @@ $("pbToggle").addEventListener("change", async () => {
   $("pbScrub").disabled = !playback.active;
   $("pbPlay").disabled = !playback.active;
   if (playback.active) {
-    applyFilters();               // hides live markers
+    applyFilters();               // hides live markers + clusters
     await fetchHistory();
     if ($("lHeatmap").checked) refreshHeatmap();
   } else {
@@ -3032,7 +3701,8 @@ const CONTROL_IDS = ["fWatchlist","fInteresting","fRare","fType","fCallsign","fR
   "lHeatmap","heatKind","heatDetail","lCorridors","lPrediction","lGeofences",
   "lPlaneAlertBadges","lWatchlistRing","lInterestingMarkers","lRareMarkers",
   "lColorMode","lLabelMode","lLabelZoom","lTrailLength","lTrailFade",
-  "lTrailOpacity","pbWindow"];
+  "lTrailOpacity","lStaleFade","lLabelDeclutter","lCluster",
+  "lTrailAltColor","lFollowFrameTrail","pbWindow"];
 function numOrNull(v) { const n = (typeof v === "number") ? v : parseFloat(v);
   return isFinite(n) ? n : null; }
 function sectionOpen(id) { const el = $(id); return !!(el && el.open); }
@@ -3416,7 +4086,7 @@ function updatePlaneAlertList() {
   const ul = $("planeAlertList");
   if (!ul) return;
   const rows = [...entries.values()]
-    .filter(e => e.visible && e.ac.pa)
+    .filter(e => e.passes && e.ac.pa)
     .map(e => ({ac: e.ac,
                 nm: receiver ? haversineNm(receiver.lat, receiver.lon,
                                            e.ac.lat, e.ac.lon) : null}))
@@ -3750,7 +4420,9 @@ function applyStateObject(state, opts) {
     else corridorLayer.clearLayers();
     drawPrediction(); drawGeofences();
     $("lTrailOpacityVal").textContent = $("lTrailOpacity").value + "%";
-    refreshIcons(); refreshMarkerSets(true);
+    refreshIcons(); refreshMarkerLayout(); refreshMarkerSets(true);
+    if (selectedTrailPoints.length)
+      drawSelectedTrail(selectedTrailPoints);
     if ($("lTrails").checked) refreshTrails();
     if (!opts || opts.persist !== false) saveState();
   } catch (e) { /* keep current state on any bad field */ }
@@ -3824,6 +4496,9 @@ function updateUrl() {
     flag("lWatchlistRing", "watchring");
     flag("lInterestingMarkers", "intmark"); flag("lRareMarkers", "raremark");
     flag("lTrailFade", "trailfade");
+    flag("lStaleFade", "stalefade"); flag("lLabelDeclutter", "declutter");
+    flag("lCluster", "cluster"); flag("lTrailAltColor", "trailalt");
+    flag("lFollowFrameTrail", "followframe");
     for (const [id, key] of [["lColorMode","color"],["lLabelMode","label"],
         ["lLabelZoom","labelz"],["lTrailLength","traillen"],
         ["lTrailOpacity","trailop"]])
@@ -3868,8 +4543,11 @@ function parseUrlState() {
   flag("labels", "lLabels"); flag("rings", "lRings");
   flag("rcv", "lReceiverMarkers"); flag("pabadge", "lPlaneAlertBadges");
   flag("watchring", "lWatchlistRing");
-  flag("intmark", "lInterestingMarkers"); flag("raremark", "lRareMarkers");
-  flag("trailfade", "lTrailFade");
+    flag("intmark", "lInterestingMarkers"); flag("raremark", "lRareMarkers");
+    flag("trailfade", "lTrailFade");
+  flag("stalefade", "lStaleFade"); flag("declutter", "lLabelDeclutter");
+  flag("cluster", "lCluster"); flag("trailalt", "lTrailAltColor");
+  flag("followframe", "lFollowFrameTrail");
   for (const [key, id] of [["color","lColorMode"],["label","lLabelMode"],
       ["labelz","lLabelZoom"],["traillen","lTrailLength"],
       ["trailop","lTrailOpacity"]])
@@ -3961,13 +4639,26 @@ async function takeScreenshot() {
     ctx.beginPath(); ctx.arc(pt.x, pt.y, 4, 0, 2 * Math.PI);
     ctx.fillStyle = colorFor(e.ac); ctx.fill();
     ctx.strokeStyle = "#111"; ctx.lineWidth = 1; ctx.stroke();
-    if (labelsVisible()) {
+    if (labelsVisible() && !e.labelHidden) {
       ctx.font = "600 11px system-ui"; ctx.fillStyle = "#111";
       ctx.shadowColor = "#fff"; ctx.shadowBlur = 3;
       ctx.fillText(displayLabel(e.ac), pt.x + 7, pt.y + 4);
       ctx.shadowBlur = 0;
     }
     drawn++;
+  }
+  for (const badge of clusterBadges) {
+    const pt = map.latLngToContainerPoint([badge.lat, badge.lon]);
+    if (pt.x < -20 || pt.y < -20 || pt.x > size.x + 20 ||
+        pt.y > size.y + 20) continue;
+    ctx.beginPath(); ctx.arc(pt.x, pt.y, 15, 0, 2 * Math.PI);
+    ctx.fillStyle = "rgba(21,101,192,.9)"; ctx.fill();
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = "#fff"; ctx.font = "800 12px system-ui";
+    ctx.textAlign = "center";
+    ctx.fillText(String(badge.count), pt.x, pt.y + 4);
+    ctx.textAlign = "left";
+    drawn += badge.count;
   }
   ctx.fillStyle = "rgba(18,22,28,.85)";
   ctx.fillRect(8, size.y - 30, 330, 22);
@@ -4853,6 +5544,11 @@ function paletteActions() {
     {label: "Toggle watchlist ring", run: () => toggleCheckbox("lWatchlistRing")},
     {label: "Toggle interesting markers", run: () => toggleCheckbox("lInterestingMarkers")},
     {label: "Toggle rare markers", run: () => toggleCheckbox("lRareMarkers")},
+    {label: "Toggle stale-aircraft fade", run: () => toggleCheckbox("lStaleFade")},
+    {label: "Toggle label declutter", run: () => toggleCheckbox("lLabelDeclutter")},
+    {label: "Toggle low-zoom clustering", run: () => toggleCheckbox("lCluster")},
+    {label: "Toggle trail altitude colour", run: () => toggleCheckbox("lTrailAltColor")},
+    {label: "Toggle follow trail framing", run: () => toggleCheckbox("lFollowFrameTrail")},
     {label: "Marker colour: altitude", run: () => { $("lColorMode").value = "altitude"; refreshIcons(); saveState(); }},
     {label: "Marker colour: category", run: () => { $("lColorMode").value = "category"; refreshIcons(); saveState(); }},
     {label: "Marker colour: source", run: () => { $("lColorMode").value = "source"; refreshIcons(); saveState(); }},

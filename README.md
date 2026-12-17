@@ -168,8 +168,13 @@ The global map (`:8081`) includes:
   with the adsb.lol stored trace (`/1/trace/full/{hex}`, metered;
   `ADSB_LOL_API_KEY` raises quota), deduped and trimmed to the
   current flight, so the trail covers the flight even if this stack
-  just started. Own points draw solid orange, adsb.lol backfill
-  dashed; the detail panel shows span and per-source counts.
+  just started. Own points draw solid, adsb.lol backfill dashed;
+  segment colour is altitude (green low → blue → amber → red high,
+  grey-orange where altitude is unknown; Layers → "Colour selected
+  trail by altitude" restores plain orange, dashed backfill either
+  way). Hovering the trail scrubs it: a marker + tooltip show that
+  point's time, altitude, speed and source. The detail panel shows
+  span and per-source counts.
   Upstream 404/429/network failure degrades to own-history-only.
   Controls: `TRAIL_BACKFILL_ENABLE` (default true),
   `TRAIL_BACKFILL_HOURS` (24, clamped 1–72),
@@ -177,16 +182,39 @@ The global map (`:8081`) includes:
   cache), `TRAIL_BACKFILL_MAX_POINTS` (3000, clamped 100–10000,
   downsample cap). Non-ICAO (`~`) hexes use own history only.
 - **Map UI:** aircraft trails (the Trails layer shows all; clicking
-  an aircraft always shows its own trail in orange, independent of
+  an aircraft always shows its selected trail, independent of
   that toggle, until its detail panel closes), filters (e.g. by
   source/type/altitude), global search (server-side across **all**
   tracked aircraft by callsign/hex/registration — exact, then
   prefix, then contains, punctuation-insensitive; in-view hits show
   instantly and merge under the server results, click a result or
   an exact match to pan/select; `/api/search?q=&limit=` capped at
-  100 with total/truncated), follow-an-aircraft,
+  100 with total/truncated), follow-an-aircraft (smooth centering;
+  optional Settings → "Follow: frame trail" auto-zooms to fit the
+  aircraft plus its selected trail when following starts; dragging
+  or zooming the map stops following and clears the follow bar),
   nearest-aircraft readout, range rings around your antenna, a
   day/night terminator overlay, and a METAR weather overlay.
+- **Staleness honesty:** markers fade and desaturate as their data
+  ages (aging >35 s — one adsb.fi snapshot cycle — stale >90 s,
+  very stale >5 min; emergencies never fade), the detail panel
+  shows live data age with a fresh/aging/stale label, and position
+  extrapolation is confidence-capped by age (full rate to 12 s,
+  then diminishing to a 25 s asymptote, so stale tracks creep to a
+  stop instead of sailing on). Layers → "Fade stale aircraft by
+  data age" (on by default, persisted) turns off both the fade and
+  the extrapolation cap.
+- **Label declutter + clustering:** overlapping labels are placed
+  collision-aware (emergency/selected/followed labels always show,
+  then military, watchlist, Plane-Alert, local, faster traffic;
+  lower-priority labels hide). At zoom ≤ 6, groups of 3+ aircraft
+  fold into clickable count badges (click zooms in). Emergencies
+  and military are **never cluster-hidden**, and neither are the
+  selected, followed or watchlisted aircraft. Clustered aircraft
+  still count in filter totals and appear in nearest/Plane-Alert
+  lists and search. Both are Layers toggles, on by default and
+  persisted (also in saved views and share URLs). Playback gets
+  label declutter but not clustering.
 - **Layout:** three menu buttons aligned in one column at the
   top-left: **Filters** (⧩, `f` key, badge shows active-filter
   count), **Layers** (▱, `y` key), and the labelled
@@ -204,7 +232,7 @@ The global map (`:8081`) includes:
   opens its **detail view inside that right window** (replacing the
   Info content until closed; details, photo, route, datalink,
   prediction, altitude/speed profile, Follow; ✕ or Esc closes it
-  and clears the orange trail) — no popup covers the map. Live
+  and clears the selected trail) — no popup covers the map. Live
   status is a **Status** section in the left menu. On small screens
   the right window becomes a bottom sheet.
 - **Rearrangeable menu:** remaining left-menu categories are dragged
@@ -221,13 +249,15 @@ The global map (`:8081`) includes:
   movement (climbing/descending/level), distance-from-receiver and
   data-age caps, and per-source toggles. Filters compose (AND),
   with an active count, shown/loaded count, and Clear all.
-- **Layers menu:** trails (length, fade, opacity), labels (content:
-  callsign/registration/type/altitude/combinations; from-zoom),
-  receiver rings and receiver markers separately, terminator,
-  METAR, heatmap, corridors, prediction cone, Plane-Alert badges,
-  watchlist ring, interesting markers, rare/first-seen markers, and
-  marker colour by altitude, aircraft category, or data source
-  (emergencies always red).
+- **Layers menu:** trails (length, fade, opacity, selected-trail
+  altitude colour), labels (content:
+  callsign/registration/type/altitude/combinations; from-zoom;
+  declutter), receiver rings and receiver markers separately,
+  terminator, METAR, heatmap, corridors, prediction cone,
+  Plane-Alert badges, watchlist ring, interesting markers,
+  rare/first-seen markers, stale-aircraft fade, low-zoom
+  clustering, and marker colour by altitude, aircraft category,
+  or data source (emergencies always red).
 - **Playback and heatmap** from recorded history (see History
   below). Playback is time-bucketed sampled across the whole
   window when over its point cap (no oldest-first truncation

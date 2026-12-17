@@ -13,12 +13,12 @@ land per push.
       (callsign/hex/registration), pan-to
 - [x] 4. Playback redesign — time-bucketed sampling across whole
       window + storage routing (no oldest-first truncation)
-- [ ] 5. Staleness honesty — fade by data age, age in detail,
+- [x] 5. Staleness honesty — fade by data age, age in detail,
       extrapolation confidence by age
-- [ ] 6. Trail altitude coloring + hover scrub (time/alt/speed)
-- [ ] 7. Follow mode polish — smooth centering, trail framing,
+- [x] 6. Trail altitude coloring + hover scrub (time/alt/speed)
+- [x] 7. Follow mode polish — smooth centering, trail framing,
       exit on manual pan
-- [ ] 8. Label declutter + optional clustering at low zoom
+- [x] 8. Label declutter + optional clustering at low zoom
 - [ ] 9. Detail panel depth — profile/trail sync, route progress
       + ETA, squawk history, sightings summary
 - [ ] 10. Alert tuning UI — cooldowns/radius/rules, mute hex/rule

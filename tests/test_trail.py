@@ -308,8 +308,8 @@ class FrontendTrailTest(unittest.TestCase):
         # Switching aircraft clears the previous trail at once;
         # closing invalidates in-flight fetches; antimeridian
         # longitudes are unwrapped before drawing.
-        self.assertIn("if (selectedHex !== hex) "
-                      "selectedTrailLayer.clearLayers();", html)
+        self.assertIn("if (selectedHex !== hex) {", html)
+        self.assertIn("selectedTrailPoints = [];", html)
         self.assertIn("selectedTrailSeq++;", html)
         self.assertIn("while (lon - prevLon > 180) lon -= 360;",
                       html)
