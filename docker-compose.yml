@@ -10,7 +10,26 @@
 #                 unlocks their global data access; see README.md)
 #   globalmap   - merges local + adsb.fi snapshot + FlyItalyADSB (plus
 #                 optional extra sources) into one world map
-#                 (stdlib Python, negligible load on a server)
+#   questdb     - hot storage: full-rate positions, 14-day retention
+#                 (HOT_RETENTION_DAYS); see README "Storage architecture"
+#   postgis     - PostgreSQL + PostGIS: aircraft registry, airports,
+#                 geofences, detected events (never raw positions)
+#   cold        - not a service: aged hot partitions are compacted to
+#                 Parquet under data/cold and queried in-process by
+#                 globalmap via DuckDB
+#
+# questdb/postgis are on by default and publish NO host ports (their
+# web console / ILP / SQL endpoints are unauthenticated or use
+# well-known credentials; only globalmap talks to them, over the
+# compose network). globalmap degrades gracefully if either is down
+# or disabled (QUESTDB_ENABLE / POSTGRES_ENABLE / COLD_ENABLE in
+# .env), falling back to the SQLite history. POSTGRES_PASSWORD must
+# be set in .env for postgis to start; if it is missing, postgis
+# alone crash-loops with a loud log error and the rest of the stack
+# still starts (see README first-run steps). This is deliberate:
+# a required-variable error would break `docker compose up` for
+# existing installs that pull before setting the password, and a
+# default password would be a known credential.
 #
 # Optional services are behind compose profiles and off by default:
 #   adsbhub   - feed your data TO ADSBHub (reciprocal stream is separate)
@@ -91,8 +110,13 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
+    # No service_healthy condition on questdb/postgis on purpose:
+    # globalmap must start (and serve the map from SQLite/live data)
+    # even if a storage service is down, still starting, or disabled.
     depends_on:
       - ultrafeeder
+      - questdb
+      - postgis
     ports:
       - "${GLOBALMAP_PORT:-8081}:8081"
     environment:
@@ -176,6 +200,31 @@ services:
       # Extra local receivers (second site/dongle), off by default.
       EXTRA_RECEIVERS: ${EXTRA_RECEIVERS:-}
       EXTRA_RECEIVER_POLL_S: ${EXTRA_RECEIVER_POLL_S:-2}
+      # Storage layers (see README "Storage architecture" and
+      # .env.example). Each layer can be disabled independently;
+      # globalmap degrades to SQLite/live data if a layer is off
+      # or unreachable. STORAGE_READS=false keeps history reads on
+      # SQLite (the fallback) while the new layers fill.
+      HOT_RETENTION_DAYS: ${HOT_RETENTION_DAYS:-14}
+      QUESTDB_ENABLE: ${QUESTDB_ENABLE:-true}
+      QUESTDB_ILP_ADDR: ${QUESTDB_ILP_ADDR:-questdb:9009}
+      QUESTDB_HTTP_ADDR: ${QUESTDB_HTTP_ADDR:-questdb:9000}
+      POSTGRES_ENABLE: ${POSTGRES_ENABLE:-true}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      # Default DSN is built from POSTGRES_PASSWORD; set
+      # POSTGRES_DSN in .env to override (e.g. external Postgres,
+      # or a password with URL-special characters, URL-encoded).
+      POSTGRES_DSN: ${POSTGRES_DSN:-postgresql://flightmap:${POSTGRES_PASSWORD:-}@postgis:5432/flightmap}
+      COLD_ENABLE: ${COLD_ENABLE:-true}
+      # Container path; the host side is COLD_DIR in .env (default
+      # $FLIGHT_MAP_STORE/data/cold), mounted below. Same pattern
+      # as ICONS_DIR / CUSTOM_ICONS_DIR.
+      COLD_DIR: /data/cold
+      COLD_CIVIL_DOWNSAMPLE_S: ${COLD_CIVIL_DOWNSAMPLE_S:-60}
+      COLD_FLAGGED_DOWNSAMPLE_S: ${COLD_FLAGGED_DOWNSAMPLE_S:-0}
+      COLD_FLAGGED_CLASSES: ${COLD_FLAGGED_CLASSES:-military}
+      COLD_FLAGGED_HEXES: ${COLD_FLAGGED_HEXES:-}
+      STORAGE_READS: ${STORAGE_READS:-false}
     volumes:
       # SQLite history + photo cache (photos/). The container runs
       # as nobody (uid/gid 65534), so the host directory must be
@@ -189,10 +238,116 @@ services:
       #   ICONS_DIR=/home/nick/planes/ADS-B_Radar_Free_Aircraft_SVG_Icons
       # Files only need to be readable (chmod 644).
       - ${ICONS_DIR:-${FLIGHT_MAP_STORE:-.}/data/globalmap/icons}:/data/icons:ro
+      # Cold Parquet archive (DuckDB reads/writes it in-process).
+      # Host side defaults to $FLIGHT_MAP_STORE/data/cold; set
+      # COLD_DIR in .env to relocate (e.g. a bigger disk). Must be
+      # writable by uid/gid 65534 like data/globalmap:
+      #   sudo chown -R 65534:65534 data/cold
+      - ${COLD_DIR:-${FLIGHT_MAP_STORE:-.}/data/cold}:/data/cold
     deploy:
       resources:
         limits:
           # Raised from 512M for history/heatmap work.
+          memory: 1G
+
+  # --- Storage layers (on by default; see README) ---
+
+  # Hot layer: full-rate positions for HOT_RETENTION_DAYS (14),
+  # then compacted to cold Parquet before partitions drop.
+  # Pinned to 10.2.0 deliberately, not latest: 10.3.0 turned
+  # merge-append on by default and has a reported write-amplification
+  # regression for in-order DEDUP ingestion at small frequent
+  # commits, which is exactly this workload. Bump the tag
+  # deliberately after checking QuestDB release notes.
+  # No host ports: the web console/REST (9000) and ILP (9009) are
+  # unauthenticated in the open-source edition, so they stay on the
+  # compose network where only globalmap can reach them. For
+  # debugging, publish 127.0.0.1:9000:9000 in a
+  # docker-compose.override.yml (README shows how); never publish
+  # on 0.0.0.0. The Postgres wire protocol (8812, well-known
+  # default credentials) is disabled outright: globalmap writes
+  # ILP/TCP and queries over HTTP.
+  questdb:
+    image: questdb/questdb:10.2.0
+    container_name: questdb
+    hostname: questdb
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    healthcheck:
+      # Min HTTP health server on 9003 (not published). curl may
+      # not exist in the image; fall back to a bash TCP connect.
+      test: ["CMD-SHELL",
+             "curl -fsS http://127.0.0.1:9003/status >/dev/null 2>&1 || bash -c ':> /dev/tcp/127.0.0.1/9003'"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    environment:
+      QDB_HTTP_BIND_TO: 0.0.0.0:9000
+      QDB_LINE_TCP_NET_BIND_TO: 0.0.0.0:9009
+      QDB_PG_ENABLED: "false"
+      QDB_TELEMETRY_ENABLED: "false"
+    volumes:
+      # Disposable by design (cold Parquet is the archive), but
+      # keep it on disk so restarts do not lose the hot window.
+      # The entrypoint runs as the image's questdb user; files
+      # inside will be owned by that user (sudo to clean out).
+      - ${FLIGHT_MAP_STORE:-.}/data/questdb:/var/lib/questdb
+    deploy:
+      resources:
+        limits:
+          # JVM service; ~1-2 GB is comfortable. Measure on your
+          # server and adjust (see README resource expectations).
+          memory: 2G
+
+  # Reference/spatial layer: aircraft registry, airports,
+  # geofences, detected events. Raw positions never go here.
+  # Pinned to the current recommended tag (PostgreSQL 18 +
+  # PostGIS 3.7); the older 17-3.5 tag is frozen on EOL Debian
+  # bullseye. A Postgres major-version bump is a dump/restore,
+  # not a tag change (see README backups).
+  # No host port: only globalmap connects, over the compose
+  # network; use `docker compose exec postgis psql ...` /
+  # pg_dump for admin and backups.
+  postgis:
+    image: postgis/postgis:18-3.7
+    container_name: postgis
+    hostname: postgis
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    healthcheck:
+      # -h 127.0.0.1 forces TCP, so this only passes once the real
+      # server (not the initdb temp server) accepts connections.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1",
+             "-U", "flightmap", "-d", "flightmap"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    environment:
+      POSTGRES_USER: flightmap
+      POSTGRES_DB: flightmap
+      # Must be set in .env (no default credential). If unset,
+      # this container alone exits with "password required" and
+      # restart-loops while the rest of the stack runs degraded;
+      # set it and `docker compose up -d postgis`. The password
+      # only takes effect on first init of an empty data dir;
+      # changing .env later does not rotate it (README).
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    volumes:
+      # PostgreSQL 18 images moved the volume path up one level
+      # to /var/lib/postgresql (the image manages a versioned
+      # subdirectory inside). Do not mount .../data here.
+      # Entrypoint chowns it to the postgres user on first start.
+      - ${FLIGHT_MAP_STORE:-.}/data/postgres:/var/lib/postgresql
+    deploy:
+      resources:
+        limits:
+          # Small relational data only; 1G is generous.
           memory: 1G
 
   # --- Optional services (compose profiles, off by default) ---

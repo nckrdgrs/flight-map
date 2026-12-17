@@ -1,0 +1,532 @@
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent.parent / "globalmap"))
+import storage  # noqa: E402
+
+BASE_TS = 1700000000.0          # 2023-11-14T22:13:20Z
+
+
+def rec(hex_id="abc123", ts=BASE_TS, lat=40.0, lon=-74.0, **kw):
+    row = {"hex": hex_id, "lat": lat, "lon": lon,
+           "_pos_time": ts, "_source": "local"}
+    row.update(kw)
+    return row
+
+
+def canon(hex_id="abc123", ts=BASE_TS, lat=40.0, lon=-74.0, **kw):
+    row = storage.normalize_record(rec(hex_id, ts, lat, lon, **kw))
+    assert row is not None
+    return row
+
+
+class NormalizeTest(unittest.TestCase):
+    def test_merger_rec_fields(self):
+        row = storage.normalize_record(rec(
+            alt_baro=10000, gs=250.5, track=90, baro_rate=-500,
+            squawk=1200, flight=" UAL123 ", t="b738", dbFlags=1,
+            cls="passenger"), receiver="roof")
+        self.assertEqual(row["hex"], "abc123")
+        self.assertEqual(row["alt"], 10000.0)
+        self.assertEqual(row["squawk"], "1200")
+        self.assertEqual(row["flight"], "UAL123")
+        self.assertEqual(row["type"], "B738")
+        self.assertEqual(row["class"], "passenger")
+        self.assertTrue(row["military"])
+        self.assertEqual(row["source"], "local")
+        self.assertEqual(row["receiver"], "roof")
+        self.assertEqual(set(row), set(storage.POSITION_FIELDS))
+
+    def test_ground_alt_and_defaults(self):
+        row = canon(alt_baro="ground")
+        self.assertIsNone(row["alt"])
+        self.assertEqual(row["class"], "unknown")
+        self.assertFalse(row["military"])
+
+    def test_unusable_rows_dropped(self):
+        for bad in (None, {}, rec(lat=91), rec(lon=float("nan")),
+                    {"hex": "abc123", "lat": 1, "lon": 2}):  # no time
+            self.assertIsNone(storage.normalize_record(bad))
+
+    def test_canonical_row_roundtrips_and_iso_ts(self):
+        row = canon(cls="cargo")
+        self.assertEqual(storage.normalize_record(row), row)
+        iso = dict(row, ts="2023-11-14T22:13:20.000000Z")
+        self.assertEqual(storage.normalize_record(iso)["ts"], BASE_TS)
+
+
+class IlpTest(unittest.TestCase):
+    def test_format_and_timestamp_ns(self):
+        lines = storage.format_ilp([rec(
+            ts=BASE_TS + 0.5, alt_baro=10000, gs=250, squawk="1200",
+            flight="UAL123", t="B738", cls="passenger")])
+        self.assertEqual(lines, [
+            "positions,hex=abc123,class=passenger,source=local "
+            "lat=40.0,lon=-74.0,alt=10000.0,gs=250.0,military=f,"
+            'squawk="1200",flight="UAL123",type="B738" '
+            "1700000000500000000"])
+
+    def test_escaping(self):
+        lines = storage.format_ilp([rec(
+            _source="my source,x=y", flight='A"B\\C', cls="weird class")])
+        self.assertIn(r"source=my\ source\,x\=y", lines[0])
+        self.assertIn(r"class=weird\ class", lines[0])
+        self.assertIn(r'flight="A\"B\\C"', lines[0])
+
+    def test_empty_fields_omitted_and_bad_rows_skipped(self):
+        lines = storage.format_ilp([rec(), {"hex": "x"}])
+        self.assertEqual(len(lines), 1)
+        self.assertNotIn("squawk", lines[0])
+        self.assertNotIn('""', lines[0])
+
+    def test_ddl(self):
+        ddl = storage.questdb_table_ddl()
+        for needle in ("CREATE TABLE IF NOT EXISTS positions",
+                       "TIMESTAMP(ts)", "PARTITION BY DAY", "WAL",
+                       "DEDUP UPSERT KEYS(ts, hex)"):
+            self.assertIn(needle, ddl)
+        with self.assertRaises(ValueError):
+            storage.questdb_table_ddl("positions; DROP TABLE x")
+
+
+class FakeSocket:
+    def __init__(self):
+        self.sent = b""
+        self.closed = False
+
+    def sendall(self, data):
+        self.sent += data
+
+    def close(self):
+        self.closed = True
+
+
+class WriterTest(unittest.TestCase):
+    def test_drop_oldest_when_full(self):
+        writer = storage.QuestDBWriter(
+            max_queue=3, socket_factory=lambda *a: FakeSocket(),
+            autostart=False)
+        accepted = writer.enqueue(
+            [rec(ts=BASE_TS + i) for i in range(5)])
+        self.assertEqual(accepted, 5)
+        health = writer.health()
+        self.assertEqual(health["queued"], 3)
+        self.assertEqual(health["dropped_oldest"], 2)
+        self.assertEqual(writer.flush_once(), 3)
+        sent = writer._sock.sent.decode()
+        self.assertIn(str(int((BASE_TS + 4) * 1e9)), sent)
+        self.assertNotIn(str(int(BASE_TS * 1e9)), sent)  # oldest dropped
+        self.assertEqual(writer.health()["sent"], 3)
+
+    def test_down_backend_drops_batch_not_caller(self):
+        def boom(*args):
+            raise ConnectionRefusedError("nope")
+        writer = storage.QuestDBWriter(socket_factory=boom,
+                                       autostart=False)
+        self.assertEqual(writer.enqueue([rec(), rec(ts=BASE_TS + 1)]), 2)
+        self.assertEqual(writer.flush_once(), 0)
+        health = writer.health()
+        self.assertEqual(health["dropped_down"], 2)
+        self.assertEqual(health["errors"], 1)
+        self.assertIn("ConnectionRefusedError", health["last_error"])
+        self.assertFalse(health["connected"])
+
+    def test_background_thread_sends(self):
+        sock = FakeSocket()
+        writer = storage.QuestDBWriter(
+            socket_factory=lambda *a: sock, autostart=True)
+        try:
+            writer.enqueue([rec()])
+            for _ in range(100):
+                if writer.health()["sent"] == 1:
+                    break
+                __import__("time").sleep(0.02)
+            self.assertEqual(writer.health()["sent"], 1)
+            self.assertTrue(sock.sent.endswith(b"\n"))
+        finally:
+            writer.stop()
+
+
+class QuestQueryTest(unittest.TestCase):
+    def test_query_parse_and_graceful_error(self):
+        payload = json.dumps({
+            "columns": [{"name": "hex"}, {"name": "lat"}],
+            "dataset": [["abc123", 40.0]]}).encode()
+
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return payload
+
+        seen = {}
+
+        def opener(url, timeout=None):
+            seen["url"] = url
+            return Resp()
+
+        rows = storage.questdb_query("127.0.0.1:9000",
+                                     "SELECT hex, lat FROM positions",
+                                     opener=opener)
+        self.assertEqual(rows, [{"hex": "abc123", "lat": 40.0}])
+        self.assertIn("/exec?query=SELECT", seen["url"])
+
+        def dead(url, timeout=None):
+            raise OSError("refused")
+
+        rows, err = storage.questdb_query_result("127.0.0.1:9000", "x",
+                                                 opener=dead)
+        self.assertEqual(rows, [])
+        self.assertIn("refused", err)
+
+
+class DownsampleTest(unittest.TestCase):
+    def test_civil_interval_flagged_full_rate(self):
+        rows = [rec("civ001", BASE_TS + i * 10, cls="passenger")
+                for i in range(13)]                     # 0..120 s
+        rows += [rec("mil001", BASE_TS + i * 10, dbFlags=1,
+                     cls="military") for i in range(13)]
+        rows += [rec("emg001", BASE_TS + i * 10, squawk="7700",
+                     cls="passenger") for i in range(3)]
+        kept = storage.downsample_positions(rows, civil_s=60,
+                                            flagged_s=0)
+        by_hex = {}
+        for row in kept:
+            by_hex.setdefault(row["hex"], []).append(row["ts"] - BASE_TS)
+        self.assertEqual(by_hex["civ001"], [0, 60, 120])
+        self.assertEqual(len(by_hex["mil001"]), 13)
+        self.assertEqual(len(by_hex["emg001"]), 3)
+
+    def test_flagged_interval_and_hex_list(self):
+        rows = [rec("civ001", BASE_TS + i * 10, cls="passenger")
+                for i in range(13)]
+        kept = storage.downsample_positions(
+            rows, civil_s=60, flagged_s=30, flagged_hexes=["CIV001"])
+        self.assertEqual([r["ts"] - BASE_TS for r in kept],
+                         [0, 30, 60, 90, 120])
+
+    def test_unordered_input_first_per_interval(self):
+        rows = [rec(ts=BASE_TS + s) for s in (50, 0, 70, 130)]
+        kept = storage.downsample_positions(rows, civil_s=60)
+        self.assertEqual([r["ts"] - BASE_TS for r in kept], [0, 70, 130])
+
+
+class MergeRouterTest(unittest.TestCase):
+    def test_merge_dedup_hot_wins_sorted(self):
+        cold = [canon(ts=BASE_TS, lat=1.0), canon(ts=BASE_TS + 60)]
+        hot = [canon(ts=BASE_TS, lat=2.0), canon(ts=BASE_TS + 120)]
+        merged = storage.merge_hot_cold(hot, cold)
+        self.assertEqual([r["ts"] - BASE_TS for r in merged],
+                         [0, 60, 120])
+        self.assertEqual(merged[0]["lat"], 2.0)
+
+    def test_router_cutoff(self):
+        now = BASE_TS + 20 * 86400
+        route = storage.route_sources(BASE_TS, now, now=now,
+                                      hot_retention_days=14)
+        self.assertTrue(route["hot"] and route["cold"])
+        self.assertEqual(route["hot_cutoff"], now - 14 * 86400)
+        recent = storage.route_sources(now - 3600, now, now=now)
+        self.assertTrue(recent["hot"])
+        self.assertFalse(recent["cold"])
+        old = storage.route_sources(BASE_TS, BASE_TS + 3600, now=now)
+        self.assertFalse(old["hot"])
+        self.assertTrue(old["cold"])
+
+    def test_routed_history_tolerates_failing_fn(self):
+        now = BASE_TS + 20 * 86400
+
+        def boom(start, end):
+            raise RuntimeError("down")
+
+        rows, route = storage.routed_history(
+            BASE_TS, now, hot_fn=lambda s, e: [canon(ts=now)],
+            cold_fn=boom, now=now)
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(route["cold"])
+
+
+class PartitionDropTest(unittest.TestCase):
+    def test_guarded_by_verification(self):
+        self.assertEqual(
+            storage.drop_partition_sql(["2023-11-01"], verified=False), [])
+        sql = storage.drop_partition_sql(
+            ["2023-11-02", "2023-11-01", "junk", "2023-11-01"],
+            verified=True)
+        self.assertEqual(sql, ["ALTER TABLE positions DROP PARTITION "
+                               "LIST '2023-11-01', '2023-11-02';"])
+        detach = storage.drop_partition_sql(["2023-11-01"], verified=True,
+                                            detach=True)
+        self.assertIn("DETACH PARTITION", detach[0])
+
+
+SQUARE = {"type": "Polygon", "coordinates": [[
+    [-75.0, 39.0], [-73.0, 39.0], [-73.0, 41.0], [-75.0, 41.0],
+    [-75.0, 39.0]]]}
+
+
+class GeofenceTest(unittest.TestCase):
+    def test_point_in_polygon(self):
+        ring = SQUARE["coordinates"][0]
+        self.assertTrue(storage.point_in_polygon(40.0, -74.0, ring))
+        self.assertFalse(storage.point_in_polygon(42.0, -74.0, ring))
+        self.assertTrue(storage.point_in_polygon(39.0, -74.0, ring))
+
+    def test_hole_and_antimeridian(self):
+        holed = {"type": "Polygon", "coordinates": [
+            SQUARE["coordinates"][0],
+            [[-74.5, 39.5], [-73.5, 39.5], [-73.5, 40.5],
+             [-74.5, 40.5], [-74.5, 39.5]]]}
+        self.assertFalse(storage.point_in_geofence(40.0, -74.0, holed))
+        self.assertTrue(storage.point_in_geofence(40.8, -74.0, holed))
+        dateline = {"type": "Polygon", "coordinates": [[
+            [179.0, -1.0], [-179.0, -1.0], [-179.0, 1.0],
+            [179.0, 1.0], [179.0, -1.0]]]}
+        self.assertTrue(storage.point_in_geofence(0.0, 179.5, dateline))
+        self.assertTrue(storage.point_in_geofence(0.0, -179.5, dateline))
+        self.assertFalse(storage.point_in_geofence(0.0, 170.0, dateline))
+
+    def test_tracker_entry_exit(self):
+        tracker = storage.GeofenceTracker(
+            [{"id": 7, "name": "NYC", "geojson": SQUARE}])
+        self.assertEqual(tracker.update([rec(lat=42.0)]), [])
+        events = tracker.update([rec(ts=BASE_TS + 60)])
+        self.assertEqual([e["kind"] for e in events], ["geofence_entry"])
+        self.assertEqual(events[0]["geofence_id"], 7)
+        self.assertEqual(tracker.update([rec(ts=BASE_TS + 120)]), [])
+        events = tracker.update([rec(ts=BASE_TS + 180, lat=42.0)])
+        self.assertEqual([e["kind"] for e in events], ["geofence_exit"])
+
+    def test_tracker_rules_and_prune(self):
+        tracker = storage.GeofenceTracker(
+            [{"id": 1, "name": "mil", "geojson": SQUARE,
+              "alert_rules": {"military_only": True, "on_exit": False}}],
+            stale_s=600)
+        # Civil entry/exit: tracked but never emitted.
+        self.assertEqual(tracker.update([rec(cls="passenger")]), [])
+        self.assertEqual(
+            tracker.update([rec(ts=BASE_TS + 60, lat=42.0)]), [])
+        # Military entry emitted, exit suppressed by on_exit=False.
+        events = tracker.update([rec("mil001", BASE_TS + 120, dbFlags=1,
+                                     cls="military")])
+        self.assertEqual([e["kind"] for e in events], ["geofence_entry"])
+        self.assertEqual(tracker.update(
+            [rec("mil001", BASE_TS + 180, lat=42.0, dbFlags=1)]), [])
+        # Stale state pruned; reappearance inside is a fresh entry.
+        self.assertEqual(tracker.prune(now=BASE_TS + 10000), 2)
+        events = tracker.update([rec("mil001", BASE_TS + 10000,
+                                     dbFlags=1, cls="military")])
+        self.assertEqual([e["kind"] for e in events], ["geofence_entry"])
+
+    def test_tracker_class_allowlist_and_disabled_fence(self):
+        tracker = storage.GeofenceTracker([
+            {"id": 1, "name": "cargo", "geojson": SQUARE,
+             "alert_rules": {"classes": ["cargo"]}},
+            {"id": 2, "name": "off", "geojson": SQUARE, "enabled": False}])
+        self.assertEqual(tracker.update([rec(cls="passenger")]), [])
+        events = tracker.update([rec("cgo001", cls="cargo")])
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["geofence_id"], 1)
+
+
+class FakeCursor:
+    def __init__(self, conn):
+        self.conn = conn
+        self.description = None
+        self._rows = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, sql, params=()):
+        self.conn.calls.append((sql, params))
+        if "RETURNING id" in sql:
+            self.description = [("id",)]
+            self._rows = [(42,)]
+        elif sql.strip().upper().startswith("SELECT"):
+            self.description = [("id",), ("name",)]
+            self._rows = [(1, "fence")]
+
+    def fetchall(self):
+        return self._rows
+
+
+class FakeConn:
+    def __init__(self):
+        self.calls = []
+        self.commits = 0
+
+    def cursor(self):
+        return FakeCursor(self)
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        pass
+
+    def close(self):
+        pass
+
+
+class PostgresTest(unittest.TestCase):
+    def test_schema_sql_sanity(self):
+        sql = storage.POSTGRES_SCHEMA_SQL
+        for needle in ("CREATE EXTENSION IF NOT EXISTS postgis",
+                       "aircraft_registry", "airports", "geofences",
+                       "GEOMETRY(Polygon, 4326)", "alert_rules JSONB",
+                       "events", "GEOMETRY(Point, 4326)",
+                       "details JSONB", "sightings",
+                       "REFERENCES geofences(id)"):
+            self.assertIn(needle, sql)
+        self.assertNotIn("DROP TABLE", sql)
+
+    def test_graceful_without_server(self):
+        store = storage.PGStore("")
+        self.assertFalse(store.ensure_schema())
+        self.assertEqual(store.list_geofences(), [])
+        self.assertIsNone(store.create_geofence("x", SQUARE))
+        self.assertFalse(store.upsert_registry("abc123", type="B738"))
+        self.assertEqual(store.query_events(), [])
+        self.assertFalse(store.backup("/tmp/nope.sql")["ok"])
+        self.assertIn("not configured", store.status()["last_error"])
+
+        def dead(dsn):
+            raise OSError("refused")
+
+        store = storage.PGStore("postgresql://x", connect_factory=dead)
+        self.assertFalse(store.ensure_schema())
+        self.assertIn("refused", store.status()["last_error"])
+
+    def test_geofence_and_event_sql(self):
+        conn = FakeConn()
+        store = storage.PGStore("postgresql://x",
+                                connect_factory=lambda dsn: conn)
+        self.assertTrue(store.ensure_schema())
+        fence_id = store.create_geofence(
+            "NYC", {"type": "Feature", "geometry": SQUARE,
+                    "properties": {}}, alert_rules={"military_only": True})
+        self.assertEqual(fence_id, 42)
+        sql, params = conn.calls[-1]
+        self.assertIn("ST_GeomFromGeoJSON", sql)
+        self.assertEqual(json.loads(params[1])["type"], "Polygon")
+        self.assertEqual(json.loads(params[2]), {"military_only": True})
+
+        event_id = store.insert_event_dict({
+            "kind": "geofence_entry", "hex": "ABC123", "ts": BASE_TS,
+            "geofence_id": 42, "lat": 40.0, "lon": -74.0,
+            "geofence_name": "NYC", "class": "military"})
+        self.assertEqual(event_id, 42)
+        sql, params = conn.calls[-1]
+        self.assertIn("ST_MakePoint", sql)
+        self.assertIn(-74.0, params)          # lon before lat in point
+        self.assertEqual(json.loads(params[-1])["class"], "military")
+
+        store.query_events(hex="abc123", kind="geofence_entry",
+                           bbox=(39.0, -75.0, 41.0, -73.0))
+        sql, params = conn.calls[-1]
+        self.assertIn("ST_Intersects", sql)
+        self.assertIn("ST_MakeEnvelope", sql)
+
+        self.assertIsNone(store.create_geofence(
+            "bad", {"type": "Point", "coordinates": [0, 0]}))
+        self.assertTrue(store.upsert_sighting("abc123", ts=BASE_TS,
+                                              lat=40.0, lon=-74.0))
+        self.assertIn("ON CONFLICT (hex)", conn.calls[-1][0])
+
+
+class ConfigTest(unittest.TestCase):
+    def test_defaults(self):
+        cfg = storage.StorageConfig.from_env({})
+        self.assertEqual(cfg.hot_retention_days, 14)
+        self.assertEqual(cfg.cold_civil_downsample_s, 60)
+        self.assertEqual(cfg.cold_flagged_downsample_s, 0)
+        self.assertFalse(cfg.questdb_enable)
+        self.assertFalse(cfg.postgres_enable)
+        self.assertFalse(cfg.storage_reads)
+
+    def test_env_parsing_and_invalid_fallback(self):
+        cfg = storage.StorageConfig.from_env({
+            "HOT_RETENTION_DAYS": "30", "QUESTDB_ENABLE": "yes",
+            "COLD_CIVIL_DOWNSAMPLE_S": "bogus",
+            "COLD_FLAGGED_CLASSES": "military, cargo",
+            "COLD_FLAGGED_HEXES": "ABC123, def456",
+            "STORAGE_READS": "1"})
+        self.assertEqual(cfg.hot_retention_days, 30)
+        self.assertTrue(cfg.questdb_enable)
+        self.assertEqual(cfg.cold_civil_downsample_s, 60)
+        self.assertEqual(cfg.cold_flagged_classes, ("military", "cargo"))
+        self.assertEqual(cfg.cold_flagged_hexes, ("abc123", "def456"))
+        self.assertTrue(cfg.storage_reads)
+
+    def test_parse_addr(self):
+        self.assertEqual(storage.parse_addr("questdb:9009", 1),
+                         ("questdb", 9009))
+        self.assertEqual(storage.parse_addr("http://questdb:9000/", 1),
+                         ("questdb", 9000))
+        self.assertEqual(storage.parse_addr("", 9009),
+                         ("127.0.0.1", 9009))
+
+
+@unittest.skipUnless(storage.duckdb_available(), "duckdb not installed")
+class ColdParquetTest(unittest.TestCase):
+    def test_compact_and_read_roundtrip(self):
+        with tempfile.TemporaryDirectory() as cold:
+            rows = [rec("civ001", BASE_TS + i * 10, cls="passenger")
+                    for i in range(13)]
+            rows += [rec("mil001", BASE_TS + i * 10, lat=41.0,
+                         dbFlags=1, cls="military") for i in range(13)]
+            report = storage.compact_to_parquet(
+                lambda: rows, cold, civil_s=60, flagged_s=0)
+            self.assertTrue(report["ok"], report)
+            self.assertTrue(report["verified"])
+            self.assertEqual(report["rows_in"], 26)
+            self.assertEqual(report["rows_kept"], 3 + 13)
+            self.assertEqual(report["rows_written"], 16)
+            for path in report["files"]:
+                self.assertIn("date=2023-11-14", path)
+                self.assertTrue(os.path.exists(path))
+            self.assertTrue(any("class=military" in p
+                                for p in report["files"]))
+
+            history = storage.cold_history(
+                cold, BASE_TS - 10, BASE_TS + 200)
+            self.assertEqual(len(history), 16)
+            mil = storage.cold_history(
+                cold, BASE_TS - 10, BASE_TS + 200, hex="mil001")
+            self.assertEqual(len(mil), 13)
+            boxed = storage.cold_history(
+                cold, BASE_TS - 10, BASE_TS + 200,
+                bbox=(40.5, -75.0, 41.5, -73.0))
+            self.assertEqual(len(boxed), 13)
+            heat = storage.cold_heatmap(cold, BASE_TS - 10,
+                                        BASE_TS + 200, cell_deg=1.0)
+            self.assertEqual(sum(h["count"] for h in heat), 16)
+            playback = storage.cold_playback(cold, BASE_TS - 10,
+                                             BASE_TS + 200)
+            self.assertEqual([r["ts"] for r in playback],
+                             sorted(r["ts"] for r in playback))
+
+    def test_empty_and_missing_cold_dir(self):
+        with tempfile.TemporaryDirectory() as cold:
+            report = storage.compact_to_parquet([], cold)
+            self.assertTrue(report["ok"] and report["verified"])
+            self.assertEqual(storage.cold_history(
+                cold, BASE_TS, BASE_TS + 60), [])
+            self.assertEqual(storage.cold_heatmap(
+                os.path.join(cold, "nope"), BASE_TS, BASE_TS + 60), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

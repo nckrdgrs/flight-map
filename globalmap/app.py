@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Global flight map merger + API.
 
-Stdlib-only Python 3.9+; negligible load on a docker server.
+Python 3.11; stdlib plus duckdb/psycopg for the optional
+QuestDB/PostGIS/Parquet storage layers (storage.py, lazy imports,
+graceful degradation to SQLite when absent/down).
 
 Sources, merged by ICAO hex with freshest-position-wins:
   local     - your own readsb/tar1090 aircraft.json (full rate, ~1 s)
@@ -42,6 +44,11 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+
+try:
+    import storage as _storage
+except Exception:  # storage layer optional; SQLite path remains
+    _storage = None
 
 
 def _env_bool(name, default=False):
@@ -1825,6 +1832,255 @@ class History:
 history = None  # created in main(); tests may assign their own
 
 
+# ---------------------------------------------------------------- storage layers
+# QuestDB hot / PostGIS reference+events / Parquet cold (storage.py).
+# All optional and graceful: SQLite history keeps working regardless.
+storage_cfg = None
+quest_writer = None
+pg_store = None
+geofence_tracker = None
+_fences_cache = []
+_storage_lock = threading.Lock()
+
+
+def init_storage():
+    """Create storage layer objects from env; never raises."""
+    global storage_cfg, quest_writer, pg_store, geofence_tracker
+    if _storage is None:
+        print("storage.py unavailable; SQLite-only history", flush=True)
+        return
+    try:
+        storage_cfg = _storage.StorageConfig.from_env()
+        if storage_cfg.questdb_enable:
+            quest_writer = _storage.QuestDBWriter(
+                storage_cfg.questdb_ilp_addr)
+            # Ensure table exists (best effort; writer retries anyway).
+            _storage.questdb_query(
+                storage_cfg.questdb_http_addr,
+                _storage.questdb_table_ddl(), timeout=5)
+        if storage_cfg.postgres_enable and storage_cfg.postgres_dsn:
+            pg_store = _storage.PGStore(storage_cfg.postgres_dsn)
+            if pg_store.ensure_schema():
+                refresh_fences()
+            else:
+                print("postgres unavailable; geofences/events "
+                      "degraded", flush=True)
+        geofence_tracker = _storage.GeofenceTracker(_fences_cache)
+        print("storage: questdb=%s postgres=%s cold=%s reads=%s "
+              "hot_retention=%dd" % (
+                  storage_cfg.questdb_enable,
+                  bool(pg_store), storage_cfg.cold_enable,
+                  storage_cfg.storage_reads,
+                  storage_cfg.hot_retention_days), flush=True)
+    except Exception as exc:
+        print("storage init failed (continuing SQLite-only): %s"
+              % exc, flush=True)
+
+
+def refresh_fences():
+    global _fences_cache
+    if pg_store is None:
+        return []
+    fences = pg_store.list_geofences() or []
+    with _storage_lock:
+        _fences_cache = fences
+        if geofence_tracker is not None:
+            geofence_tracker.set_fences(_tracker_fences(fences))
+    return fences
+
+
+def _tracker_fences(fences):
+    """Map stored fences to tracker shape: frontend rules
+    {classes,flags,alert,color} -> tracker alert_rules."""
+    out = []
+    for f in fences:
+        rules = f.get("alert_rules") or {}
+        out.append({"id": f.get("id"), "name": f.get("name"),
+                    "geojson": f.get("geojson"),
+                    "enabled": f.get("enabled", True),
+                    "alert_rules": {
+                        "classes": rules.get("classes") or [],
+                        "flags": rules.get("flags") or [],
+                        "alert": bool(rules.get("alert")),
+                    }})
+    return out
+
+
+def _fence_public(f):
+    rules = f.get("alert_rules") or {}
+    return {"id": f.get("id"), "name": f.get("name"),
+            "geojson": f.get("geojson"),
+            "rules": {"classes": rules.get("classes") or [],
+                      "flags": rules.get("flags") or [],
+                      "alert": bool(rules.get("alert"))},
+            "enabled": f.get("enabled", True),
+            "color": rules.get("color") or "#ff9800"}
+
+
+def storage_status():
+    cfg = storage_cfg
+    out = {"hot_retention_days": cfg.hot_retention_days if cfg else 14,
+           "storage_reads": bool(cfg and cfg.storage_reads),
+           "questdb": {"enabled": bool(cfg and cfg.questdb_enable),
+                       "ok": False},
+           "postgres": {"enabled": bool(cfg and cfg.postgres_enable),
+                        "ok": False, "geofences": len(_fences_cache),
+                        "events": None},
+           "cold": {"enabled": bool(cfg and cfg.cold_enable),
+                    "ok": False, "bytes": 0, "files": 0}}
+    if quest_writer is not None:
+        h = quest_writer.health()
+        out["questdb"].update(h)
+        out["questdb"]["ok"] = bool(h.get("connected"))
+    if pg_store is not None:
+        st = pg_store.status()
+        out["postgres"].update(st)
+        out["postgres"]["ok"] = bool(st.get("connected")
+                                     or st.get("ok"))
+        out["postgres"]["geofences"] = len(_fences_cache)
+    if cfg and cfg.cold_enable:
+        total = files = 0
+        try:
+            for root, _dirs, names in os.walk(cfg.cold_dir):
+                for n in names:
+                    if n.endswith(".parquet"):
+                        files += 1
+                        total += os.path.getsize(
+                            os.path.join(root, n))
+            out["cold"].update({"ok": True, "bytes": total,
+                                "files": files})
+        except OSError:
+            pass
+    return out
+
+
+def _storage_enqueue(recs):
+    if quest_writer is None:
+        return
+    rows = []
+    for r in recs:
+        rec = dict(r)
+        rec["cls"] = classify_aircraft(r)
+        rows.append(rec)
+    quest_writer.enqueue(_storage.normalize_records(rows))
+
+
+def _geofence_scan(recs, now):
+    if geofence_tracker is None or not _fences_cache:
+        return
+    positions = []
+    wl = watchlist_all()
+    for r in recs:
+        if not _valid_lat_lon(r.get("lat"), r.get("lon")):
+            continue
+        flags = []
+        if _finite_number(r.get("dbFlags")) and int(r["dbFlags"]) & 1:
+            flags.append("military")
+        if str(r.get("squawk") or "") in EMERGENCY_SQUAWKS:
+            flags.append("emergency")
+        if plane_alert_lookup(r.get("hex") or ""):
+            flags.append("plane-alert")
+        if str(r.get("hex") or "").upper() in wl or \
+                str(r.get("flight") or "").strip().upper() in wl:
+            flags.append("watchlist")
+        positions.append({"hex": r.get("hex"), "lat": r["lat"],
+                          "lon": r["lon"], "flight": r.get("flight"),
+                          "class": classify_aircraft(r),
+                          "flags": flags,
+                          "military": "military" in flags})
+    for ev in geofence_tracker.update(positions, now=now):
+        if pg_store is not None:
+            pg_store.insert_event_dict(ev)
+        fence = next((f for f in _fences_cache
+                      if f.get("id") == ev.get("geofence_id")), {})
+        rules = fence.get("alert_rules") or {}
+        wanted = rules.get("flags") or []
+        pos = next((x for x in positions
+                    if x["hex"] == ev.get("hex")), {})
+        if rules.get("alert") and (not wanted or
+                                   set(wanted) & set(pos.get("flags", []))):
+            _fire_event_alert({
+                "ts": ev["ts"], "hex": ev["hex"],
+                "flight": ev.get("flight", ""), "kind": ev["kind"],
+                "detail": "%s %s geofence %s" % (
+                    ev.get("flight") or ev["hex"],
+                    "entered" if ev["kind"].endswith("entry")
+                    else "left", ev.get("geofence_name")),
+                "lat": ev.get("lat"), "lon": ev.get("lon")})
+
+
+def _compact_hot(now):
+    """Export partitions older than hot retention to Parquet."""
+    cfg = storage_cfg
+    if not cfg or not (cfg.questdb_enable and cfg.cold_enable):
+        return None
+    cutoff = _storage.hot_cutoff_ts(now, cfg.hot_retention_days)
+    import datetime as _dt
+    day = _dt.datetime.utcfromtimestamp(cutoff).strftime("%Y-%m-%d")
+    query = ("SELECT * FROM positions WHERE ts < '%sT00:00:00Z' "
+             "ORDER BY ts" % day)
+    rows, err = _storage.questdb_query_result(
+        cfg.questdb_http_addr, query, timeout=120)
+    if err or not rows:
+        return {"ok": False, "error": err or "no aged rows"}
+    flagged = set(watchlist_all())
+    report = _storage.compact_to_parquet(
+        rows, cfg.cold_dir,
+        civil_s=cfg.cold_civil_downsample_s,
+        flagged_s=cfg.cold_flagged_downsample_s,
+        flagged_hexes=flagged,
+        flagged_classes=cfg.cold_flagged_classes)
+    if report.get("verified"):
+        dates = sorted({r["ts"][:10] if isinstance(r.get("ts"), str)
+                        else _dt.datetime.utcfromtimestamp(
+                            r["ts"]).strftime("%Y-%m-%d")
+                        for r in rows})
+        for sql in _storage.drop_partition_sql(dates, verified=True):
+            _storage.questdb_query(cfg.questdb_http_addr, sql,
+                                   timeout=30)
+    print("cold compaction: %s" % report, flush=True)
+    return report
+
+
+def _routed_points(bbox, frm, to, limit, hex_id=None):
+    """Hot+cold history points, or None to fall back to SQLite."""
+    cfg = storage_cfg
+    if not cfg or not cfg.storage_reads or _storage is None:
+        return None
+    try:
+        def hot_fn(start, end):
+            if not cfg.questdb_enable:
+                return []
+            import datetime as _dt
+            fmt = lambda t: _dt.datetime.utcfromtimestamp(t).strftime(
+                "%Y-%m-%dT%H:%M:%SZ")
+            q = ("SELECT * FROM positions WHERE ts >= '%s' "
+                 "AND ts <= '%s'" % (fmt(start), fmt(end)))
+            if hex_id:
+                q += " AND hex = '%s'" % hex_id.replace("'", "")
+            q += " ORDER BY ts LIMIT %d" % int(limit)
+            return _storage.normalize_records(
+                _storage.questdb_query(cfg.questdb_http_addr, q,
+                                       timeout=30))
+        def cold_fn(start, end):
+            if not cfg.cold_enable:
+                return []
+            return _storage.cold_history(
+                cfg.cold_dir, start, end, bbox=bbox, hex=hex_id,
+                limit=limit)
+        rows, _route = _storage.routed_history(
+            frm, to, hot_fn=hot_fn, cold_fn=cold_fn,
+            hot_retention_days=cfg.hot_retention_days)
+        if bbox:
+            rows = [r for r in rows
+                    if in_bbox(r["lat"], r["lon"], bbox)]
+        return rows[:limit]
+    except Exception as exc:
+        print("routed history failed, SQLite fallback: %s" % exc,
+              flush=True)
+        return None
+
+
 def recorder():
     last_prune = 0
     last_sample = 0
@@ -1835,17 +2091,29 @@ def recorder():
         if history is not None and history.enabled else 0
     while True:
         time.sleep(5)
-        if history is None or not history.enabled:
-            continue
         with lock:
             recs = list(aircraft.values())
             status = dict(source_status)
+        try:
+            _storage_enqueue(recs)
+            _geofence_scan(recs, time.time())
+        except Exception as exc:
+            print("storage stage failed: %s" % exc, flush=True)
+        if history is None or not history.enabled:
+            continue
         # Each stage isolated, timestamps set on attempt: one
         # failing stage must not starve the others or retry a full
         # scan/copy every 5 s.
         try:
             history.record(recs)
             events = history.note_seen(recs)
+            if pg_store is not None:
+                for ev in events:
+                    pg_store.upsert_sighting(
+                        ev.get("hex"), ts=ev.get("ts"),
+                        lat=ev.get("lat"), lon=ev.get("lon"))
+                    pg_store.insert_event_dict(
+                        dict(ev, kind=ev.get("kind", "first_seen")))
             if INTERESTING_WEBHOOK and events:
                 # Cap a first-seen flood (new source seeding) instead
                 # of one webhook thread per event.
@@ -1881,6 +2149,10 @@ def recorder():
         if now - last_prune > 3600:
             last_prune = now
             try:
+                _compact_hot(now)
+            except Exception as exc:
+                print("cold compaction failed: %s" % exc, flush=True)
+            try:
                 history.compact(now=now)
                 history.prune(now=now)
             except Exception as exc:
@@ -1891,6 +2163,13 @@ def recorder():
             last_backup = now
             try:
                 history.backup(now=now)
+                if pg_store is not None:
+                    dest = os.path.join(
+                        HISTORY_BACKUP_DIR,
+                        "postgres-%d.sql" % int(now))
+                    os.makedirs(HISTORY_BACKUP_DIR, exist_ok=True)
+                    print("postgres backup: %s"
+                          % pg_store.backup(dest), flush=True)
             except Exception as exc:
                 print("history backup failed: %s" % exc, flush=True)
 
@@ -1903,6 +2182,15 @@ def _fire_event_alert(ev):
              "lat": ev.get("lat"), "lon": ev.get("lon")}
     with lock:
         recent_alerts.appendleft(alert)
+    if pg_store is not None:
+        try:
+            pg_store.insert_event(
+                alert["rule"], hex=alert["hex"], ts=alert["ts"],
+                lat=alert.get("lat"), lon=alert.get("lon"),
+                details={"flight": alert.get("flight", ""),
+                         "message": alert.get("message", "")})
+        except Exception:
+            pass
     if ALERT_WEBHOOK_URL:
         threading.Thread(target=send_webhook, args=(alert,),
                          daemon=True).start()
@@ -3349,6 +3637,7 @@ def stats():
                     "rows": history.rows() if history else 0,
                     "error": history.error if history else "not started"},
         "alerts_configured": bool(ALERT_WEBHOOK_URL),
+        "storage": storage_status(),
         "plane_alert": (plane_alert.status() if plane_alert else
                         {"enabled": PLANE_ALERT_ENABLE, "count": 0,
                          "error": "not started"}),
@@ -3379,6 +3668,9 @@ def config():
             "plane_alert": PLANE_ALERT_ENABLE,
             "wikipedia_image": WIKIPEDIA_IMAGE_ENABLE,
             "backup": HISTORY_BACKUP_ENABLE,
+            "geofences": bool(pg_store),
+            "events": bool(pg_store),
+            "storage": storage_cfg is not None,
             "compaction": HISTORY_COMPACT_ENABLE,
         },
         "sources_enabled": sorted(source_status.keys()),
@@ -3461,6 +3753,32 @@ class Handler(BaseHTTPRequestHandler):
                             "error": (photo_cache.error
                                       if photo_cache else None)}}
             self.send_json(body)
+        elif path == "/api/storage":
+            self.send_json(storage_status())
+        elif path == "/api/geofences":
+            if pg_store is None or not pg_store.status().get(
+                    "schema_ready"):
+                self.send_json({"geofences": [],
+                                "error": "postgres unavailable"})
+            else:
+                self.send_json({"geofences": [
+                    _fence_public(f) for f in refresh_fences()]})
+        elif path == "/api/events":
+            if pg_store is None or not pg_store.status().get(
+                    "schema_ready"):
+                self.send_json({"events": [],
+                                "error": "postgres unavailable"})
+            else:
+                frm, to = self.time_range(qs) \
+                    if ("from" in qs or "to" in qs) else (None, None)
+                limit = min(1000, max(1, int(
+                    qs.get("limit", ["100"])[0])))
+                events = pg_store.query_events(
+                    start=frm, end=to,
+                    hex=qs.get("hex", [None])[0] or None,
+                    kind=qs.get("kind", [None])[0] or None,
+                    bbox=parse_bbox(qs), limit=limit) or []
+                self.send_json({"events": events})
         elif path == "/api/config":
             self.send_json(config())
         elif path == "/api/stats":
@@ -3675,8 +3993,80 @@ class Handler(BaseHTTPRequestHandler):
                 saved = sorted(watchlist_ui())
             self.send_json({"watchlist": saved,
                             "env_watchlist": sorted(ALERT_WATCHLIST)})
+        elif path == "/api/geofences":
+            self.handle_geofence_write(body, None)
+        elif path.startswith("/api/geofences/"):
+            self.handle_geofence_write(
+                body, path.rsplit("/", 1)[1])
         else:
             self.send_body("not found", "text/plain", 404)
+
+    def do_PUT(self):
+        parsed = urlparse(self.path)
+        path = parsed.path.rstrip("/") or "/"
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            if length < 0 or length > 262144:
+                raise ValueError("content-length")
+            body = json.loads(self.rfile.read(length) or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError("body")
+        except Exception:
+            self.send_json({"error": "bad JSON body"}, 400)
+            return
+        if path.startswith("/api/geofences/"):
+            self.handle_geofence_write(body, path.rsplit("/", 1)[1])
+        else:
+            self.send_body("not found", "text/plain", 404)
+
+    def handle_geofence_write(self, body, fence_id):
+        if pg_store is None:
+            self.send_json({"error": "postgres unavailable"}, 503)
+            return
+        name = str(body.get("name") or "").strip()[:120]
+        geojson = body.get("geojson")
+        rules = body.get("rules") or {}
+        if not name or not isinstance(geojson, dict) \
+                or geojson.get("type") != "Polygon":
+            self.send_json({"error": "name + Polygon geojson "
+                             "required"}, 400)
+            return
+        alert_rules = {
+            "classes": [str(c)[:40] for c in
+                        (rules.get("classes") or [])][:32],
+            "flags": [str(f)[:40] for f in
+                      (rules.get("flags") or [])][:16],
+            "alert": bool(rules.get("alert")),
+            "color": str(body.get("color") or
+                         rules.get("color") or "#ff9800")[:16],
+        }
+        enabled = bool(body.get("enabled", True))
+        if fence_id is None:
+            new_id = pg_store.create_geofence(
+                name, geojson, alert_rules=alert_rules,
+                enabled=enabled)
+            if new_id is None:
+                self.send_json({"error": "create failed"}, 500)
+                return
+            fence_id = new_id
+        else:
+            try:
+                fence_id = int(fence_id)
+            except ValueError:
+                self.send_json({"error": "bad id"}, 400)
+                return
+            if not pg_store.update_geofence(
+                    fence_id, name=name, geojson=geojson,
+                    alert_rules=alert_rules, enabled=enabled):
+                self.send_json({"error": "update failed"}, 500)
+                return
+        fences = refresh_fences()
+        fence = next((f for f in fences
+                      if f.get("id") == fence_id), None)
+        self.send_json({"geofence": _fence_public(fence)
+                        if fence else {"id": fence_id},
+                        "geofences": [_fence_public(f)
+                                      for f in fences]})
 
     def do_DELETE(self):
         parsed = urlparse(self.path)
@@ -3695,6 +4085,18 @@ class Handler(BaseHTTPRequestHandler):
                 saved = sorted(watchlist_ui())
             self.send_json({"watchlist": saved,
                             "env_watchlist": sorted(ALERT_WATCHLIST)})
+        elif path.startswith("/api/geofences/"):
+            if pg_store is None:
+                self.send_json({"error": "postgres unavailable"}, 503)
+                return
+            try:
+                fence_id = int(path.rsplit("/", 1)[1])
+            except ValueError:
+                self.send_json({"error": "bad id"}, 400)
+                return
+            pg_store.delete_geofence(fence_id)
+            self.send_json({"geofences": [
+                _fence_public(f) for f in refresh_fences()]})
         else:
             self.send_body("not found", "text/plain", 404)
 
@@ -3774,6 +4176,10 @@ class Handler(BaseHTTPRequestHandler):
             limit = min(50000, max(1, int(qs.get("limit", ["5000"])[0])))
         except ValueError:
             limit = 5000
+        routed = _routed_points(parse_bbox(qs), frm, to, limit)
+        if routed is not None:
+            self.send_json({"points": routed, "source": "storage"})
+            return
         if history is None or not history.enabled:
             self.send_json({"points": [], "error": "history disabled"})
             return
@@ -3822,6 +4228,7 @@ def main():
     history = History(HISTORY_DB, HISTORY_ENABLE)
     photo_cache = make_photo_cache()
     plane_alert = PlaneAlertDB(enabled=PLANE_ALERT_ENABLE)
+    init_storage()
     threads = [threading.Thread(target=recorder, daemon=True)]
     if PLANE_ALERT_ENABLE:
         threads.append(threading.Thread(target=plane_alert_refresher,

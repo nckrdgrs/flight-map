@@ -10,3 +10,7 @@ data/globalmap/*
 *.db-wal
 *.db-shm
 __pycache__/
+data/questdb/*
+data/postgres/*
+data/cold/*
+!data/cold/.gitkeep
