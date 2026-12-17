@@ -625,6 +625,172 @@ if __name__ == "__main__":
     unittest.main()
 
 
+
+class Audit20261216Tests(unittest.TestCase):
+    """Regressions from the 2026-12-16 post-ship audit."""
+
+    def test_freighter_type_beats_passenger_callsign(self):
+        # Emirates/Qatar/Turkish/KLM cargo fly B77F/A332F/B744F
+        # under the passenger callsign prefix.
+        for t, flight in (("B77F", "UAE123"), ("B77F", "QTR123"),
+                          ("A332F", "THY123"), ("B744F", "KLM123"),
+                          ("AT72F", "WJA1")):
+            self.assertEqual(
+                app.classify_aircraft({"hex": "abc123", "t": t,
+                                       "flight": flight, "category": ""}),
+                "cargo", (t, flight))
+        # The ambiguous B77L keeps the passenger-prefix override.
+        self.assertEqual(
+            app.classify_aircraft({"hex": "abc123", "t": "B77L",
+                                   "flight": "UAE123", "category": ""}),
+            "passenger")
+
+    def test_wikipedia_article_scheme_and_cache_revalidation(self):
+        payload = {"query": {"pages": [{
+            "index": 1, "title": "Boeing 737",
+            "description": "American airliner",
+            "thumbnail": {"source": "https://upload.wikimedia.org/x.jpg"},
+            "fullurl": "javascript://en.wikipedia.org/%0aalert(1)"}]}}
+        result = app.parse_wikipedia_image(payload, "q")
+        self.assertTrue(result["article"].startswith(
+            "https://en.wikipedia.org/wiki/"))
+        with tempfile.TemporaryDirectory() as td:
+            good = {"image": "https://upload.wikimedia.org/x.jpg",
+                    "title": "T",
+                    "article": "https://en.wikipedia.org/wiki/T"}
+            app.wikipedia_image(type_code="B738",
+                                fetcher=lambda q: good,
+                                cache_dir=td, now=1000)
+            cache_file = next(pathlib.Path(td).glob("*.json"))
+            import json
+            meta = json.loads(cache_file.read_text())
+            meta["result"] = {"image": "javascript:alert(1)",
+                              "title": "x",
+                              "article": "javascript:alert(2)"}
+            cache_file.write_text(json.dumps(meta))
+            self.assertIsNone(app.wikipedia_image(
+                type_code="B738", fetcher=lambda q: None,
+                cache_dir=td, now=2000))
+
+    def test_wikipedia_first_query_failure_tries_rest(self):
+        calls = []
+        def flaky(q):
+            calls.append(q)
+            if len(calls) == 1:
+                raise OSError("429")
+            return {"image": "https://upload.wikimedia.org/x.jpg",
+                    "title": "T"}
+        got = app.wikipedia_image(registration="N1",
+                                  type_name="Boeing 737",
+                                  fetcher=flaky, cache_dir="",
+                                  now=1000)
+        self.assertEqual(got["title"], "T")
+        self.assertEqual(len(calls), 2)
+
+    def test_fetch_text_gzip_output_bounded(self):
+        import gzip as gzip_mod
+        bomb = gzip_mod.compress(b"A" * 5000000)
+        class FakeResp:
+            headers = {"Content-Encoding": "gzip"}
+            def read(self, n=-1):
+                return bomb[:n] if n >= 0 else bomb
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                pass
+        saved = app.urllib.request.urlopen
+        app.urllib.request.urlopen = lambda req, timeout=None: FakeResp()
+        try:
+            with self.assertRaises(ValueError):
+                app.fetch_text("https://example.com/x",
+                               max_bytes=100000)
+        finally:
+            app.urllib.request.urlopen = saved
+
+    def test_interesting_webhook_plane_alert_only_opt_in(self):
+        with tempfile.TemporaryDirectory() as td:
+            db = app.PlaneAlertDB(cache_dir=td, enabled=True,
+                                  categories=set())
+            db.refresh(fetcher=lambda u:
+                       "$ICAO,Category\nABC123,Historic\n")
+            saved = (app.plane_alert, app.INTERESTING_WEBHOOK,
+                     app.PLANE_ALERT_ALERT_ENABLE, app._fire_event_alert)
+            fired = []
+            app.plane_alert = db
+            app.INTERESTING_WEBHOOK = True
+            app.PLANE_ALERT_ALERT_ENABLE = False
+            app._fire_event_alert = fired.append
+            app.aircraft.clear()
+            app.aircraft["abc123"] = rec(
+                ts=time.time(), flight="TEST1", t="B738",
+                alt_baro=30000, gs=450, squawk="1200", dbFlags=0)
+            try:
+                out = app.interesting_aircraft(now=time.time())
+                self.assertEqual(out["items"][0]["kinds"],
+                                 ["plane-alert"])  # panel still lists
+                self.assertEqual(fired, [])  # but no global webhook
+            finally:
+                (app.plane_alert, app.INTERESTING_WEBHOOK,
+                 app.PLANE_ALERT_ALERT_ENABLE,
+                 app._fire_event_alert) = saved
+                app.aircraft.clear()
+
+    def test_class_filter_logic_under_node(self):
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not available")
+        html = (pathlib.Path(__file__).parent.parent
+                / "globalmap" / "index.html").read_text()
+        block = html.split("/* class-filter-logic:start")[1]
+        block = block[block.index("*/") + 2:]
+        block = block.split("/* class-filter-logic:end */")[0]
+        script = (
+            "const isMilitary=ac=>!!(ac.dbFlags&1);"
+            "const isEmergency=ac=>[\"7500\",\"7600\",\"7700\"]"
+            ".includes(String(ac.squawk||\"\"));"
+            "const syncClassFilterUI=()=>{},applyFilters=()=>{},"
+            "saveState=()=>{};\n" + block + """
+const pa={cls:"passenger",dbFlags:0,squawk:"1200",pa:{category:"Historic"}};
+const paPol={cls:"helicopter",dbFlags:0,squawk:"1200",pa:{category:"Police Forces"}};
+const milHeli={cls:"helicopter",dbFlags:1,squawk:"1200"};
+const milJet={cls:"military",dbFlags:1,squawk:"1200"};
+const emerg={cls:"passenger",dbFlags:0,squawk:"7700"};
+const plain={cls:"passenger",dbFlags:0,squawk:"1200"};
+const assert=(c,m)=>{if(!c){console.error("FAIL",m);process.exit(1);}};
+onlyClass("plane-alert");
+assert(classPasses(pa)&&classPasses(paPol)&&!classPasses(plain),"only PA");
+onlyPaCategory("Historic",["Historic","Police Forces"]);
+assert(classPasses(pa)&&!classPasses(paPol)&&!classPasses(plain),"only PA cat");
+onlyClass("military");
+assert(classPasses(milHeli)&&classPasses(milJet)&&!classPasses(plain),"only mil");
+onlyClass("emergency");
+assert(classPasses(emerg)&&!classPasses(plain),"only emerg");
+onlyClass("passenger");
+assert(classPasses(plain)&&classPasses(pa)&&classPasses(emerg)
+  &&!classPasses(milJet)&&!classPasses(milHeli),"only passenger");
+onlyFlags=new Set();classOff=new Set(["military"]);paOff=new Set();
+assert(!classPasses(milHeli)&&classPasses(plain),"hide military");
+""")
+        with tempfile.TemporaryDirectory() as td:
+            script_path = os.path.join(td, "harness.js")
+            pathlib.Path(script_path).write_text(script)
+            proc = subprocess.run([node, "--check", script_path],
+                                  capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            proc = subprocess.run([node, script_path],
+                                  capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_plane_alert_categories_load_at_init(self):
+        html = (pathlib.Path(__file__).parent.parent
+                / "globalmap" / "index.html").read_text()
+        init = html.split("async function init()")[1]
+        self.assertIn("refreshPlaneAlertStatus();", init)
+        self.assertIn("onlyFlags", html)
+        self.assertIn('p.set("only"', html)
+
 class ClassifierTest(unittest.TestCase):
     def cls(self, **kw):
         base = {"hex": "abc123", "flight": "", "t": "", "category": ""}

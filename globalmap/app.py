@@ -24,7 +24,6 @@ SDR-Enthusiasts plane-alert-db interesting-aircraft list,
 receiver stats. Serves Leaflet map at / and JSON under /api/.
 """
 import csv
-import gzip
 import hashlib
 import io
 import json
@@ -38,6 +37,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -271,16 +271,29 @@ _alert_last = {}       # (hex, rule) -> ts
 
 
 # ---------------------------------------------------------------- fetch
-def fetch_json(url, headers=None, timeout=20):
+def _gunzip_bounded(raw, max_bytes):
+    """gzip-decompress with an output cap: a small compressed body
+    must not expand without bound in the 1G container."""
+    out = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(
+        raw, max_bytes + 1)
+    if len(out) > max_bytes:
+        raise ValueError("response too large")
+    return out
+
+
+def fetch_json(url, headers=None, timeout=20,
+               max_bytes=64 * 1024 * 1024):
     req = urllib.request.Request(url, headers={
         "User-Agent": USER_AGENT,
         "Accept-Encoding": "gzip",
         **(headers or {}),
     })
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read()
+        raw = resp.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            raise ValueError("response too large")
         if resp.headers.get("Content-Encoding") == "gzip":
-            raw = gzip.decompress(raw)
+            raw = _gunzip_bounded(raw, max_bytes)
     return json.loads(raw.decode("utf-8"))
 
 
@@ -292,7 +305,7 @@ def fetch_text(url, timeout=30, max_bytes=16 * 1024 * 1024):
         if len(raw) > max_bytes:
             raise ValueError("response too large")
         if resp.headers.get("Content-Encoding") == "gzip":
-            raw = gzip.decompress(raw)
+            raw = _gunzip_bounded(raw, max_bytes)
     return raw.decode("utf-8-sig", "replace")
 
 
@@ -568,11 +581,16 @@ def in_bbox(lat, lon, bbox):
 # SDR-Enthusiasts plane-alert-db (ODbL 1.0): CSV of interesting
 # aircraft. Fetched daily, cached under /data, never committed here.
 def _pa_key(hex_id):
-    return str(hex_id or "").strip().lower().lstrip("~")
+    key = str(hex_id or "").strip().lower().lstrip("~")
+    # Feeds always send 6-digit hex; a CSV row that dropped leading
+    # zeros ("abc12") must still match the feed's "0abc12".
+    if re.fullmatch(r"[0-9a-f]{1,6}", key):
+        key = key.zfill(6)
+    return key
 
 
 def _pa_clean_header(name):
-    return str(name or "").strip().lstrip("$#").strip().lower()
+    return str(name or "").strip().lstrip("\ufeff$#").strip().lower()
 
 
 def parse_plane_alert_csv(text, categories=None, default_category=""):
@@ -594,25 +612,32 @@ def parse_plane_alert_csv(text, categories=None, default_category=""):
         hex_id = _pa_key(get(row, "icao"))
         if not re.fullmatch(r"[0-9a-f]{1,6}", hex_id) or hex_id in out:
             continue
-        category = get(row, "category") or default_category
+        # A row with no category still needs one: status counts it
+        # as Uncategorised, and the frontend category toggle must
+        # be able to match (and hide) it. Cap field lengths too --
+        # entries ride in every snapshot poll for listed aircraft,
+        # and category names persist in browser filter state
+        # (validated to <=80 chars there).
+        category = (get(row, "category") or default_category
+                    or "Uncategorised")[:80]
         if categories and category.lower() not in categories:
             continue
-        tags = [get(row, t) for t in ("tag 1", "tag 2", "tag 3")]
+        tags = [get(row, t)[:80] for t in ("tag 1", "tag 2", "tag 3")]
         entry = {
             "category": category,
             "tags": [t for t in tags if t],
-            "operator": get(row, "operator"),
-            "type": get(row, "type"),
-            "icao_type": get(row, "icao type"),
-            "registration": get(row, "registration"),
-            "cmpg": get(row, "cmpg"),
-            "link": get(row, "link"),
+            "operator": get(row, "operator")[:120],
+            "type": get(row, "type")[:120],
+            "icao_type": get(row, "icao type")[:120],
+            "registration": get(row, "registration")[:120],
+            "cmpg": get(row, "cmpg")[:120],
+            "link": get(row, "link")[:1000],
         }
         # PIA file carries image columns inline.
         for col in ("imagelink", "imagelink2", "imagelink3"):
             img = get(row, col)
             if img:
-                entry["image"] = img
+                entry["image"] = img[:1000]
                 break
         out[hex_id] = {k: v for k, v in entry.items() if v}
     return out
@@ -634,7 +659,7 @@ def parse_plane_images_csv(text):
         for col in ("imagelink", "imagelink2", "imagelink3", "imagelink4"):
             value = row.get(fields.get(col, ""), "")
             if isinstance(value, str) and value.strip():
-                out[hex_id] = value.strip()
+                out[hex_id] = value.strip()[:1000]
                 break
     return out
 
@@ -652,6 +677,7 @@ class PlaneAlertDB:
                            else categories)
         self._lock = threading.Lock()
         self.entries = {}
+        self._categories = {}
         self.updated_at = None
         self.error = None if enabled else "disabled"
         self.images = 0
@@ -673,80 +699,150 @@ class PlaneAlertDB:
     def _apply(self, texts, updated_at):
         entries = parse_plane_alert_csv(texts.get("db", ""),
                                         self.categories)
-        pia_entries = parse_plane_alert_csv(
-            texts.get("pia", ""), self.categories,
-            default_category="PIA")
+        # PIA/images are enrichment: a malformed one (oversize CSV
+        # field, NULs) must not take the main list down with it,
+        # on refresh or on cache load at startup.
+        try:
+            pia_entries = parse_plane_alert_csv(
+                texts.get("pia", ""), self.categories,
+                default_category="PIA")
+        except Exception:
+            pia_entries = {}
         pia_added = 0
         for hex_id, entry in pia_entries.items():
             if hex_id not in entries:
                 entry.setdefault("category", "PIA")
                 entries[hex_id] = entry
                 pia_added += 1
-        images = parse_plane_images_csv(texts.get("images", ""))
+        try:
+            images = parse_plane_images_csv(texts.get("images", ""))
+        except Exception:
+            images = {}
         attached = 0
         for hex_id, url in images.items():
             if hex_id in entries and "image" not in entries[hex_id]:
                 entries[hex_id]["image"] = url
                 attached += 1
+        categories = {}
+        for entry in entries.values():
+            cat = entry.get("category") or "Uncategorised"
+            categories[cat] = categories.get(cat, 0) + 1
         with self._lock:
             self.entries = entries
+            self._categories = dict(sorted(
+                categories.items(), key=lambda kv: -kv[1]))
             self.updated_at = updated_at
             self.images = attached
             self.pia = pia_added
         return len(entries)
 
+    def _read_cache_text(self, key):
+        try:
+            with open(self._paths()[key], encoding="utf-8-sig") as fh:
+                return fh.read()
+        except OSError:
+            return None
+
     def load_cache(self):
-        texts, newest = {}, None
-        for key, path in self._paths().items():
-            try:
-                with open(path, encoding="utf-8") as fh:
-                    texts[key] = fh.read()
-                mtime = os.path.getmtime(path)
-                newest = mtime if newest is None else max(newest, mtime)
-            except OSError:
-                pass
+        # Only read files whose feature is still enabled: turning
+        # PIA/images off must take effect on restart, not after the
+        # next daily refresh. Freshness is the db file's mtime --
+        # a newer images file must not make a stale db look fresh.
+        texts = {}
+        for key in self._urls():
+            text = self._read_cache_text(key)
+            if text:
+                texts[key] = text
         if texts.get("db"):
             try:
-                self._apply(texts, newest)
-                return True
+                mtime = os.path.getmtime(self._paths()["db"])
+            except OSError:
+                mtime = None
+            try:
+                if self._apply(texts, mtime):
+                    return True
+                # Corrupt cache / allowlist matching nothing: do
+                # not stamp it fresh, or the refresher would wait
+                # a full refresh interval before fetching a good
+                # list. updated_at stays None -> fetch now.
+                self.updated_at = None
+                self.error = ("cache held no usable entries; "
+                              "refetching")
             except Exception as exc:
+                self.updated_at = None
                 self.error = "cache parse failed: %s" % exc
         return False
 
     def refresh(self, fetcher=None):
-        """Fetch all enabled CSVs; on any failure keep stale data."""
+        """Fetch enabled CSVs. The main db is required (any failure
+        keeps stale data); PIA/images are best-effort enrichment --
+        their failure must not block db updates forever (e.g. the
+        experimental plane_images.csv moving), so they fall back
+        to their cached copy and the error is noted."""
         if not self.enabled:
             return False
         fetcher = fetcher or fetch_text
-        texts = {}
+        urls = self._urls()
+        texts, fetched_ok, partial = {}, set(), []
         try:
-            for key, url in self._urls().items():
-                if url:
-                    texts[key] = fetcher(url)
-            if not texts.get("db"):
+            texts["db"] = fetcher(urls["db"])
+            if not texts["db"]:
                 raise ValueError("empty plane-alert-db.csv")
             # Parse before writing cache: a bad download must not
             # replace a good cache.
             probe = parse_plane_alert_csv(texts["db"], self.categories)
             if not probe:
                 raise ValueError("no entries parsed from plane-alert-db.csv")
+            # A truncated/error-page download that still parses a
+            # few rows must not replace the full list either.
+            with self._lock:
+                current = len(self.entries)
+            if current > 100 and len(probe) < current // 2:
+                raise ValueError(
+                    "plane-alert-db.csv shrank implausibly "
+                    "(%d -> %d entries); keeping stale" % (current, len(probe)))
+            fetched_ok.add("db")
         except Exception as exc:
             self.error = str(exc)
             return False
+        for key in ("pia", "images"):
+            if key not in urls:
+                continue
+            try:
+                text = fetcher(urls[key])
+                if not text:
+                    raise ValueError("empty %s" % urls[key])
+                # Probe-parse before the cache write below: a
+                # malformed enrichment file must not replace its
+                # good cached copy.
+                if key == "pia":
+                    probe = parse_plane_alert_csv(
+                        text, self.categories, default_category="PIA")
+                    if not probe and self.pia:
+                        raise ValueError("no PIA entries parsed")
+                else:
+                    if not parse_plane_images_csv(text) and self.images:
+                        raise ValueError("no plane images parsed")
+                texts[key] = text
+                fetched_ok.add(key)
+            except Exception as exc:
+                partial.append("%s fetch failed: %s" % (key, exc))
+                cached = self._read_cache_text(key)
+                if cached:
+                    texts[key] = cached
         try:
             os.makedirs(self.cache_dir, exist_ok=True)
-            for key, text in texts.items():
+            for key in fetched_ok:
                 path = self._paths()[key]
                 tmp = "%s.tmp-%d" % (path, threading.get_ident())
                 with open(tmp, "w", encoding="utf-8") as fh:
-                    fh.write(text)
+                    fh.write(texts[key])
                 os.replace(tmp, path)
         except OSError as exc:
             # Cache write failure (e.g. /data ownership) must not
             # discard freshly fetched data.
-            self.error = "cache write failed: %s" % exc
-        else:
-            self.error = None
+            partial.append("cache write failed: %s" % exc)
+        self.error = "; ".join(partial) if partial else None
         self._apply(texts, time.time())
         return True
 
@@ -758,19 +854,17 @@ class PlaneAlertDB:
             return dict(entry) if entry else None
 
     def status(self):
+        # Categories are counted once in _apply, not on every
+        # stats/health poll over ~17.6k entries.
         with self._lock:
-            entries = list(self.entries.values())
+            count = len(self.entries)
+            categories = dict(self._categories)
             updated, error = self.updated_at, self.error
             images, pia = self.images, self.pia
-        categories = {}
-        for entry in entries:
-            cat = entry.get("category") or "Uncategorised"
-            categories[cat] = categories.get(cat, 0) + 1
         return {
             "enabled": self.enabled,
-            "count": len(entries),
-            "categories": dict(sorted(categories.items(),
-                                      key=lambda kv: -kv[1])),
+            "count": count,
+            "categories": categories,
             "updated_at": updated,
             "source": PLANE_ALERT_URL,
             "error": error,
@@ -2205,8 +2299,11 @@ def parse_wikipedia_image(payload, query=""):
         if not _wiki_image_name_ok(page):
             continue
         article = page.get("fullurl")
-        if not isinstance(article, str) or \
-                urllib.parse.urlparse(article).hostname != "en.wikipedia.org":
+        parsed_article = (urllib.parse.urlparse(article)
+                          if isinstance(article, str) else None)
+        if parsed_article is None \
+                or parsed_article.scheme != "https" \
+                or parsed_article.hostname != "en.wikipedia.org":
             article = "https://en.wikipedia.org/wiki/" + \
                 urllib.parse.quote(title.replace(" ", "_"), safe="")
         image_name = page.get("pageimage")
@@ -2214,7 +2311,7 @@ def parse_wikipedia_image(payload, query=""):
         if isinstance(image_name, str) and image_name:
             file_url = "https://en.wikipedia.org/wiki/File:" + \
                 urllib.parse.quote(image_name.replace(" ", "_"), safe="")
-        return {"image": src, "title": title, "article": article,
+        return {"image": src, "title": title[:200], "article": article,
                 "file": file_url, "query": query,
                 "credit": "Wikipedia / Wikimedia Commons"}
     return None
@@ -2237,7 +2334,29 @@ def _fetch_wikipedia_query(query):
         "ppprop": "disambiguation",
     }
     url = _WIKI_API + "?" + urllib.parse.urlencode(params)
-    return parse_wikipedia_image(fetch_json(url, timeout=10), query)
+    return parse_wikipedia_image(
+        fetch_json(url, timeout=10, max_bytes=4 * 1024 * 1024), query)
+
+
+def _wiki_result_ok(result):
+    """Same allowlist as parse_wikipedia_image, for cached/fetched
+    result dicts: https Wikimedia image, https en.wikipedia
+    article/file links, bounded title."""
+    if not isinstance(result, dict):
+        return False
+    image = urllib.parse.urlparse(str(result.get("image") or ""))
+    if image.scheme != "https" or image.hostname not in (
+            "upload.wikimedia.org", "thumb.wikimedia.org"):
+        return False
+    for field in ("article", "file"):
+        value = result.get(field)
+        if value:
+            parsed = urllib.parse.urlparse(str(value))
+            if parsed.scheme != "https" \
+                    or parsed.hostname != "en.wikipedia.org":
+                return False
+    title = result.get("title")
+    return isinstance(title, str) and len(title) <= 200
 
 
 def wikipedia_image(registration="", type_name="", type_code="",
@@ -2261,8 +2380,8 @@ def wikipedia_image(registration="", type_name="", type_code="",
          + "\n".join(q.lower() for q in queries))
         .encode("utf-8")).hexdigest()[:32]
     path = os.path.join(cache_dir, key + ".json") if cache_dir else None
-    with _WIKI_LOCK:
-        if path:
+    if path:
+        with _WIKI_LOCK:
             try:
                 with open(path, encoding="utf-8") as fh:
                     meta = json.load(fh)
@@ -2271,32 +2390,46 @@ def wikipedia_image(registration="", type_name="", type_code="",
                 age = now - float(meta.get("fetched_at") or 0)
                 ttl = (max(1.0, WIKIPEDIA_IMAGE_TTL_DAYS) * 86400
                        if meta.get("result") else 7 * 86400)
-                if age < ttl:
+                if 0 <= age < ttl:
                     result = meta.get("result")
+                    # Re-validate cached results with the same
+                    # host/scheme rules as fresh ones: a poisoned
+                    # or hand-edited cache file must not smuggle
+                    # a javascript:/off-host URL to the panel.
+                    if result and not _wiki_result_ok(result):
+                        raise ValueError("cached result failed checks")
                     return dict(result, cached=True) if result else None
             except Exception:
                 pass
-        fetch = fetcher or _fetch_wikipedia_query
-        result = None
+    # Fetch outside the lock: up to 4 queries x 10 s timeout must
+    # not serialise every other detail-panel open behind them.
+    # Concurrent duplicate fetches are harmless (atomic replace).
+    fetch = fetcher or _fetch_wikipedia_query
+    result, had_error = None, False
+    for query in queries:
         try:
-            for query in queries:
-                result = fetch(query)
-                if result:
-                    break
+            result = fetch(query)
         except Exception:
-            return None  # graceful; retry next detail open
-        if path:
-            try:
-                os.makedirs(cache_dir, exist_ok=True)
-                tmp = path + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as fh:
-                    json.dump({"version": _WIKI_CACHE_VERSION,
-                               "fetched_at": now, "queries": queries,
-                               "result": result}, fh)
-                os.replace(tmp, path)
-            except Exception:
-                pass
-        return dict(result, cached=False) if result else None
+            had_error = True  # one query failing (429/timeout)
+            continue          # must not abort the remaining ones
+        if result:
+            break
+    if result and not _wiki_result_ok(result):
+        result = None
+    if had_error and not result:
+        return None  # graceful, and not negative-cached
+    if path:
+        try:
+            os.makedirs(cache_dir, exist_ok=True)
+            tmp = "%s.tmp-%d" % (path, threading.get_ident())
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump({"version": _WIKI_CACHE_VERSION,
+                           "fetched_at": now, "queries": queries,
+                           "result": result}, fh)
+            os.replace(tmp, path)
+        except Exception:
+            pass
+    return dict(result, cached=False) if result else None
 
 
 # ---------------------------------------------------------------- photo cache
@@ -2736,8 +2869,13 @@ EMITTER_CLASS = {"B1": "glider", "B2": "balloon", "B3": "parachutist",
                  "A7": "helicopter"}
 
 
-def classify_aircraft(rec):
-    """Primary filter class for a merged aircraft record."""
+_PA_UNSET = object()  # classify_aircraft: look the entry up itself
+
+
+def classify_aircraft(rec, pa=_PA_UNSET):
+    """Primary filter class for a merged aircraft record. `pa` may
+    carry a pre-fetched plane-alert entry (snapshot already has
+    it) to avoid a second lookup per aircraft per poll."""
     t = str(rec.get("t") or "").strip().upper()
     emitter = str(rec.get("category") or "").strip().upper()
     flight = str(rec.get("flight") or "").strip().upper()
@@ -2765,10 +2903,18 @@ def classify_aircraft(rec):
         return "balloon"
     if military or icon_cat == "military":
         return "military"
-    pa = plane_alert_lookup(rec.get("hex") or "") \
-        if rec.get("hex") else None
+    if pa is _PA_UNSET:
+        pa = plane_alert_lookup(rec.get("hex") or "") \
+            if rec.get("hex") else None
     operator = str((pa or {}).get("operator") or "").lower()
-    if (t in CARGO_TYPECODES or prefix in CARGO_CALLSIGN_PREFIXES
+    # An explicit freighter designator is cargo whoever flies it:
+    # Emirates/Qatar/Turkish/KLM cargo use the passenger callsign
+    # prefix (UAE/QTR/THY/KLM) on B77F/A332F/B744F. The passenger-
+    # prefix override exists only for the ambiguous B77L (777F
+    # shares the 777-200LR designator; see CARGO_TYPECODES note).
+    if t in CARGO_TYPECODES and t != "B77L":
+        return "cargo"
+    if (t == "B77L" or prefix in CARGO_CALLSIGN_PREFIXES
             or any(w in operator for w in
                    ("cargo", "freight", "fedex", "dhl", "atlas air",
                     "kalitta", "cargolux"))):
@@ -2973,6 +3119,13 @@ def interesting_aircraft(now=None):
                                  and int(rec["dbFlags"]) & 1)})
     if INTERESTING_WEBHOOK:
         for item in items:
+            # Plane-Alert-only items webhook under their own
+            # opt-in (PLANE_ALERT_ALERT_ENABLE + radius, in
+            # alert_rules_for), not globally via the interesting
+            # detector just because the kind exists.
+            if item["kinds"] == ["plane-alert"] \
+                    and not PLANE_ALERT_ALERT_ENABLE:
+                continue
             key = (item["hex"], ",".join(item["kinds"]))
             if now - _interesting_last.get(key, 0) >= ALERT_COOLDOWN_S:
                 _interesting_last[key] = now
@@ -3115,26 +3268,31 @@ def snapshot(bbox=None, limit=3000):
     # aircraft that matter most instead of an arbitrary freshest-first
     # slice that makes planes vanish/appear between zooms and polls:
     # emergencies, then military, then own-receiver, then freshest.
-    def priority(r):
+    # One plane-alert lookup per row, reused for sort priority,
+    # the pa payload and the classifier's operator hint (was
+    # three lock-taking lookups per aircraft per poll).
+    rows = [(r, plane_alert_lookup(r["hex"])) for r in rows]
+
+    def priority(pair):
+        r, pa = pair
         return (str(r.get("squawk") or "") in EMERGENCY_SQUAWKS,
                 bool(_finite_number(r.get("dbFlags"))
                      and int(r["dbFlags"]) & 1),
-                plane_alert_lookup(r["hex"]) is not None,
+                pa is not None,
                 r.get("_source") == "local",
                 r["_pos_time"])
     rows.sort(key=priority, reverse=True)
     total = len(rows)
     out = []
-    for r in rows[:limit]:
+    for r, pa in rows[:limit]:
         item = {k: v for k, v in r.items() if not k.startswith("_")}
         item["source"] = r["_source"]
         item["age_s"] = round(max(0.0, time.time() - r["_pos_time"]), 1)
         # Compact match info only for listed aircraft (a handful in
         # any viewport), so the 5 s poll payload barely grows.
-        pa = plane_alert_lookup(r["hex"])
         if pa:
             item["pa"] = pa
-        item["cls"] = classify_aircraft(r)
+        item["cls"] = classify_aircraft(r, pa=pa)
         out.append(item)
     return {"now": time.time(), "total": total, "returned": len(out),
             "sources": status, "aircraft": out}

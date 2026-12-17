@@ -1,4 +1,5 @@
 import os
+import pathlib
 import sys
 import tempfile
 import time
@@ -123,6 +124,112 @@ class DBTests(unittest.TestCase):
         finally:
             app.RECEIVER_LAT, app.RECEIVER_LON = saved_lat, saved_lon
             app.PLANE_ALERT_ALERT_ENABLE = saved_flag
+
+
+class Audit20261216Tests(unittest.TestCase):
+    """Regressions from the 2026-12-16 post-ship audit."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = app.PlaneAlertDB(cache_dir=self.tmp.name,
+                                   enabled=True, categories=set())
+        self._saved = app.plane_alert
+        app.plane_alert = self.db
+
+    def tearDown(self):
+        app.plane_alert = self._saved
+        self.tmp.cleanup()
+
+    def fetch_ok(self, url):
+        if "plane_images" in url:
+            return IMAGES_CSV
+        if "pia" in url:
+            return PIA_CSV
+        return DB_CSV
+
+    def test_images_failure_does_not_block_db(self):
+        def fetch(url):
+            if "plane_images" in url:
+                raise OSError("404")
+            return self.fetch_ok(url)
+        self.assertTrue(self.db.refresh(fetcher=fetch))
+        self.assertEqual(self.db.status()["count"], 4)
+        self.assertIn("images fetch failed", self.db.error)
+
+    def test_malformed_pia_keeps_good_cache(self):
+        self.assertTrue(self.db.refresh(fetcher=self.fetch_ok))
+        def fetch(url):
+            if "pia" in url:  # oversize CSV field -> csv.Error
+                return "$ICAO,Category\n222BBB," + "x" * 200000 + "\n"
+            return self.fetch_ok(url)
+        self.assertTrue(self.db.refresh(fetcher=fetch))
+        self.assertEqual(self.db.status()["count"], 4)
+        self.assertIn("pia fetch failed", self.db.error)
+        again = app.PlaneAlertDB(cache_dir=self.tmp.name,
+                                 enabled=True, categories=set())
+        self.assertEqual(again.status()["count"], 4)
+        self.assertIsNone(again.error)
+
+    def test_shrunk_db_download_refused(self):
+        big = "$ICAO,Category\n" + "\n".join(
+            "%06x,Cat" % i for i in range(1000)) + "\n"
+        self.assertTrue(self.db.refresh(
+            fetcher=lambda u: big if "pia" not in u
+            and "images" not in u else "$ICAO\n"))
+        self.assertEqual(self.db.status()["count"], 1000)
+        self.assertFalse(self.db.refresh(
+            fetcher=lambda u: DB_CSV if "pia" not in u
+            and "images" not in u else "$ICAO\n"))
+        self.assertEqual(self.db.status()["count"], 1000)
+        self.assertIn("shrank", self.db.error)
+
+    def test_disabled_pia_images_not_loaded_from_cache(self):
+        self.assertTrue(self.db.refresh(fetcher=self.fetch_ok))
+        db_path = pathlib.Path(self.tmp.name) / "plane-alert-db.csv"
+        old = time.time() - 10 * 86400
+        os.utime(db_path, (old, old))
+        saved = (app.PLANE_ALERT_PIA_ENABLE,
+                 app.PLANE_ALERT_IMAGES_ENABLE)
+        app.PLANE_ALERT_PIA_ENABLE = False
+        app.PLANE_ALERT_IMAGES_ENABLE = False
+        try:
+            again = app.PlaneAlertDB(cache_dir=self.tmp.name,
+                                     enabled=True, categories=set())
+        finally:
+            (app.PLANE_ALERT_PIA_ENABLE,
+             app.PLANE_ALERT_IMAGES_ENABLE) = saved
+        self.assertEqual(again.status()["count"], 3)  # no PIA row
+        self.assertEqual(again.pia, 0)
+        self.assertEqual(again.images, 0)
+        # Freshness is the db mtime, not the newest cache file.
+        self.assertLess(again.updated_at, time.time() - 9 * 86400)
+
+    def test_corrupt_cache_not_stamped_fresh(self):
+        (pathlib.Path(self.tmp.name) / "plane-alert-db.csv").write_text(
+            "<html>error</html>\n")
+        db = app.PlaneAlertDB(cache_dir=self.tmp.name,
+                              enabled=True, categories=set())
+        self.assertEqual(db.status()["count"], 0)
+        self.assertIsNone(db.updated_at)  # refresher fetches now
+        self.assertIn("no usable entries", db.error)
+
+    def test_uncategorised_and_short_hex(self):
+        entries = app.parse_plane_alert_csv("$ICAO,Category\nABC12,\n")
+        self.assertEqual(entries, {"0abc12": {"category": "Uncategorised"}})
+        self.db._apply({"db": "$ICAO,Category\nABC12,\n"}, time.time())
+        self.assertIsNotNone(self.db.lookup("0abc12"))
+        self.assertEqual(self.db.status()["categories"],
+                         {"Uncategorised": 1})
+
+    def test_field_lengths_capped(self):
+        entries = app.parse_plane_alert_csv(
+            "$ICAO,Category,$Operator,$#Link\nABC123,"
+            + "c" * 500 + "," + "o" * 500 + ",https://e.com/"
+            + "u" * 5000 + "\n")
+        entry = entries["abc123"]
+        self.assertEqual(len(entry["category"]), 80)
+        self.assertEqual(len(entry["operator"]), 120)
+        self.assertEqual(len(entry["link"]), 1000)
 
 
 if __name__ == "__main__":

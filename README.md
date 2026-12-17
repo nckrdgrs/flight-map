@@ -215,7 +215,9 @@ history DB and degrades gracefully if history is disabled.
   <120 kt), rapid descent (<-3000 ft/min), squawk changes, rare
   typecodes, and Plane-Alert-listed aircraft. Heuristics, not ground truth: a training flight in
   the pattern will flag. `INTERESTING_WEBHOOK=true` also sends
-  detector and visitor events to the alert webhook.
+  detector and visitor events to the alert webhook (Plane-Alert-only
+  items excepted: those webhook only under `PLANE_ALERT_ALERT_ENABLE`
+  + `ALERT_RADIUS_NM`, below).
 - **First-seen / rare visitors** (`/api/visitors`) — hexes and
   typecodes never seen before, or not seen for `VISITOR_RARE_DAYS`
   (30), with photo. The first batch after upgrading seeds the
@@ -236,8 +238,12 @@ history DB and degrades gracefully if history is disabled.
   dictators, police, historic, oddballs), plus the PIA list and
   experimental `plane_images.csv` links. Fetched from GitHub daily
   (`PLANE_ALERT_REFRESH_H`) and cached in
-  `data/globalmap/plane-alert/`; a failed fetch keeps serving the
-  stale cache, and the CSVs are never committed to this repo.
+  `data/globalmap/plane-alert/`; a failed main-list fetch keeps
+  serving the stale cache (a truncated download that parses to
+  under half the current entries is refused the same way), while
+  PIA/image-list failures only lose that enrichment, never block
+  main-list updates, and keep their own cached copy. The CSVs are
+  never committed to this repo.
   Listed aircraft get a gold ring + `!` badge (composes with the
   altitude/military/emergency colours and the white local ring),
   Plane-Alert category toggles in Filters (see Category filters
@@ -275,15 +281,19 @@ history DB and degrades gracefully if history is disabled.
   Unknown/no type — plus Emergencies and Plane-Alert flag classes,
   the latter with a toggle per plane-alert category (54, with
   counts). All shown by default; unchecking hides a class, "only"
-  isolates one, and an aircraft in several classes (military
-  helicopter, Plane-Alert airliner) hides if any of its classes is
-  unchecked. Live per-class counts show how many loaded aircraft
+  isolates one (for the flag classes -- Military, Emergencies,
+  Plane-Alert, or a single Plane-Alert category -- that means
+  "must carry this flag", so "only Military" includes military
+  helicopters and "only Plane-Alert" includes listed airliners),
+  and an aircraft in several classes (military helicopter,
+  Plane-Alert airliner) hides if any of its classes is unchecked.
+  Any manual checkbox change ends an "only" isolation. Live per-class counts show how many loaded aircraft
   are in each. Cargo vs passenger is best-effort (freighter
   typecodes like B744F, dedicated cargo callsigns FDX/UPS/GTI/CLX…,
   operator names; B77L counts as cargo unless the callsign is a
   passenger airline) — the same airframe can do both, so treat it
   as a filter aid, not ground truth. Selections persist in the
-  browser, saved views, and share URLs (`classOff`/`paOff`); old
+  browser, saved views, and share URLs (`classOff`/`paOff`/`only`); old
   "Military/Emergencies/Plane-Alert only" saved state and share
   links migrate to the equivalent isolate selection. `m`/`e`
   toggle the Military/Emergencies categories.
