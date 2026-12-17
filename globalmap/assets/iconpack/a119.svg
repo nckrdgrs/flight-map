@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>AgustaWestland AW119 Koala (A119) top-down silhouette</title>
+  <g fill="currentColor" stroke="none">
+    <!-- 4-blade main rotor, 10.83 m diameter -->
+    <path d="M265.2,214.2 L397.4,74.9 L398.8,62.2 L386.1,63.6 L246.8,195.8 Z M246.8,214.2 L386.1,346.4 L398.8,347.8 L397.4,335.1 L265.2,195.8 Z M246.8,195.8 L114.6,335.1 L113.2,347.8 L125.9,346.4 L265.2,214.2 Z M265.2,195.8 L125.9,63.6 L113.2,62.2 L114.6,74.9 L246.8,214.2 Z"/>
+    <circle cx="256" cy="205" r="17"/>
+    <!-- fuselage + tail boom: rounded cabin tapering to tail fin -->
+    <path d="M256,62
+             C282,62 296,92 298,138
+             C299,176 294,214 284,244
+             C276,268 268,300 264,344
+             L262,428
+             L286,462 L286,478 L262,466
+             L261,486 L251,486 L250,466
+             L226,478 L226,462 L250,428
+             L248,344
+             C244,300 236,268 228,244
+             C218,214 213,176 214,138
+             C216,92 230,62 256,62 Z"/>
+    <!-- horizontal stabilizer -->
+    <path d="M196,392 L316,392 L308,410 L204,410 Z"/>
+    <!-- skids -->
+    <path d="M206,128 L218,128 L216,292 L204,292 Z"/>
+    <path d="M294,128 L306,128 L308,292 L296,292 Z"/>
+    <!-- tail rotor (edge-on from above) -->
+    <path d="M268,452 L282,452 L282,492 L268,492 Z"/>
+  </g>
+</svg>

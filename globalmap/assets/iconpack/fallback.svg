@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <!-- Unknown aircraft: no type/category icon matched. Question mark,
+       recoloured by the map via currentColor (CSS color on the
+       marker wrapper); a {{color}} token is also substituted.
+       Override by dropping your own fallback.svg in the icons dir. -->
+  <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor"
+          stroke-width="1.8"/>
+  <path fill="none" stroke="currentColor" stroke-width="2.4"
+        stroke-linecap="round"
+        d="M9.2 9.2 a3.1 3.1 0 1 1 4.3 2.9 c-1 .5-1.5 1-1.5 2.3"/>
+  <circle cx="12" cy="17.6" r="1.5" fill="currentColor"/>
+</svg>

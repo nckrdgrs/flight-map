@@ -1,6 +1,12 @@
 # Storage architecture plan
 
-Status: proposed 2026-12-16, not yet implemented.
+Status: approved 2026-12-16, implementation in progress
+(infra/docs landed 2026-12-16: compose services, env, Dockerfile
+deps, README architecture section; app/storage code in parallel,
+coordinator to finalize per-phase status below).
+Decisions: full-rate ingest in the 14-day hot layer, civil
+ downsampled when compacting to cold (rate configurable);
+ full geofences/events in PostgreSQL.
 Existing SQLite data is **not** migrated; it ages out under current
 retention while new data flows into the new stack.
 
@@ -123,7 +129,21 @@ class, military, source, receiver`
 - Tests per layer with synthetic data; README architecture section;
   honest resource measurements before each phase proceeds.
 
-## Open decisions
+## Decisions (2026-12-16)
+
+1. **Ingest: full-rate hot, downsampled civil cold.** Every
+   position update lands in QuestDB at full rate for the 14-day
+   hot window. When compacting to Parquet, civil aircraft are
+   downsampled at a configurable rate
+   (`COLD_CIVIL_DOWNSAMPLE_S`, seconds between kept positions;
+   military/emergency/watchlist/plane-alert kept full-rate, also
+   configurable). Settings in `.env`, documented in
+   `.env.example`.
+2. **Geofences/events: full.** User-drawn geofence polygons,
+   entry/exit detection, event log with spatial queries, UI to
+   draw/manage fences and browse events, per-fence alert rules.
+
+## Alternatives considered
 
 1. **Full-rate ingest vs class-split sampling** (Phase 1).
    - Full-rate: every position update for every aircraft (local
