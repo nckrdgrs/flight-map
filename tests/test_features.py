@@ -447,6 +447,18 @@ class MenuAndWikipediaTests(unittest.TestCase):
                 / "globalmap" / "index.html").read_text()
         # Dedicated menus outside the left category list.
         self.assertIn('id="menuRail"', html)
+        # All three menu buttons live in the one top-left rail
+        # column: Filters, Layers, then the labelled Flight map
+        # settings toggle (no separate panel header).
+        rail = html.split('id="menuRail"')[1].split("</nav>")[0]
+        for btn in ('id="railFilters"', 'id="railLayers"',
+                    'id="panelToggle"', "Flight map"):
+            self.assertIn(btn, rail)
+        self.assertLess(rail.index('id="railFilters"'),
+                        rail.index('id="railLayers"'))
+        self.assertLess(rail.index('id="railLayers"'),
+                        rail.index('id="panelToggle"'))
+        self.assertNotIn('id="panelHead"', html)
         self.assertIn('id="filtersPanel"', html)
         self.assertIn('id="layersPanel"', html)
         self.assertNotIn('data-cat="filters"', html)
