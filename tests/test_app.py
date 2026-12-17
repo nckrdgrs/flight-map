@@ -476,7 +476,7 @@ class IconTest(unittest.TestCase):
         self.assertEqual(manifest["types"]["A320"], "a320")
         self.assertEqual(manifest["types"]["B739"], "b739")  # bundled
         self.assertEqual(manifest["types"]["A21N"], "a21n")  # bundled
-        self.assertEqual(manifest["types"]["C172"], "fallback")
+        self.assertEqual(manifest["types"]["C172"], "cessna")
         self.assertIn("b739", manifest["bundled"])
         self.assertIn("ADS-B Radar", manifest["attribution"])
         # unlisted custom code is included; known list is ~276 codes
@@ -1020,3 +1020,44 @@ class FrontendPersistenceTest(unittest.TestCase):
                       self.html)
         self.assertIn('!$("lHeatmap").checked || !config.features.history',
                       self.html)
+
+
+class StorageAuditRegressionTest(unittest.TestCase):
+    """2026-12-16 storage/iconpack audit fixes."""
+
+    def test_flagged_hexes_wiring(self):
+        cfg = app._storage.StorageConfig(
+            cold_flagged_hexes=("ABC123", "~def456"))
+        flagged = app._flagged_hexes(cfg)
+        self.assertIn("abc123", flagged)
+        self.assertIn("def456", flagged)
+
+    def test_routed_points_fallback_on_questdb_error(self):
+        old_cfg = app.storage_cfg
+        try:
+            app.storage_cfg = app._storage.StorageConfig(
+                questdb_enable=True, cold_enable=True,
+                storage_reads=True,
+                questdb_http_addr="127.0.0.1:1",
+                cold_dir="/nonexistent-cold")
+            import time as _t
+            now = _t.time()
+            # QuestDB down -> None (SQLite fallback), not []
+            self.assertIsNone(app._routed_points(
+                None, now - 3600, now, 10))
+        finally:
+            app.storage_cfg = old_cfg
+
+    def test_icon_alias_covers_all_known_types(self):
+        manifest = app.icons_manifest(custom_dir="/nonexistent")
+        missing = [t for t in app.TYPE_CATEGORY
+                   if manifest["types"].get(t) == "fallback"]
+        self.assertEqual(missing, [])
+        self.assertEqual(manifest["types"]["C172"], "cessna")
+        self.assertEqual(manifest["types"]["B789"], "b787")
+
+    def test_sanitizer_covers_root_and_style(self):
+        html = (Path(__file__).parent.parent / "globalmap"
+                / "index.html").read_text()
+        self.assertIn('[root, ...root.querySelectorAll("*")]', html)
+        self.assertIn('"style"', html)

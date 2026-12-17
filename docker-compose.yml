@@ -210,7 +210,6 @@ services:
       QUESTDB_ILP_ADDR: ${QUESTDB_ILP_ADDR:-questdb:9009}
       QUESTDB_HTTP_ADDR: ${QUESTDB_HTTP_ADDR:-questdb:9000}
       POSTGRES_ENABLE: ${POSTGRES_ENABLE:-true}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
       # Default DSN is built from POSTGRES_PASSWORD; set
       # POSTGRES_DSN in .env to override (e.g. external Postgres,
       # or a password with URL-special characters, URL-encoded).
@@ -222,7 +221,7 @@ services:
       COLD_DIR: /data/cold
       COLD_CIVIL_DOWNSAMPLE_S: ${COLD_CIVIL_DOWNSAMPLE_S:-60}
       COLD_FLAGGED_DOWNSAMPLE_S: ${COLD_FLAGGED_DOWNSAMPLE_S:-0}
-      COLD_FLAGGED_CLASSES: ${COLD_FLAGGED_CLASSES:-military}
+      COLD_FLAGGED_CLASSES: ${COLD_FLAGGED_CLASSES-military}
       COLD_FLAGGED_HEXES: ${COLD_FLAGGED_HEXES:-}
       STORAGE_READS: ${STORAGE_READS:-false}
     volumes:

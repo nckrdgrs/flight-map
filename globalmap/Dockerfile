@@ -7,10 +7,25 @@ WORKDIR /app
 # They add ~80 MB unpacked to the image (duckdb ~70 MB, psycopg
 # binary ~11 MB) on top of the slim base. Everything else in
 # globalmap is stdlib; QuestDB ingest/query is plain TCP/HTTP.
-# postgresql-client provides pg_dump for the scheduled Postgres
-# backup job (Phase 4); version tracks bookworm.
-RUN apt-get update && apt-get install -y --no-install-recommends \
-      postgresql-client \
+# pg_dump for the scheduled Postgres backup job. It must be >= the
+# server major (postgis/postgis:18-3.7 in compose): bookworm's
+# postgresql-client is PG15 and pg_dump 15 refuses to dump a PG18
+# server, so install postgresql-client-18 from the official PGDG
+# apt repo (wiki.postgresql.org/wiki/Apt). If PGDG is unreachable
+# at build time, fall back to the bookworm client so the image
+# still builds (scheduled dumps then fail loudly in the log until
+# rebuilt; `docker compose exec postgis pg_dump` always works).
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl ca-certificates \
+    && { install -d /usr/share/postgresql-common/pgdg \
+      && curl -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+           --fail https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+      && printf 'Types: deb\nURIs: https://apt.postgresql.org/pub/repos/apt\nSuites: bookworm-pgdg\nComponents: main\nSigned-By: /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc\n' \
+           > /etc/apt/sources.list.d/pgdg.sources \
+      && apt-get update \
+      && apt-get install -y --no-install-recommends postgresql-client-18 \
+      || { echo "WARNING: PGDG client-18 install failed; falling back to bookworm postgresql-client (pg_dump may be older than the PG18 server)"; \
+           apt-get install -y --no-install-recommends postgresql-client; }; } \
     && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir --root-user-action=ignore \
       duckdb==2.0.1 \

@@ -1853,20 +1853,19 @@ def init_storage():
     try:
         storage_cfg = _storage.StorageConfig.from_env()
         if storage_cfg.questdb_enable:
+            # Writer created but NOT started: ILP auto-creates the
+            # table with inferred schema if it lands before the
+            # DDL, and CREATE TABLE IF NOT EXISTS afterwards would
+            # never add partitioning/dedup. The retry thread below
+            # starts the writer only after the DDL succeeds; until
+            # then enqueue() queues bounded/drop-oldest as usual.
             quest_writer = _storage.QuestDBWriter(
-                storage_cfg.questdb_ilp_addr)
-            # Ensure table exists (best effort; writer retries anyway).
-            _storage.questdb_query(
-                storage_cfg.questdb_http_addr,
-                _storage.questdb_table_ddl(), timeout=5)
+                storage_cfg.questdb_ilp_addr, autostart=False)
         if storage_cfg.postgres_enable and storage_cfg.postgres_dsn:
             pg_store = _storage.PGStore(storage_cfg.postgres_dsn)
-            if pg_store.ensure_schema():
-                refresh_fences()
-            else:
-                print("postgres unavailable; geofences/events "
-                      "degraded", flush=True)
         geofence_tracker = _storage.GeofenceTracker(_fences_cache)
+        threading.Thread(target=_storage_init_retry,
+                         name="storage-init", daemon=True).start()
         print("storage: questdb=%s postgres=%s cold=%s reads=%s "
               "hot_retention=%dd" % (
                   storage_cfg.questdb_enable,
@@ -1878,11 +1877,66 @@ def init_storage():
               % exc, flush=True)
 
 
+def _storage_init_retry():
+    """Bring storage layers up whenever their services appear.
+
+    QuestDB/PostGIS may still be starting (or down, or crash-looping
+    on an unset POSTGRES_PASSWORD) when globalmap starts; the old
+    one-shot init meant the QuestDB table DDL and the Postgres
+    schema were never retried until a globalmap restart. Retries
+    with capped backoff until both succeed (or are disabled)."""
+    cfg = storage_cfg
+    quest_done = not (cfg and cfg.questdb_enable)
+    pg_done = pg_store is None
+    delay = 2.0
+    while not (quest_done and pg_done):
+        if not quest_done:
+            _rows, err = _storage.questdb_query_result(
+                cfg.questdb_http_addr, _storage.questdb_table_ddl(),
+                timeout=5)
+            if not err:
+                # CREATE IF NOT EXISTS no-ops on a pre-existing
+                # wrong-shaped table (e.g. ILP auto-created with
+                # designated column 'timestamp', no dedup). Probe
+                # the columns queries actually use before ingest.
+                _r, perr = _storage.questdb_query_result(
+                    cfg.questdb_http_addr,
+                    "SELECT ts, hex FROM positions LIMIT 0",
+                    timeout=5)
+                if perr:
+                    print("questdb positions table has unexpected "
+                          "schema (%s); ILP writer NOT started. "
+                          "Drop/rename the table and restart "
+                          "globalmap to recreate it." % perr,
+                          flush=True)
+                    quest_done = True   # don't retry-loop forever
+                else:
+                    quest_done = True
+                    if quest_writer is not None:
+                        quest_writer.start()
+                    print("questdb table ready; ILP writer started",
+                          flush=True)
+        if not pg_done and pg_store.ensure_schema():
+            pg_done = True
+            refresh_fences()
+            print("postgres schema ready; %d geofences loaded"
+                  % len(_fences_cache), flush=True)
+        if quest_done and pg_done:
+            break
+        time.sleep(delay)
+        delay = min(60.0, delay * 1.5)
+
+
 def refresh_fences():
     global _fences_cache
     if pg_store is None:
         return []
-    fences = pg_store.list_geofences() or []
+    fences = pg_store.list_geofences()
+    if fences is None or (not fences
+                          and pg_store.status().get("last_error")):
+        # Transient PG failure: keep the cached fences/tracker
+        # instead of silently disabling geofencing.
+        return list(_fences_cache)
     with _storage_lock:
         _fences_cache = fences
         if geofence_tracker is not None:
@@ -1895,7 +1949,9 @@ def _tracker_fences(fences):
     {classes,flags,alert,color} -> tracker alert_rules."""
     out = []
     for f in fences:
-        rules = f.get("alert_rules") or {}
+        rules = f.get("alert_rules")
+        if not isinstance(rules, dict):
+            rules = {}
         out.append({"id": f.get("id"), "name": f.get("name"),
                     "geojson": f.get("geojson"),
                     "enabled": f.get("enabled", True),
@@ -1908,7 +1964,9 @@ def _tracker_fences(fences):
 
 
 def _fence_public(f):
-    rules = f.get("alert_rules") or {}
+    rules = f.get("alert_rules")
+    if not isinstance(rules, dict):
+        rules = {}
     return {"id": f.get("id"), "name": f.get("name"),
             "geojson": f.get("geojson"),
             "rules": {"classes": rules.get("classes") or [],
@@ -1936,8 +1994,7 @@ def storage_status():
     if pg_store is not None:
         st = pg_store.status()
         out["postgres"].update(st)
-        out["postgres"]["ok"] = bool(st.get("connected")
-                                     or st.get("ok"))
+        out["postgres"]["ok"] = bool(st.get("schema_ready"))
         out["postgres"]["geofences"] = len(_fences_cache)
     if cfg and cfg.cold_enable:
         total = files = 0
@@ -1955,15 +2012,34 @@ def storage_status():
     return out
 
 
+_last_enqueued = {}   # hex -> _pos_time last sent to QuestDB
+
+
 def _storage_enqueue(recs):
     if quest_writer is None:
         return
     rows = []
+    fresh_after = time.time() - EXPIRE_S
+    receiver_names = {r["name"] for r in receivers_list()}
     for r in recs:
+        if not _finite_number(r.get("_pos_time")) \
+                or r["_pos_time"] < fresh_after:
+            continue
+        hex_id = str(r.get("hex") or "").lower()
+        # Only changed positions: re-sending the full snapshot
+        # every 5 s made QuestDB dedup ~3k lines/s of no-ops.
+        if _last_enqueued.get(hex_id) == r["_pos_time"]:
+            continue
+        _last_enqueued[hex_id] = r["_pos_time"]
         rec = dict(r)
         rec["cls"] = classify_aircraft(r)
+        if r.get("_source") in receiver_names:
+            rec["receiver"] = r["_source"]
         rows.append(rec)
-    quest_writer.enqueue(_storage.normalize_records(rows))
+    if len(_last_enqueued) > 100000:
+        _last_enqueued.clear()
+    if rows:
+        quest_writer.enqueue(_storage.normalize_records(rows))
 
 
 def _geofence_scan(recs, now):
@@ -1984,8 +2060,11 @@ def _geofence_scan(recs, now):
         if str(r.get("hex") or "").upper() in wl or \
                 str(r.get("flight") or "").strip().upper() in wl:
             flags.append("watchlist")
-        positions.append({"hex": r.get("hex"), "lat": r["lat"],
-                          "lon": r["lon"], "flight": r.get("flight"),
+        positions.append({"hex": str(r.get("hex") or "").lower(),
+                          "lat": r["lat"], "lon": r["lon"],
+                          "ts": r.get("_pos_time") or now,
+                          "flight": r.get("flight"),
+                          "squawk": r.get("squawk"),
                           "class": classify_aircraft(r),
                           "flags": flags,
                           "military": "military" in flags})
@@ -1994,7 +2073,9 @@ def _geofence_scan(recs, now):
             pg_store.insert_event_dict(ev)
         fence = next((f for f in _fences_cache
                       if f.get("id") == ev.get("geofence_id")), {})
-        rules = fence.get("alert_rules") or {}
+        rules = fence.get("alert_rules")
+        if not isinstance(rules, dict):
+            rules = {}
         wanted = rules.get("flags") or []
         pos = next((x for x in positions
                     if x["hex"] == ev.get("hex")), {})
@@ -2010,76 +2091,281 @@ def _geofence_scan(recs, now):
                 "lat": ev.get("lat"), "lon": ev.get("lon")})
 
 
+def _flagged_hexes(cfg):
+    """Hexes kept full-rate in cold: watchlist (hex entries only;
+    callsign entries cannot match a hex), COLD_FLAGGED_HEXES, and
+    every plane-alert-db hex. The delivered build only passed the
+    raw watchlist, so plane-alert/COLD_FLAGGED_HEXES were silently
+    civil-downsampled despite the docs."""
+    out = set()
+    for entry in watchlist_all():
+        e = str(entry).strip().lower().lstrip("~")
+        if re.fullmatch(r"[0-9a-f]{1,6}", e):
+            out.add(e.zfill(6))
+    for entry in cfg.cold_flagged_hexes:
+        e = str(entry).strip().lower().lstrip("~")
+        if re.fullmatch(r"[0-9a-f]{1,6}", e):
+            out.add(e.zfill(6))
+    if plane_alert is not None and plane_alert.enabled:
+        with plane_alert._lock:
+            out.update(plane_alert.entries.keys())
+    return out
+
+
+_compact_lock = threading.Lock()
+
+
 def _compact_hot(now):
-    """Export partitions older than hot retention to Parquet."""
+    """Export aged partitions to Parquet, one UTC day at a time,
+    sharded by hex prefix so a full-rate global day never lands in
+    memory at once (the delivered build SELECTed every aged row
+    into one list inside the 1G container). A day's partition is
+    dropped only after every shard's row count reconciles with a
+    pre-export count(*) and its Parquet readback verifies; the
+    DROP result is checked. At most 2 days per run (hourly), so a
+    backlog drains gradually instead of OOM-retrying forever."""
     cfg = storage_cfg
     if not cfg or not (cfg.questdb_enable and cfg.cold_enable):
         return None
-    cutoff = _storage.hot_cutoff_ts(now, cfg.hot_retention_days)
+    if not _compact_lock.acquire(blocking=False):
+        return {"ok": False, "error": "compaction already running"}
+    try:
+        return _compact_hot_locked(now, cfg)
+    finally:
+        _compact_lock.release()
+
+
+def _compact_hot_locked(now, cfg):
     import datetime as _dt
-    day = _dt.datetime.utcfromtimestamp(cutoff).strftime("%Y-%m-%d")
-    query = ("SELECT * FROM positions WHERE ts < '%sT00:00:00Z' "
-             "ORDER BY ts" % day)
+    cutoff = _storage.hot_cutoff_ts(now, cfg.hot_retention_days)
+    cutoff_day = _dt.datetime.fromtimestamp(
+        cutoff, _dt.timezone.utc).strftime("%Y-%m-%d")
+    # Oldest aged day still present.
     rows, err = _storage.questdb_query_result(
-        cfg.questdb_http_addr, query, timeout=120)
-    if err or not rows:
-        return {"ok": False, "error": err or "no aged rows"}
-    flagged = set(watchlist_all())
-    report = _storage.compact_to_parquet(
-        rows, cfg.cold_dir,
-        civil_s=cfg.cold_civil_downsample_s,
-        flagged_s=cfg.cold_flagged_downsample_s,
-        flagged_hexes=flagged,
-        flagged_classes=cfg.cold_flagged_classes)
-    if report.get("verified"):
-        dates = sorted({r["ts"][:10] if isinstance(r.get("ts"), str)
-                        else _dt.datetime.utcfromtimestamp(
-                            r["ts"]).strftime("%Y-%m-%d")
-                        for r in rows})
-        for sql in _storage.drop_partition_sql(dates, verified=True):
-            _storage.questdb_query(cfg.questdb_http_addr, sql,
-                                   timeout=30)
-    print("cold compaction: %s" % report, flush=True)
-    return report
+        cfg.questdb_http_addr,
+        "SELECT min(ts) AS oldest FROM positions "
+        "WHERE ts < '%sT00:00:00Z'" % cutoff_day, timeout=30)
+    if err:
+        return {"ok": False, "error": err}
+    oldest = rows[0].get("oldest") if rows else None
+    if not oldest:
+        return {"ok": True, "error": "", "days": []}
+    day = str(oldest)[:10]
+    flagged = _flagged_hexes(cfg)
+    done = []
+    for _ in range(2):
+        if day >= cutoff_day:
+            break
+        next_day = (_dt.datetime.strptime(day, "%Y-%m-%d")
+                    + _dt.timedelta(days=1)).strftime("%Y-%m-%d")
+        where = ("ts >= '%sT00:00:00Z' AND ts < '%sT00:00:00Z'"
+                 % (day, next_day))
+        count_rows, err = _storage.questdb_query_result(
+            cfg.questdb_http_addr,
+            "SELECT count(*) AS n FROM positions WHERE " + where,
+            timeout=60)
+        if err or not count_rows:
+            return {"ok": False, "error": err or "count failed",
+                    "days": done}
+        expected = int(count_rows[0]["n"])
+        seen = written = 0
+        verified = True
+        for shard in "0123456789abcdef":
+            shard_where = where + " AND hex LIKE '%s%%'" % shard
+            # Non-ICAO hexes start with ~; fold them into shard 0
+            # via a NOT LIKE catch-all below instead.
+            srows, err = _storage.questdb_query_result(
+                cfg.questdb_http_addr,
+                "SELECT * FROM positions WHERE " + shard_where
+                + " ORDER BY ts LIMIT 1000001", timeout=300)
+            if err:
+                return {"ok": False, "error": err, "days": done}
+            if len(srows) > 1000000:
+                # Bound memory: a shard this big would OOM the 1G
+                # container as Python dicts. Keep the partition,
+                # log loudly; server-side downsampling is the fix
+                # if a real day ever reaches this (see README).
+                print("cold compaction %s shard %s over 1M rows; "
+                      "partition kept (raise HOT_RETENTION_DAYS "
+                      "disk or shard finer)" % (day, shard),
+                      flush=True)
+                return {"ok": False, "days": done,
+                        "error": "shard too large"}
+            if not srows:
+                continue
+            seen += len(srows)
+            report = _storage.compact_to_parquet(
+                srows, cfg.cold_dir,
+                civil_s=cfg.cold_civil_downsample_s,
+                flagged_s=cfg.cold_flagged_downsample_s,
+                flagged_hexes=flagged,
+                flagged_classes=cfg.cold_flagged_classes)
+            written += report.get("rows_written", 0)
+            if not report.get("verified"):
+                verified = False
+                print("cold compaction %s shard %s NOT verified: %s"
+                      % (day, shard, report), flush=True)
+                break
+        if verified and seen < expected:
+            # Catch-all for hexes not starting [0-9a-f] (e.g. ~hex).
+            # QuestDB LIKE supports only %/_ wildcards -- a
+            # '[0-9a-f]%' pattern is literal and NOT LIKE it would
+            # match every row, double-exporting the whole day.
+            not_hex = " AND ".join(
+                "hex NOT LIKE '%s%%'" % c
+                for c in "0123456789abcdef")
+            srows, err = _storage.questdb_query_result(
+                cfg.questdb_http_addr,
+                "SELECT * FROM positions WHERE " + where
+                + " AND " + not_hex + " ORDER BY ts LIMIT 1000001",
+                timeout=300)
+            if err:
+                return {"ok": False, "days": done,
+                        "error": "catch-all query failed, shards saw "
+                                 "%d of %d rows: %s"
+                                 % (seen, expected, err)}
+            if srows:
+                seen += len(srows)
+                report = _storage.compact_to_parquet(
+                    srows, cfg.cold_dir,
+                    civil_s=cfg.cold_civil_downsample_s,
+                    flagged_s=cfg.cold_flagged_downsample_s,
+                    flagged_hexes=flagged,
+                    flagged_classes=cfg.cold_flagged_classes)
+                written += report.get("rows_written", 0)
+                verified = bool(report.get("verified"))
+        if not verified or seen != expected:
+            # Never drop on a short read: a truncated /exec result
+            # would otherwise verify against itself.
+            print("cold compaction %s aborted: seen %d of %d rows, "
+                  "verified=%s; partition kept"
+                  % (day, seen, expected, verified), flush=True)
+            return {"ok": False, "days": done,
+                    "error": "count mismatch %d/%d" % (seen, expected)}
+        for sql in _storage.drop_partition_sql([day], verified=True):
+            _r, err = _storage.questdb_query_result(
+                cfg.questdb_http_addr, sql, timeout=60)
+            if err:
+                # Parquet is written; a failed drop only means the
+                # next run re-exports (read-merge dedups). Loud log.
+                print("cold compaction: DROP %s failed: %s "
+                      "(will re-export next run)" % (day, err),
+                      flush=True)
+                return {"ok": False, "days": done,
+                        "error": "drop failed: " + err}
+        print("cold compaction: %s %d rows -> %d parquet rows, "
+              "partition dropped" % (day, seen, written), flush=True)
+        done.append(day)
+        day = next_day
+    return {"ok": True, "error": "", "days": done}
 
 
 def _routed_points(bbox, frm, to, limit, hex_id=None):
-    """Hot+cold history points, or None to fall back to SQLite."""
+    """Hot+cold history points, or None to fall back to SQLite.
+
+    Fallback (None) when a needed layer errors -- the delivered
+    build swallowed QuestDB failures to [] and served empty
+    history with source=storage instead of the SQLite fallback.
+    Bbox is applied in the hot SQL (not after LIMIT), ranges are
+    clamped at the hot/cold cutoff, and points carry t/cls aliases
+    the frontend playback expects."""
     cfg = storage_cfg
     if not cfg or not cfg.storage_reads or _storage is None:
         return None
     try:
+        route = _storage.route_sources(frm, to,
+                                       hot_retention_days=
+                                       cfg.hot_retention_days)
+        cutoff = route["hot_cutoff"]
+        errors = []
+
         def hot_fn(start, end):
             if not cfg.questdb_enable:
+                errors.append("questdb disabled")
                 return []
             import datetime as _dt
-            fmt = lambda t: _dt.datetime.utcfromtimestamp(t).strftime(
-                "%Y-%m-%dT%H:%M:%SZ")
+            fmt = lambda t: _dt.datetime.fromtimestamp(
+                t, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             q = ("SELECT * FROM positions WHERE ts >= '%s' "
                  "AND ts <= '%s'" % (fmt(start), fmt(end)))
+            if bbox:
+                min_lat, min_lon, max_lat, max_lon = bbox
+                q += (" AND lat >= %r AND lat <= %r"
+                      % (float(min_lat), float(max_lat)))
+                if min_lon <= max_lon:
+                    q += (" AND lon >= %r AND lon <= %r"
+                          % (float(min_lon), float(max_lon)))
+                else:
+                    q += (" AND (lon >= %r OR lon <= %r)"
+                          % (float(min_lon), float(max_lon)))
             if hex_id:
-                q += " AND hex = '%s'" % hex_id.replace("'", "")
+                q += " AND hex = '%s'" % re.sub(
+                    r"[^0-9a-z~]", "", str(hex_id).lower())
             q += " ORDER BY ts LIMIT %d" % int(limit)
-            return _storage.normalize_records(
-                _storage.questdb_query(cfg.questdb_http_addr, q,
-                                       timeout=30))
+            rows, err = _storage.questdb_query_result(
+                cfg.questdb_http_addr, q, timeout=30)
+            if err:
+                errors.append(err)
+                return []
+            return _storage.normalize_records(rows)
+
         def cold_fn(start, end):
             if not cfg.cold_enable:
+                errors.append("cold disabled")
                 return []
             return _storage.cold_history(
                 cfg.cold_dir, start, end, bbox=bbox, hex=hex_id,
                 limit=limit)
+
         rows, _route = _storage.routed_history(
             frm, to, hot_fn=hot_fn, cold_fn=cold_fn,
             hot_retention_days=cfg.hot_retention_days)
+        if errors:
+            print("routed history unavailable (%s); SQLite fallback"
+                  % "; ".join(errors), flush=True)
+            return None
         if bbox:
             rows = [r for r in rows
                     if in_bbox(r["lat"], r["lon"], bbox)]
-        return rows[:limit]
+        rows = rows[:limit]
+        for r in rows:
+            r["t"] = r.get("type") or None
+            r["cls"] = r.get("class")
+        return rows
     except Exception as exc:
         print("routed history failed, SQLite fallback: %s" % exc,
               flush=True)
         return None
+
+
+def _rotate_pg_backups():
+    """Keep HISTORY_BACKUP_KEEP newest postgres-*.sql dumps
+    (they were never rotated and grew without bound)."""
+    try:
+        dumps = []
+        for f in os.listdir(HISTORY_BACKUP_DIR):
+            if re.fullmatch(r"postgres-\d+\.sql", f):
+                fp = os.path.join(HISTORY_BACKUP_DIR, f)
+                dumps.append((os.path.getmtime(fp), fp))
+        dumps.sort()
+        for _mtime, old in dumps[:-max(1, HISTORY_BACKUP_KEEP)]:
+            try:
+                os.remove(old)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def _compact_hot_guarded(now):
+    try:
+        _compact_hot(now)
+    except Exception as exc:
+        print("cold compaction failed: %s" % exc, flush=True)
+
+
+class _SkipStage(Exception):
+    pass
 
 
 def recorder():
@@ -2100,12 +2386,16 @@ def recorder():
             _geofence_scan(recs, time.time())
         except Exception as exc:
             print("storage stage failed: %s" % exc, flush=True)
-        if history is None or not history.enabled:
-            continue
+        # NOTE: no early continue when SQLite history is disabled:
+        # cold compaction and the Postgres backup below must still
+        # run (they were silently disabled by HISTORY_ENABLE=false).
+        hist_on = history is not None and history.enabled
         # Each stage isolated, timestamps set on attempt: one
         # failing stage must not starve the others or retry a full
         # scan/copy every 5 s.
         try:
+            if not hist_on:
+                raise _SkipStage
             history.record(recs)
             events = history.note_seen(recs)
             if pg_store is not None:
@@ -2123,10 +2413,12 @@ def recorder():
                 if len(events) > 20:
                     print("visitor alerts capped: %d events, "
                           "20 sent" % len(events), flush=True)
+        except _SkipStage:
+            pass
         except Exception as exc:
             print("history record failed: %s" % exc, flush=True)
         now = time.time()
-        if now - last_sample >= 60:
+        if hist_on and now - last_sample >= 60:
             last_sample = now
             try:
                 st = stats()
@@ -2149,13 +2441,15 @@ def recorder():
                 print("alert scan failed: %s" % exc, flush=True)
         if now - last_prune > 3600:
             last_prune = now
+            # Own thread: compaction exports whole partitions and
+            # must not stall recording/ILP enqueue for its duration.
+            threading.Thread(target=_compact_hot_guarded,
+                             args=(now,), name="cold-compact",
+                             daemon=True).start()
             try:
-                _compact_hot(now)
-            except Exception as exc:
-                print("cold compaction failed: %s" % exc, flush=True)
-            try:
-                history.compact(now=now)
-                history.prune(now=now)
+                if hist_on:
+                    history.compact(now=now)
+                    history.prune(now=now)
             except Exception as exc:
                 print("history compact/prune failed: %s" % exc,
                       flush=True)
@@ -2163,16 +2457,25 @@ def recorder():
                 now - last_backup >= HISTORY_BACKUP_INTERVAL_H * 3600:
             last_backup = now
             try:
-                history.backup(now=now)
-                if pg_store is not None:
+                if hist_on:
+                    history.backup(now=now)
+            except Exception as exc:
+                print("history backup failed: %s" % exc, flush=True)
+            # Separate try: a SQLite backup failure must not skip
+            # the Postgres dump for a whole interval.
+            if pg_store is not None:
+                try:
                     dest = os.path.join(
                         HISTORY_BACKUP_DIR,
                         "postgres-%d.sql" % int(now))
                     os.makedirs(HISTORY_BACKUP_DIR, exist_ok=True)
-                    print("postgres backup: %s"
-                          % pg_store.backup(dest), flush=True)
-            except Exception as exc:
-                print("history backup failed: %s" % exc, flush=True)
+                    result = pg_store.backup(dest)
+                    print("postgres backup: %s" % result, flush=True)
+                    if result.get("ok"):
+                        _rotate_pg_backups()
+                except Exception as exc:
+                    print("postgres backup failed: %s" % exc,
+                          flush=True)
 
 
 def _fire_event_alert(ev):
@@ -3288,8 +3591,9 @@ def icons_manifest(custom_dir=None):
     """Per-typecode icon manifest.
 
     Icon rule: user <typecode>.svg (lowercase) in the custom icons
-    dir wins, else bundled assets/iconpack/<typecode>.svg, else
-    fallback.svg (user fallback overrides bundled). `typecodes`
+    dir wins, else bundled assets/iconpack/<typecode>.svg, else a
+    family/make alias file (cessna.svg etc., user then bundled),
+    else fallback.svg (user fallback overrides bundled). `typecodes`
     lists every known designator (for the legend); files for
     unlisted codes work too and are added.
     """
@@ -3301,10 +3605,25 @@ def icons_manifest(custom_dir=None):
     typecodes = sorted(set(TYPE_CATEGORY) |
                        {n.upper() for n in custom + bundled
                         if n not in ICON_CATEGORIES})
-    # Resolution: user custom wins, else bundled pack, else fallback.
-    types = {t: (t.lower() if t.lower() in custom_set
-                 or t.lower() in bundled_set else "fallback")
-             for t in typecodes}
+    # Resolution: exact user file, exact bundled file, family/make
+    # alias file (user then bundled -- the bundled pack ships
+    # cessna.svg/b787.svg/... and 36 known types were falling back
+    # despite their family file being present), else fallback.
+    alias_for = {}
+    for family, codes in ICON_PACK_ALIASES.items():
+        for code in codes.split():
+            alias_for.setdefault(code, family)
+    types = {}
+    for t in typecodes:
+        low = t.lower()
+        family = alias_for.get(t)
+        if low in custom_set or low in bundled_set:
+            types[t] = low
+        elif family and (family in custom_set
+                         or family in bundled_set):
+            types[t] = family
+        else:
+            types[t] = "fallback"
     sizes = {"fallback": ICON_SIZES["fallback"]}
     for t in typecodes:
         cat = TYPE_CATEGORY.get(t)
@@ -3658,6 +3977,10 @@ def config():
         "receivers": receivers_list(),
         "features": {
             "history": bool(history and history.enabled),
+            # Playback also works via routed QuestDB/Parquet reads.
+            "playback": bool((history and history.enabled)
+                             or (storage_cfg
+                                 and storage_cfg.storage_reads)),
             # Alerts are always recorded for /api/alerts + the panel;
             # the webhook only controls external delivery.
             "alerts": True,
@@ -3776,8 +4099,11 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 frm, to = self.time_range(qs) \
                     if ("from" in qs or "to" in qs) else (None, None)
-                limit = min(1000, max(1, int(
-                    qs.get("limit", ["100"])[0])))
+                try:
+                    limit = min(1000, max(1, int(
+                        qs.get("limit", ["100"])[0])))
+                except ValueError:
+                    limit = 100
                 events = pg_store.query_events(
                     start=frm, end=to,
                     hex=qs.get("hex", [None])[0] or None,
@@ -3966,7 +4292,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length", 0))
             # Negative length made rfile.read(-1) block to EOF.
-            if length < 0 or length > 65536:
+            # Same cap as PUT: a large polygon could be edited but
+            # not created at the old 64K POST cap.
+            if length < 0 or length > 262144:
                 raise ValueError("content-length")
             body = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(body, dict):
@@ -4025,16 +4353,24 @@ class Handler(BaseHTTPRequestHandler):
             self.send_body("not found", "text/plain", 404)
 
     def handle_geofence_write(self, body, fence_id):
-        if pg_store is None:
-            self.send_json({"error": "postgres unavailable"}, 503)
-            return
         name = str(body.get("name") or "").strip()[:120]
         geojson = body.get("geojson")
         rules = body.get("rules") or {}
-        if not name or not isinstance(geojson, dict) \
-                or geojson.get("type") != "Polygon":
-            self.send_json({"error": "name + Polygon geojson "
-                             "required"}, 400)
+        if not isinstance(rules, dict):
+            self.send_json({"error": "rules must be an object"}, 400)
+            return
+        for key in ("classes", "flags"):
+            if rules.get(key) is not None and not isinstance(
+                    rules.get(key), list):
+                self.send_json(
+                    {"error": "rules.%s must be a list" % key}, 400)
+                return
+        problem = (_storage.polygon_problem(geojson)
+                   if _storage is not None else "storage unavailable")
+        if not name or problem:
+            self.send_json({"error": "name + valid Polygon geojson "
+                             "required (%s)" % (problem or "no name")},
+                           400)
             return
         alert_rules = {
             "classes": [str(c)[:40] for c in
@@ -4045,7 +4381,13 @@ class Handler(BaseHTTPRequestHandler):
             "color": str(body.get("color") or
                          rules.get("color") or "#ff9800")[:16],
         }
-        enabled = bool(body.get("enabled", True))
+        _en = body.get("enabled", True)
+        enabled = _en if isinstance(_en, bool) else str(_en).lower() \
+            in ("1", "true", "yes", "on")
+        if pg_store is None or not pg_store.status().get(
+                "schema_ready"):
+            self.send_json({"error": "postgres unavailable"}, 503)
+            return
         if fence_id is None:
             new_id = pg_store.create_geofence(
                 name, geojson, alert_rules=alert_rules,
@@ -4063,7 +4405,12 @@ class Handler(BaseHTTPRequestHandler):
             if not pg_store.update_geofence(
                     fence_id, name=name, geojson=geojson,
                     alert_rules=alert_rules, enabled=enabled):
-                self.send_json({"error": "update failed"}, 500)
+                # Rowcount-checked: nonexistent id is a 404, a real
+                # PG failure leaves last_error set.
+                if pg_store.status().get("last_error"):
+                    self.send_json({"error": "update failed"}, 500)
+                else:
+                    self.send_json({"error": "no such geofence"}, 404)
                 return
         fences = refresh_fences()
         fence = next((f for f in fences
@@ -4091,15 +4438,21 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"watchlist": saved,
                             "env_watchlist": sorted(ALERT_WATCHLIST)})
         elif path.startswith("/api/geofences/"):
-            if pg_store is None:
-                self.send_json({"error": "postgres unavailable"}, 503)
-                return
             try:
                 fence_id = int(path.rsplit("/", 1)[1])
             except ValueError:
                 self.send_json({"error": "bad id"}, 400)
                 return
-            pg_store.delete_geofence(fence_id)
+            if pg_store is None or not pg_store.status().get(
+                    "schema_ready"):
+                self.send_json({"error": "postgres unavailable"}, 503)
+                return
+            if not pg_store.delete_geofence(fence_id):
+                if pg_store.status().get("last_error"):
+                    self.send_json({"error": "delete failed"}, 500)
+                else:
+                    self.send_json({"error": "no such geofence"}, 404)
+                return
             self.send_json({"geofences": [
                 _fence_public(f) for f in refresh_fences()]})
         else:
@@ -4164,8 +4517,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         with open(file_path, "rb") as fh:
             body = fh.read()
+        # User SVGs are untrusted: never let a direct navigation
+        # to /icons/x.svg run script in this origin.
         self.send_body(body, "image/svg+xml", 200,
-                       {"Cache-Control": "public, max-age=3600"})
+                       {"Cache-Control": "public, max-age=3600",
+                        "Content-Security-Policy": "default-src 'none'; sandbox",
+                        "X-Content-Type-Options": "nosniff"})
 
     def time_range(self, qs):
         now = time.time()
@@ -4281,6 +4638,16 @@ def main():
             target=poller, args=(name, url, interval, headers), daemon=True))
     for t in threads:
         t.start()
+    import signal as _signal
+
+    def _shutdown(signum, frame):
+        if quest_writer is not None:
+            quest_writer.stop()
+        raise SystemExit(0)
+    try:
+        _signal.signal(_signal.SIGTERM, _shutdown)
+    except (ValueError, OSError):
+        pass
     print("global map on http://0.0.0.0:%d/ (alerts %s, history %s,"
           " photo cache %s)"
           % (PORT, "on" if ALERT_WEBHOOK_URL else "off",

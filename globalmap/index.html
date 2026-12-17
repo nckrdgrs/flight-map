@@ -640,12 +640,9 @@
           <option value="" selected>All kinds</option>
           <option value="geofence_entry">geofence entry</option>
           <option value="geofence_exit">geofence exit</option>
-          <option value="emergency">emergency</option>
           <option value="interesting">interesting</option>
-          <option value="pass">overhead pass</option>
-          <option value="watchlist">watchlist</option>
-          <option value="plane_alert">plane alert</option>
-          <option value="first_seen">first seen</option>
+          <option value="overhead-pass">overhead pass</option>
+          <option value="first-seen">first seen</option>
         </select></label>
       <label>Hex
         <input type="text" id="evHex" placeholder="ae12" maxlength="12"></label>
@@ -1166,10 +1163,13 @@ const FALLBACK_GLYPH = '<svg viewBox="0 0 24 24"><path fill="currentColor" ' +
   'L15 20 L18.5 22 L18.5 24 L12 22.6 L5.5 24 L5.5 22 L9 20 L9 14.5 L2 16.5 ' +
   'L2 14 L9 10 Z"/></svg>';
 function iconNameFor(ac) {
-  /* Per-typecode icons only: <typecode>.svg from the icons dir if
-     present, else fallback.svg. No category/family icons. */
+  /* Server manifest resolves exact user > exact bundled >
+     family/make alias > fallback; use it (the old exact-only
+     check sent 36 known types to fallback despite their family
+     file being bundled). */
   const type = String(ac.t || "").trim().toUpperCase();
   const m = iconManifest;
+  if (type && m && m.types && m.types[type]) return m.types[type];
   if (type && m && ((m.custom || []).includes(type.toLowerCase()) ||
                     (m.bundled || []).includes(type.toLowerCase())))
     return type.toLowerCase();
@@ -1190,9 +1190,12 @@ function sanitizeSvg(text) {
     if (!root || root.tagName.toLowerCase() !== "svg" ||
         doc.querySelector("parsererror")) return null;
     const bad = "script,foreignObject,animate,animateTransform," +
-                "animateMotion,set,iframe,object,embed,link,meta,base";
+                "animateMotion,set,iframe,object,embed,link,meta,base," +
+                "style";
     root.querySelectorAll(bad).forEach(el => el.remove());
-    root.querySelectorAll("*").forEach(el => {
+    /* Include the root itself: <svg onload=...> survived the old
+       descendants-only pass and fired when inlined. */
+    [root, ...root.querySelectorAll("*")].forEach(el => {
       for (const attr of [...el.attributes]) {
         const name = attr.name.toLowerCase();
         const val = attr.value.trim().toLowerCase();
@@ -1277,14 +1280,19 @@ function renderLegend() {
   const q = String(($("legendSearch") || {}).value || "").trim().toUpperCase();
   const custom = new Set(m.custom || []);
   const bundled = new Set(m.bundled || []);
-  const haveCustom = (m.typecodes || []).filter(t => custom.has(t.toLowerCase()));
-  const haveBundled = (m.typecodes || []).filter(
-    t => !custom.has(t.toLowerCase()) && bundled.has(t.toLowerCase()));
+  const types = m.types || {};
+  /* "Known" = the map's typecode list (classes), not every file
+     in the pack (family/category files inflated the count). */
+  const known = Object.keys(m.classes || {});
+  const haveCustom = known.filter(t => custom.has(types[t]));
+  const haveBundled = known.filter(
+    t => !custom.has(types[t]) && bundled.has(types[t]));
   const have = haveCustom.concat(haveBundled);
   let html = '<div class="legend-head">Aircraft icons</div>' +
     '<div class="muted">One icon per typecode: &lt;typecode&gt;.svg from ' +
-    "your icons folder. Types without one use the fallback question " +
-    "mark. " + have.length + " of " + (m.typecodes || []).length +
+    "your icons folder, else the bundled pack (family files cover " +
+    "their variants). Types without one use the fallback question " +
+    "mark. " + have.length + " of " + known.length +
     " known typecodes have an icon (" + haveCustom.length +
     " custom, " + haveBundled.length + " bundled).</div>";
   html += legendRow("fallback", "fallback — no custom icon for type");
@@ -1302,11 +1310,9 @@ function renderLegend() {
     html += '<div class="legend-head">' +
       esc(LEGEND_LABELS[cls] || cls) + "</div>";
     for (const t of codes) {
-      const name = (custom.has(t.toLowerCase()) ||
-                    bundled.has(t.toLowerCase()))
-        ? t.toLowerCase() : "fallback";
+      const name = types[t] || "fallback";
       html += legendRow(name, t + (name === "fallback" ? " (fallback)"
-        : custom.has(t.toLowerCase()) ? " (custom)" : " (bundled)"));
+        : custom.has(name) ? " (custom)" : " (bundled)"));
     }
   }
   if (q && !Object.keys(byClass).length)
@@ -3825,7 +3831,7 @@ function normalizeFence(f) {
     ? v.filter(x => typeof x === "string").slice(0, 40) : [];
   return {
     id: (typeof f.id === "string" || typeof f.id === "number") ? f.id : null,
-    name: String(f.name == null ? "" : f.name).slice(0, 80) || "(unnamed)",
+    name: String(f.name == null ? "" : f.name).slice(0, 120) || "(unnamed)",
     geojson: f.geojson,
     vertices: verticesFromGeoJSON(f.geojson),
     rules: {classes: strList(rules.classes),
@@ -3932,6 +3938,7 @@ async function refreshGeofences() {
   }
   try {
     const data = await getJSON("/api/geofences");
+    if (data && data.error) throw new Error(String(data.error));
     const list = Array.isArray(data) ? data
       : (data && Array.isArray(data.geofences) ? data.geofences : null);
     if (!list) throw new Error("unexpected response");
@@ -3948,8 +3955,15 @@ async function toggleFenceEnabled(f, box) {
   fenceBusy = true; box.disabled = true;
   const want = box.checked;
   try {
+    /* Send the stored geometry/rules back unchanged: rebuilding
+       from vertices stripped holes/MultiPolygons and truncated
+       names on a mere enable/disable toggle. */
     await apiJSON("PUT", "/api/geofences/" + encodeURIComponent(f.id),
-                  fenceBody(Object.assign({}, f, {enabled: want})));
+                  {name: f.name, geojson: f.geojson,
+                   rules: {classes: f.rules.classes.slice(),
+                           flags: f.rules.flags.slice(),
+                           alert: !!f.rules.alert},
+                   enabled: want, color: validColor(f.color)});
     f.enabled = want;
     if (fenceEditorOpen && String(fenceEditorId) === String(f.id))
       $("gfEnabled").checked = want;
@@ -4327,6 +4341,7 @@ async function refreshEvents() {
   try {
     const data = await getJSON("/api/events?" + p.toString());
     if (seq !== eventSeq) return;  // a newer filter already asked
+    if (data && data.error) throw new Error(String(data.error));
     const events = Array.isArray(data) ? data
       : (data && Array.isArray(data.events) ? data.events : null);
     if (!events) throw new Error("unexpected response");
@@ -4657,7 +4672,11 @@ document.addEventListener("keydown", ev => {
     case "l": toggleCheckbox("lLabels"); break;
     case "r": toggleCheckbox("lRings"); break;
     case "g": toggleCheckbox("lGeofences"); break;
-    case "G": openFenceEditor(null); startDrawing(false); break;
+    case "G":
+      if (ev.shiftKey && featureOn("geofences")) {
+        openFenceEditor(null); startDrawing(false);
+      }
+      break;
     case "v":
       if (sectionOpen("eventsSection") &&
           !$("infoPanel").classList.contains("collapsed"))
@@ -4759,7 +4778,8 @@ function applyFeatures() {
      is kept so the preference returns if the feature is re-enabled. */
   if (!f.metar) metarLayer.clearLayers();
   if (!f.history) heatLayer.clearLayers();
-  $("pbToggle").disabled = !f.history;
+  $("pbToggle").disabled = !(f.playback !== undefined ? f.playback
+                                                     : f.history);
   if (!f.alerts) $("alertsSection").style.display = "none";
   if (!receiver && !receiversList.length) {
     $("lRings").disabled = true; $("lReceiverMarkers").disabled = true;

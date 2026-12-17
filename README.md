@@ -108,7 +108,11 @@ sudo chown -R 65534:65534 data/globalmap data/cold
 Do that before first start (or after, then restart globalmap), or
 history recording will fail with permission errors. `data/cold`
 (the Parquet archive, relocatable with `COLD_DIR` in `.env`) has
-the same 65534 rule because globalmap writes it. The other two
+the same 65534 rule because globalmap writes it. With a
+relocated store (`FLIGHT_MAP_STORE`/`COLD_DIR` in `.env`), create
+and chown the literal relocated paths — Docker auto-creates
+missing bind-mount sources root-owned, and `.env` values are not
+shell variables you can `$`-expand in these commands. The other two
 storage directories need no chown: `data/questdb` and
 `data/postgres` are managed by their containers' entrypoints
 (files inside end up owned by the questdb/postgres container
@@ -505,28 +509,35 @@ fallback (below).
                                                 (small relational +
                                                  spatial data only)
 
-  reads: globalmap routes history/playback/heatmap across
-         QuestDB (hot window) + DuckDB over Parquet (cold),
-         or stays on SQLite while STORAGE_READS=false
+  reads: with STORAGE_READS=true, history/playback route across
+         QuestDB (hot window) + DuckDB over Parquet (cold);
+         heatmap, per-aircraft track and history CSV export stay
+         on SQLite for now. STORAGE_READS=false = all SQLite.
 ```
 
 | Layer | Tool | Job | Data lives in |
 |---|---|---|---|
-| Hot | QuestDB (`questdb` service) | Full-rate positions, recent tracks/playback/heatmap | `data/questdb` |
+| Hot | QuestDB (`questdb` service) | Full-rate positions, recent history/playback | `data/questdb` |
 | Cold | Parquet + DuckDB (in globalmap) | Long-term history archive, years of it | `data/cold` (`COLD_DIR` to relocate) |
 | Reference/spatial | PostgreSQL + PostGIS (`postgis` service) | Aircraft registry, airports, geofences, detected events | `data/postgres` |
 | Fallback | SQLite (existing) | History reads until cutover; keeps recording in parallel | `data/globalmap` |
 
-**Write path (nothing double-writes).** The recorder streams every
-position update to QuestDB at full rate over ILP/TCP
+**Write path.** The recorder sends each changed position to
+QuestDB over ILP/TCP (checked every 5 s, so sub-5 s updates
+coalesce to the latest; SQLite keeps recording in parallel at
+its sampled rates). ILP delivery is at-most-once per batch: if
+QuestDB is down, batches drop (counted in `/api/storage`)
+rather than blocking the live map.
 (`QUESTDB_ILP_ADDR`, default `questdb:9009`); queries go over HTTP
 (`QUESTDB_HTTP_ADDR`, default `questdb:9000`). A compactor in
 globalmap exports partitions older than `HOT_RETENTION_DAYS`
 (default 14, env-adjustable) to date-partitioned Parquet in
 `data/cold`, verifies row counts, then drops the hot partitions.
-The event detector writes registry updates, geofence entry/exit,
-and detected events (interesting, pass, emergency, geofence) to
-PostGIS; raw positions never go there. Geofences are user-drawn
+The event detector writes geofence entry/exit, first-seen/
+rare-return sightings, and detected events (interesting,
+overhead-pass, geofence) to PostGIS; raw positions never go
+there. The registry/airports tables exist in the schema but are
+not populated yet. Geofences are user-drawn
 polygons with entry/exit detection, per-fence alert rules, and a
 spatially queryable event log.
 
@@ -575,8 +586,12 @@ hot ingest/reads pause and live + SQLite data still serve; if
 PostGIS is down, geofences/events/registry are unavailable and the
 rest works; cold reads just cover less history. History reads
 stay on SQLite while `STORAGE_READS=false` (the default) while
-the new layers fill and soak; flip it to `true` to route reads
-across hot + cold, and back to `false` any time to fall back.
+the new layers fill and soak; flip it to `true` to route
+history/playback reads across hot + cold (heatmap, per-aircraft
+track and CSV export remain SQLite), and back to `false` any
+time to fall back. If a needed storage layer is down or
+disabled, routed history falls back to SQLite instead of
+serving empty results.
 Note the enable flags tell globalmap not to use a layer; the
 containers still run. To also stop a container (e.g. to reclaim
 QuestDB's RAM), `docker compose stop questdb` — it comes back on
@@ -586,7 +601,13 @@ it (without a health condition).
 **Resources.** QuestDB is a JVM service: ~1–2 GB RAM comfortable
 (2G container limit in compose), plus disk for 14 days of
 full-rate global traffic — measure on your server and adjust
-`HOT_RETENTION_DAYS`/the limit. PostGIS holds only small
+`HOT_RETENTION_DAYS`/the limit. Full-rate global ingest is the
+big unknown here: watch `data/questdb` growth over the first
+days. Compaction exports one day at a time in hex shards with a
+1M-row-per-shard safety cap; if a shard ever exceeds it,
+compaction keeps the partition and logs loudly instead of
+OOM-ing globalmap, and the hot window will grow until the
+sharding/downsampling is revisited. PostGIS holds only small
 relational data (1G limit, usually far less). Cold Parquet is
 compressed columnar files, roughly an order of magnitude smaller
 than the equivalent SQLite rows, and DuckDB runs in-process inside
@@ -597,12 +618,18 @@ TCP/HTTP with no driver.
 
 **Backups.** Three stories, one per layer:
 
-- Cold Parquet is plain files: rsync `data/cold` (or `$COLD_DIR`)
+- Cold Parquet is plain files: rsync the cold folder
+  (`data/cold` by default, or the literal `COLD_DIR` path from
+  `.env` if relocated — it is not a shell variable)
   with the rest of your backups. This is the archive of record.
-- PostGIS: `docker compose exec -T postgis pg_dump -U flightmap flightmap > postgis-backup.sql`
-  on whatever schedule your existing backup job runs; restore
-  with `psql` into a fresh container. A PostgreSQL major-version
-  upgrade is this dump/restore, not an image-tag bump.
+- PostGIS: globalmap's scheduled backup job (same
+  `HISTORY_BACKUP_*` settings as SQLite) also writes a rotated
+  `postgres-<epoch>.sql` pg_dump into `data/globalmap/backups/`
+  using a PG18 client installed in the image. Manual equivalent:
+  `docker compose exec -T postgis pg_dump -U flightmap flightmap > postgis-backup.sql`;
+  restore with `psql` into a fresh container. A PostgreSQL
+  major-version upgrade is this dump/restore, not an image-tag
+  bump.
 - QuestDB is disposable by design: it can be rebuilt from cold
   Parquet, and losing it only loses the not-yet-compacted hot
   window. Back up `data/questdb` only if that window matters.
@@ -637,12 +664,13 @@ to always hot-link.
 One icon per aircraft type. An aircraft with ICAO type designator
 `B738` uses `b738.svg` from your icons folder if present, else
 the bundled ADS-B Radar pack in `globalmap/assets/iconpack/`
-(~500 typecodes), else `fallback.svg` (bundled; drop your own
+(505 files), else `fallback.svg` (bundled; drop your own
 `fallback.svg` in the icons folder to override it). User icons
-always win over bundled ones. There are no category/family icons — every
-type either has its own `<typecode>.svg` (lowercase) or gets the
-fallback. ~276 typecodes are known to the map; files for codes
-outside that list work too. Icon size still varies by aircraft
+always win over bundled ones. Where the pack only has a
+family/make file (`cessna.svg`, `b787.svg`, ...), it covers its
+variant typecodes, so all 276 typecodes known to the map have
+an icon out of the box; files for codes outside that list work
+too. Icon size still varies by aircraft
 class (widebodies larger, GA/helicopters smaller), and altitude
 colour, the local-receiver ring, military magenta, and emergency
 pulse still apply on top.
@@ -654,8 +682,9 @@ anywhere: set `ICONS_DIR` in `.env` to relocate it. Default is
 `$FLIGHT_MAP_STORE/data/globalmap/icons`.
 
 The **Legend** section in the right Info panel lists every known
-typecode grouped by class, showing its icon marked (custom),
-(bundled) or "(fallback)", coverage counts, and the
+typecode grouped by class, showing its icon marked (custom) or
+(bundled) (or "(fallback)" if you remove files), coverage
+counts over the 276 known typecodes, and the
 altitude/military/emergency colour key. It has a filter box —
 type `B73` to see the 737 family, for example.
 
@@ -664,18 +693,20 @@ rotates by track), and `fill="currentColor"` on the silhouette —
 the map sets CSS `color` on the marker to the altitude/military/
 emergency colour. A literal `{{color}}` token in the SVG is also
 substituted with that colour if you prefer. Only use SVGs you
-trust: they are inlined into the page (script tags are stripped).
+trust: they are inlined into the page (scripts, event handlers,
+`<style>` and external references are stripped by the sanitizer,
+and direct `/icons/...` serving sends a sandbox CSP).
 The typecode/icon mapping is served at `/api/icons`; individual
 files at `/icons/<name>.svg`. Custom icons are git-ignored along
 with the rest of `data/globalmap/`.
 
 Third-party packs named by family or make — e.g. the free
 [ADS-B Radar](https://www.adsb-radar.com/help/icons.html) set
-(`a320.svg`, `b737.svg`, `cessna.svg`, ...) — only match the
-typecode that equals the filename (`a320.svg` serves type A320
-only, not A321/A20N; `b737.svg` serves B737, not B738), and pack
-SVGs usually use a fixed black fill instead of `currentColor`, so
-altitude colouring would not apply. Install a pack with the helper
+(`a320.svg`, `b737.svg`, `cessna.svg`, ...) — are matched to
+their variant typecodes automatically when dropped in the icons
+folder (`cessna.svg` covers C172 etc.), but pack SVGs usually
+use a fixed black fill instead of `currentColor`, so altitude
+colouring would not apply. Install a pack with the helper
 instead of copying it by hand:
 
 ```sh

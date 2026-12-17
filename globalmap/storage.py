@@ -6,7 +6,8 @@ QuestDB for HOT_RETENTION_DAYS (default 14); aged partitions are
 compacted to Parquet (civil downsampled, flagged classes full-rate by
 default) and only then dropped from QuestDB. Geofences/events/registry
 live in Postgres+PostGIS; live geofence detection is pure Python here so
-it keeps working (events queued by the caller) if Postgres is down.
+it keeps working if Postgres is down (event persistence is then
+best-effort: failed inserts are dropped, not queued).
 
 Importing this module has no side effects and never requires duckdb or
 psycopg: both are imported lazily, and every entry point degrades
@@ -31,6 +32,7 @@ import socket
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -49,6 +51,7 @@ __all__ = [
     "merge_hot_cold", "route_sources", "routed_history",
     "POSTGRES_SCHEMA_SQL", "PGStore",
     "point_in_polygon", "point_in_geofence", "rings_from_geojson",
+    "polygon_problem",
     "GeofenceTracker", "StorageConfig", "parse_addr",
 ]
 
@@ -157,16 +160,28 @@ class StorageConfig:
     @classmethod
     def from_env(cls, env=None):
         env = os.environ if env is None else env
-        classes = tuple(
-            c.strip().lower() for c in
-            str(env.get("COLD_FLAGGED_CLASSES") or "").split(",")
-            if c.strip()) or DEFAULT_FLAGGED_CLASSES
+        if "COLD_FLAGGED_CLASSES" in env:
+            # Explicitly empty disables flagged classes; only an
+            # unset variable gets the default.
+            classes = tuple(
+                c.strip().lower() for c in
+                str(env.get("COLD_FLAGGED_CLASSES") or "").split(",")
+                if c.strip())
+        else:
+            classes = DEFAULT_FLAGGED_CLASSES
         hexes = tuple(
             h.strip().lower() for h in
             str(env.get("COLD_FLAGGED_HEXES") or "").split(",")
             if h.strip())
+        # Clamp: a negative/zero retention would make the compactor
+        # treat today's partial partition as aged and drop it.
+        hot_days = _env_num(env, "HOT_RETENTION_DAYS", 14, float)
+        if not math.isfinite(hot_days) or hot_days < 1:
+            hot_days = 14
+        civil_s = _env_num(env, "COLD_CIVIL_DOWNSAMPLE_S", 60, float)
+        flagged_s = _env_num(env, "COLD_FLAGGED_DOWNSAMPLE_S", 0, float)
         return cls(
-            hot_retention_days=_env_num(env, "HOT_RETENTION_DAYS", 14, float),
+            hot_retention_days=hot_days,
             questdb_enable=_env_bool(env, "QUESTDB_ENABLE", False),
             questdb_ilp_addr=str(env.get("QUESTDB_ILP_ADDR")
                                  or "127.0.0.1:9009").strip(),
@@ -176,10 +191,10 @@ class StorageConfig:
             postgres_dsn=str(env.get("POSTGRES_DSN") or "").strip(),
             cold_enable=_env_bool(env, "COLD_ENABLE", False),
             cold_dir=str(env.get("COLD_DIR") or "data/cold").strip(),
-            cold_civil_downsample_s=_env_num(
-                env, "COLD_CIVIL_DOWNSAMPLE_S", 60, float),
-            cold_flagged_downsample_s=_env_num(
-                env, "COLD_FLAGGED_DOWNSAMPLE_S", 0, float),
+            cold_civil_downsample_s=civil_s if (
+                math.isfinite(civil_s) and civil_s >= 0) else 60,
+            cold_flagged_downsample_s=flagged_s if (
+                math.isfinite(flagged_s) and flagged_s >= 0) else 0,
             cold_flagged_classes=classes,
             cold_flagged_hexes=hexes,
             storage_reads=_env_bool(env, "STORAGE_READS", False),
@@ -279,9 +294,9 @@ def format_ilp(records, measurement="positions"):
     """Canonical rows (or raw recs) -> QuestDB InfluxDB line protocol,
     one line per usable record, designated timestamp in nanoseconds.
 
-    Tags: hex, class, source (symbol columns). Fields: lat/lon/alt/gs/
-    track/baro_rate floats, military boolean, squawk/flight/type/
-    receiver strings. Empty/None values are omitted, never sent as
+    Tags: hex, class, source, type, receiver (the SYMBOL columns).
+    Fields: lat/lon/alt/gs/track/baro_rate floats, military boolean,
+    squawk/flight strings. Empty/None values are omitted, never sent as
     empty strings (QuestDB would store them as real values)."""
     if not _IDENT_RE.match(str(measurement)):
         raise ValueError("invalid measurement name: %r" % (measurement,))
@@ -291,14 +306,15 @@ def format_ilp(records, measurement="positions"):
         if row is None:
             continue
         tags = [("hex", row["hex"]), ("class", row["class"])]
-        if row["source"]:
-            tags.append(("source", row["source"]))
+        for key in ("source", "type", "receiver"):
+            if row[key]:
+                tags.append((key, row[key]))
         fields = [("lat", repr(row["lat"])), ("lon", repr(row["lon"]))]
         for key in ("alt", "gs", "track", "baro_rate"):
             if row[key] is not None:
                 fields.append((key, repr(row[key])))
         fields.append(("military", "t" if row["military"] else "f"))
-        for key in ("squawk", "flight", "type", "receiver"):
+        for key in ("squawk", "flight"):
             if row[key]:
                 fields.append((key, '"%s"' % _ilp_escape_string(row[key])))
         lines.append("%s,%s %s %d" % (
@@ -371,6 +387,12 @@ class QuestDBWriter:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout)
+        # Drain what is left (bounded by timeout) so a clean
+        # shutdown does not drop up to max_queue queued lines.
+        deadline = time.time() + timeout
+        while not self._queue.empty() and time.time() < deadline:
+            if not self.flush_once():
+                break
         self._close_socket()
 
     def enqueue(self, records):
@@ -401,6 +423,8 @@ class QuestDBWriter:
         with self._lock:
             stats = dict(self._stats)
         stats.update({"connected": self._sock is not None,
+                      "started": bool(self._thread
+                                      and self._thread.is_alive()),
                       "queued": self._queue.qsize(),
                       "addr": "%s:%d" % (self.host, self.port)})
         return stats
@@ -474,10 +498,25 @@ def questdb_query_result(http_addr, query, timeout=5.0, opener=None):
     try:
         open_fn = opener or urllib.request.urlopen
         with open_fn(url, timeout=timeout) as resp:
-            payload = json.loads(resp.read().decode("utf-8", "replace"))
+            try:
+                raw = resp.read(512 * 1024 * 1024)
+            except TypeError:
+                raw = resp.read()
+            payload = json.loads(raw.decode("utf-8", "replace"))
+    except urllib.error.HTTPError as exc:
+        # QuestDB puts the real SQL error in the body; surface it.
+        try:
+            body = json.loads(exc.read().decode("utf-8", "replace"))
+            detail = body.get("error") or body.get("message") or ""
+        except Exception:
+            detail = ""
+        return [], "HTTP %s%s" % (exc.code,
+                                  ": " + str(detail) if detail else "")
     except Exception as exc:
         return [], "%s: %s" % (type(exc).__name__, exc)
-    if isinstance(payload, dict) and payload.get("error"):
+    if not isinstance(payload, dict):
+        return [], "unexpected QuestDB response: %r" % (payload,)
+    if payload.get("error"):
         return [], str(payload["error"])
     columns = [c.get("name") for c in payload.get("columns", [])]
     return [dict(zip(columns, row)) for row in payload.get("dataset", [])], ""
@@ -551,18 +590,28 @@ def compact_to_parquet(source, cold_dir, civil_s=60, flagged_s=0,
     merge_hot_cold/read dedup absorbs any overlap."""
     report = {"ok": False, "verified": False, "rows_in": 0,
               "rows_kept": 0, "rows_written": 0, "files": [],
-              "error": ""}
+              "rows_dropped_invalid": 0, "error": ""}
     try:
         rows = list(source() if callable(source) else source or ())
     except Exception as exc:
         report["error"] = "source: %s: %s" % (type(exc).__name__, exc)
         return report
     report["rows_in"] = len(rows)
+    # Rows that fail normalization are NOT downsampling: if any are
+    # dropped, the source partition must not be dropped either, or
+    # those rows are silently lost. Count them separately.
+    valid = sum(1 for r in rows if normalize_record(r) is not None)
+    report["rows_dropped_invalid"] = len(rows) - valid
     kept = downsample_positions(rows, civil_s, flagged_s,
                                 flagged_hexes, flagged_classes)
     report["rows_kept"] = len(kept)
     if not kept:
-        report.update(ok=True, verified=True)
+        # Verified-empty only when the source really was empty. An
+        # all-invalid source verifies False so no partition drops.
+        report.update(ok=not rows, verified=not rows)
+        if rows:
+            report["error"] = ("all %d source rows invalid; "
+                               "refusing to verify" % len(rows))
         return report
     own_conn = duckdb_conn is None
     try:
@@ -591,19 +640,47 @@ def compact_to_parquet(source, cold_dir, civil_s=60, flagged_s=0,
                                     "class=%s" % klass)
             os.makedirs(part_dir, exist_ok=True)
             path = os.path.join(part_dir, "part-%s.parquet" % stamp)
-            duckdb_conn.execute(
-                "COPY _fm_compact TO '%s' (FORMAT PARQUET, "
-                "COMPRESSION ZSTD)" % path.replace("'", "''"))
-            count = duckdb_conn.execute(
-                "SELECT count(*) FROM read_parquet(?)", [path]
-            ).fetchone()[0]
+            # Write to a temp name and rename: a crash mid-COPY must
+            # not leave a truncated .parquet in the final location,
+            # where it would poison every cold read over that range.
+            tmp_path = path + ".tmp"
+            try:
+                duckdb_conn.execute(
+                    "COPY _fm_compact TO '%s' (FORMAT PARQUET, "
+                    "COMPRESSION ZSTD)" % tmp_path.replace("'", "''"))
+                count = duckdb_conn.execute(
+                    "SELECT count(*) FROM read_parquet(?)", [tmp_path]
+                ).fetchone()[0]
+                if int(count) != len(group):
+                    raise IOError(
+                        "parquet readback %d != group %d for %s/%s"
+                        % (count, len(group), date, klass))
+                with open(tmp_path, "rb") as fh:
+                    os.fsync(fh.fileno())
+                os.replace(tmp_path, path)
+                dir_fd = os.open(part_dir, os.O_RDONLY)
+                try:
+                    os.fsync(dir_fd)
+                finally:
+                    os.close(dir_fd)
+            except Exception:
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+                raise
             report["files"].append(path)
             report["rows_written"] += int(count)
-        report["verified"] = report["rows_written"] == report["rows_kept"]
+        report["verified"] = (
+            report["rows_written"] == report["rows_kept"]
+            and report["rows_dropped_invalid"] == 0)
         report["ok"] = report["verified"]
         if not report["verified"]:
-            report["error"] = "row count mismatch: wrote %d of %d" % (
-                report["rows_written"], report["rows_kept"])
+            report["error"] = (
+                "row count mismatch: wrote %d of %d kept, "
+                "%d invalid source rows" % (
+                    report["rows_written"], report["rows_kept"],
+                    report["rows_dropped_invalid"]))
     except Exception as exc:
         report["error"] = "%s: %s" % (type(exc).__name__, exc)
     finally:
@@ -625,7 +702,15 @@ def drop_partition_sql(dates, verified=False, table="positions",
         raise ValueError("invalid table name: %r" % (table,))
     if not verified:
         return []
-    valid = sorted({d for d in (dates or ()) if _DATE_RE.match(str(d))})
+    def _real_date(d):
+        if not _DATE_RE.match(str(d)):
+            return False
+        try:
+            datetime.strptime(str(d), "%Y-%m-%d")
+            return True
+        except ValueError:
+            return False
+    valid = sorted({str(d) for d in (dates or ()) if _real_date(d)})
     if not valid:
         return []
     verb = "DETACH" if detach else "DROP"
@@ -700,6 +785,8 @@ def cold_history(cold_dir, start, end, bbox=None, hex=None, klass=None,
                  limit=100000):
     """Cold positions in [start, end] (epoch), oldest first.
     Optional bbox / hex / class filters. [] when unavailable."""
+    if not _finite(start) or not _finite(end):
+        return []
     params = [float(start), float(end)]
     sql = ("SELECT ts, hex, lat, lon, alt, gs, track, baro_rate, squawk,"
            " flight, type, class, military, source, receiver"
@@ -725,6 +812,8 @@ def cold_playback(cold_dir, start, end, bbox=None, limit=200000):
 def cold_heatmap(cold_dir, start, end, cell_deg=0.1, bbox=None,
                  klass=None):
     """Aggregated [{lat, lon, count}] at cell centers."""
+    if not _finite(start) or not _finite(end):
+        return []
     cell = float(cell_deg) if _finite(cell_deg) and cell_deg > 0 else 0.1
     sql = ("SELECT floor(lat / ?) * ? + ? / 2 AS lat,"
            " floor(lon / ?) * ? + ? / 2 AS lon, count(*) AS count"
@@ -785,15 +874,19 @@ def routed_history(start, end, hot_fn=None, cold_fn=None, now=None,
     router dictates (either may be None or raise -> treated as
     empty) and merge. Returns (rows, route_dict)."""
     route = route_sources(start, end, now, hot_retention_days)
+    cutoff = route["hot_cutoff"]
     hot_rows, cold_rows = [], []
+    # Clamp each layer to its side of the cutoff: querying both
+    # over the full range wasted the LIMIT on the wrong layer and
+    # could slice recent hot points away after the merge.
     if route["cold"] and cold_fn is not None:
         try:
-            cold_rows = cold_fn(start, end) or []
+            cold_rows = cold_fn(start, min(end, cutoff)) or []
         except Exception:
             cold_rows = []
     if route["hot"] and hot_fn is not None:
         try:
-            hot_rows = hot_fn(start, end) or []
+            hot_rows = hot_fn(max(start, cutoff), end) or []
         except Exception:
             hot_rows = []
     return merge_hot_cold(hot_rows, cold_rows), route
@@ -874,26 +967,86 @@ CREATE INDEX IF NOT EXISTS idx_sightings_last_seen
     ON sightings (last_seen DESC);
 """
 
+def _remove_quietly(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
 _REGISTRY_COLUMNS = ("registration", "type", "operator", "category",
                      "military", "plane_alert", "watchlist",
                      "first_seen", "last_seen", "sightings", "notes")
 
 
-def _geojson_geometry_text(geojson):
-    """GeoJSON dict/str (Geometry or Feature) -> geometry JSON text,
-    or None when it is not a usable Polygon/MultiPolygon."""
+def _segments_cross(a, b, c, d):
+    def orient(p, q, r):
+        v = (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+        return 0 if abs(v) < 1e-12 else (1 if v > 0 else -1)
+    return (orient(a, b, c) * orient(a, b, d) < 0
+            and orient(c, d, a) * orient(c, d, b) < 0)
+
+
+def polygon_problem(geojson):
+    """None when `geojson` is a storable Polygon, else a short reason.
+    Checks structure, coordinate ranges, ring closure/size, and
+    self-intersection (bowtie) of every ring -- PostGIS geometry
+    typmods do none of this, and a stored bowtie makes the Python
+    tracker and PostGIS disagree about inside/outside."""
     try:
         obj = json.loads(geojson) if isinstance(geojson, str) else geojson
     except (TypeError, ValueError):
-        return None
+        return "not JSON"
     if not isinstance(obj, dict):
-        return None
+        return "not an object"
     if obj.get("type") == "Feature":
         obj = obj.get("geometry") or {}
     if obj.get("type") != "Polygon":
+        return "type must be Polygon"
+    rings = obj.get("coordinates")
+    if not isinstance(rings, list) or not rings:
+        return "coordinates must be a non-empty list of rings"
+    total = 0
+    for ring in rings:
+        if not isinstance(ring, list) or len(ring) < 4:
+            return "each ring needs at least 4 positions"
+        total += len(ring)
+        if total > 2000:
+            # Self-intersection check is O(n^2); cap keeps a
+            # hostile 262KB body from hanging the handler.
+            return "polygon too large (max 2000 positions)"
+        pts = []
+        for pos in ring:
+            if (not isinstance(pos, (list, tuple)) or len(pos) < 2
+                    or not _finite(pos[0]) or not _finite(pos[1])):
+                return "positions must be [lon, lat] numbers"
+            if abs(pos[0]) > 180 or abs(pos[1]) > 90:
+                return "lon/lat out of range"
+            pts.append((float(pos[0]), float(pos[1])))
+        if pts[0] != pts[-1]:
+            return "rings must be closed (first == last position)"
+        body = pts[:-1]
+        if len(set(body)) < 3:
+            return "ring needs at least 3 distinct vertices"
+        n = len(body)
+        for i in range(n):
+            for j in range(i + 2, n):
+                if i == 0 and j == n - 1:
+                    continue        # adjacent via the closing vertex
+                if _segments_cross(body[i], body[(i + 1) % n],
+                                   body[j], body[(j + 1) % n]):
+                    return "ring self-intersects"
+    return None
+
+
+def _geojson_geometry_text(geojson):
+    """GeoJSON dict/str (Geometry or Feature) -> geometry JSON text,
+    or None when polygon_problem() rejects it."""
+    if polygon_problem(geojson) is not None:
         return None
-    if not obj.get("coordinates"):
-        return None
+    obj = json.loads(geojson) if isinstance(geojson, str) else geojson
+    if obj.get("type") == "Feature":
+        obj = obj.get("geometry") or {}
     return json.dumps(obj)
 
 
@@ -914,6 +1067,9 @@ class PGStore:
         self._lock = threading.Lock()
         self._last_error = ""
         self._schema_ready = False
+        self._connect_failed_at = 0.0   # negative-cache backoff
+        self._in_ensure = False
+        self._ensure_failed_at = 0.0
 
     @staticmethod
     def available():
@@ -931,8 +1087,11 @@ class PGStore:
             self._drop_conn()
 
     def _drop_conn(self):
+        # _schema_ready intentionally survives: the schema lives in
+        # the database, not the connection. Resetting it here made
+        # /api/geofences report "unavailable" forever after one
+        # disconnect, with nothing ever re-ensuring.
         conn, self._conn = self._conn, None
-        self._schema_ready = False
         if conn is not None:
             try:
                 conn.close()
@@ -945,30 +1104,65 @@ class PGStore:
         if not self.dsn and self._connect_factory is None:
             self._last_error = "POSTGRES_DSN not configured"
             return None
+        # Negative cache: with PG down, every event insert used to
+        # pay a full connect timeout in the recorder thread. Fail
+        # fast for a few seconds between real attempts.
+        if time.time() - self._connect_failed_at < 10:
+            return None
         try:
             if self._connect_factory is not None:
                 self._conn = self._connect_factory(self.dsn)
             else:
                 import psycopg
-                self._conn = psycopg.connect(self.dsn, connect_timeout=5)
+                self._conn = psycopg.connect(
+                    self.dsn, connect_timeout=5,
+                    options="-c statement_timeout=15000")
             self._last_error = ""
+            self._connect_failed_at = 0.0
         except Exception as exc:
             self._conn = None
+            self._connect_failed_at = time.time()
             self._last_error = "%s: %s" % (type(exc).__name__, exc)
         return self._conn
 
     def _execute(self, sql, params=(), fetch="none"):
-        """Run one statement; fetch: none|one|all -> row dict/list.
-        Returns None (or [] for fetch=all) on any failure."""
+        """Run one statement; fetch: none|one|all|rowcount.
+        Returns None (or [] for fetch=all) on any failure.
+        Ensures the schema first when it has never succeeded (PG
+        down at startup used to mean tables were never created
+        until a restart), and retries once on a fresh connection
+        when a pre-existing connection turns out to be dead."""
         empty = [] if fetch == "all" else None
         with self._lock:
+            if (not self._schema_ready and not self._in_ensure
+                    and time.time() - self._ensure_failed_at >= 60):
+                self._in_ensure = True
+                try:
+                    self._schema_ready = self._execute_locked(
+                        POSTGRES_SCHEMA_SQL, (), "none") is True
+                finally:
+                    self._in_ensure = False
+                if not self._schema_ready:
+                    self._ensure_failed_at = time.time()
+                    # Still try the statement: tables may already
+                    # exist even if CREATE EXTENSION is denied
+                    # (external PG, non-superuser). Retrying the
+                    # DDL on every event would stall the recorder.
+            return self._execute_locked(sql, params, fetch)
+
+    def _execute_locked(self, sql, params, fetch):
+        empty = [] if fetch == "all" else None
+        for attempt in (0, 1):
             conn = self._connect()
             if conn is None:
                 return empty
+            had_conn = attempt == 0 and self._conn is conn
             try:
                 with conn.cursor() as cur:
                     cur.execute(sql, params)
-                    if fetch == "none" or cur.description is None:
+                    if fetch == "rowcount":
+                        result = cur.rowcount
+                    elif fetch == "none" or cur.description is None:
                         result = True if fetch == "none" else empty
                     else:
                         cols = [d[0] for d in cur.description]
@@ -984,13 +1178,23 @@ class PGStore:
                     conn.rollback()
                 except Exception:
                     self._drop_conn()
+                    if had_conn:
+                        continue    # dead conn: retry once fresh
                 return empty
+        return empty
 
     def ensure_schema(self):
-        """Idempotent CREATE EXTENSION/TABLE/INDEX. True on success."""
-        ok = self._execute(POSTGRES_SCHEMA_SQL) is True
-        self._schema_ready = ok
-        return ok
+        """Idempotent CREATE EXTENSION/TABLE/INDEX. True on success.
+        Also runs automatically before the first real statement."""
+        with self._lock:
+            self._in_ensure = True
+            try:
+                ok = self._execute_locked(
+                    POSTGRES_SCHEMA_SQL, (), "none") is True
+            finally:
+                self._in_ensure = False
+            self._schema_ready = ok
+            return ok
 
     # -- registry / sightings ------------------------------------------
     def upsert_registry(self, hex, **fields):
@@ -1033,8 +1237,12 @@ class PGStore:
                " sighting_count = sightings.sighting_count + 1,"
                " last_lat = EXCLUDED.last_lat,"
                " last_lon = EXCLUDED.last_lon")
+        lat_n = _num(lat) if _num(lat) is not None \
+            and abs(_num(lat)) <= 90 else None
+        lon_n = _num(lon) if _num(lon) is not None \
+            and abs(_num(lon)) <= 180 else None
         return self._execute(
-            sql, (hex_id, when, when, _num(lat), _num(lon))) is True
+            sql, (hex_id, when, when, lat_n, lon_n)) is True
 
     # -- geofences ------------------------------------------------------
     def create_geofence(self, name, geojson, alert_rules=None,
@@ -1045,12 +1253,15 @@ class PGStore:
         geom_text = _geojson_geometry_text(geojson)
         if geom_text is None or not _clean_str(name, 128):
             return None
+        if alert_rules is not None and not isinstance(alert_rules, dict):
+            return None
         row = self._execute(
             "INSERT INTO geofences (name, geom, alert_rules, enabled)"
             " VALUES (%s, ST_SetSRID(ST_GeomFromGeoJSON(%s), 4326),"
             " %s::jsonb, %s) RETURNING id",
             (_clean_str(name, 128), geom_text,
-             json.dumps(alert_rules or {}), bool(enabled)), fetch="one")
+             json.dumps(alert_rules or {}, default=str),
+             bool(enabled)), fetch="one")
         return row["id"] if row else None
 
     def list_geofences(self, enabled_only=False):
@@ -1059,13 +1270,21 @@ class PGStore:
                " FROM geofences")
         if enabled_only:
             sql += " WHERE enabled"
-        return self._execute(sql + " ORDER BY id", fetch="all")
+        rows = self._execute(sql + " ORDER BY id", fetch="all")
+        for row in rows:
+            for key in ("created_at", "updated_at"):
+                row[key] = _ts_value(row.get(key))
+        return rows
 
     def get_geofence(self, geofence_id):
-        return self._execute(
+        row = self._execute(
             "SELECT id, name, ST_AsGeoJSON(geom)::jsonb AS geojson,"
             " alert_rules, enabled, created_at, updated_at"
             " FROM geofences WHERE id = %s", (geofence_id,), fetch="one")
+        if row:
+            for key in ("created_at", "updated_at"):
+                row[key] = _ts_value(row.get(key))
+        return row
 
     def update_geofence(self, geofence_id, name=None, geojson=None,
                         alert_rules=None, enabled=None):
@@ -1080,21 +1299,28 @@ class PGStore:
             sets.append("geom = ST_SetSRID(ST_GeomFromGeoJSON(%s), 4326)")
             params.append(geom_text)
         if alert_rules is not None:
+            if not isinstance(alert_rules, dict):
+                return False
             sets.append("alert_rules = %s::jsonb")
-            params.append(json.dumps(alert_rules))
+            params.append(json.dumps(alert_rules, default=str))
         if enabled is not None:
             sets.append("enabled = %s")
-            params.append(bool(enabled))
+            params.append(enabled if isinstance(enabled, bool)
+                          else str(enabled).lower()
+                          in ("1", "true", "yes", "on"))
         if not sets:
             return False
         sql = ("UPDATE geofences SET %s, updated_at = now() WHERE id = %s"
                % (", ".join(sets), "%s"))
-        return self._execute(sql, tuple(params + [geofence_id])) is True
+        # Rowcount, not just success: updating a nonexistent id
+        # used to report True (PUT to a deleted fence said "saved").
+        return (self._execute(sql, tuple(params + [geofence_id]),
+                              fetch="rowcount") or 0) > 0
 
     def delete_geofence(self, geofence_id):
-        return self._execute(
+        return (self._execute(
             "DELETE FROM geofences WHERE id = %s",
-            (geofence_id,)) is True
+            (geofence_id,), fetch="rowcount") or 0) > 0
 
     # -- events ---------------------------------------------------------
     def insert_event(self, kind, hex=None, ts=None, geofence_id=None,
@@ -1106,13 +1332,17 @@ class PGStore:
         when = datetime.fromtimestamp(
             _ts_value(ts) or time.time(), timezone.utc)
         lat_n, lon_n = _num(lat), _num(lon)
+        if lat_n is not None and abs(lat_n) > 90:
+            lat_n = None
+        if lon_n is not None and abs(lon_n) > 180:
+            lon_n = None
         geom_sql = ("ST_SetSRID(ST_MakePoint(%s, %s), 4326)"
                     if lat_n is not None and lon_n is not None else "NULL")
         params = [when, _clean_str(hex, 16).lower() or None,
                   _clean_str(kind, 64), geofence_id, lat_n, lon_n]
         if lat_n is not None and lon_n is not None:
             params.extend([lon_n, lat_n])
-        params.append(json.dumps(details or {}))
+        params.append(json.dumps(details or {}, default=str))
         row = self._execute(
             "INSERT INTO events (ts, hex, kind, geofence_id, lat, lon,"
             " geom, details) VALUES (%s, %s, %s, %s, %s, %s, "
@@ -1156,17 +1386,31 @@ class PGStore:
             params.append(geofence_id)
         if bbox:
             min_lat, min_lon, max_lat, max_lon = bbox
-            clauses.append(
-                "geom IS NOT NULL AND ST_Intersects(geom,"
-                " ST_MakeEnvelope(%s, %s, %s, %s, 4326))")
-            params.extend([min_lon, min_lat, max_lon, max_lat])
+            if min_lon <= max_lon:
+                clauses.append(
+                    "geom IS NOT NULL AND ST_Intersects(geom,"
+                    " ST_MakeEnvelope(%s, %s, %s, %s, 4326))")
+                params.extend([min_lon, min_lat, max_lon, max_lat])
+            else:   # crosses the antimeridian: two envelopes
+                clauses.append(
+                    "geom IS NOT NULL AND (ST_Intersects(geom,"
+                    " ST_MakeEnvelope(%s, %s, 180, %s, 4326))"
+                    " OR ST_Intersects(geom,"
+                    " ST_MakeEnvelope(-180, %s, %s, %s, 4326)))")
+                params.extend([min_lon, min_lat, max_lat,
+                               min_lat, max_lon, max_lat])
         sql = ("SELECT id, ts, hex, kind, geofence_id, lat, lon, details"
                " FROM events")
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY ts DESC, id DESC LIMIT %s"
         params.append(max(1, int(limit)))
-        return self._execute(sql, tuple(params), fetch="all")
+        rows = self._execute(sql, tuple(params), fetch="all")
+        for row in rows:
+            # psycopg returns TIMESTAMPTZ as datetime; the API
+            # contract is epoch seconds and json.dumps would 502.
+            row["ts"] = _ts_value(row.get("ts"))
+        return rows
 
     def backup(self, dest_path, pg_dump_bin="pg_dump", timeout=300):
         """pg_dump to dest_path. Returns {ok, path, error}; the DSN
@@ -1174,17 +1418,46 @@ class PGStore:
         if not self.dsn:
             return {"ok": False, "path": str(dest_path),
                     "error": "POSTGRES_DSN not configured"}
+        # Parse the DSN so the password goes via PGPASSWORD, not
+        # argv (visible in /proc/<pid>/cmdline). Non-URI DSNs
+        # (keyword form) fall back to a single dbname argument
+        # only when they contain no password=.
+        env = dict(os.environ)
+        if pg_dump_bin == "pg_dump" and os.path.exists(
+                "/usr/lib/postgresql/18/bin/pg_dump"):
+            # Debian pg_wrapper may pick an older client; pg_dump
+            # older than the server major refuses to dump.
+            pg_dump_bin = "/usr/lib/postgresql/18/bin/pg_dump"
+        args = [pg_dump_bin, "--no-password", "-f", str(dest_path)]
+        parsed = urllib.parse.urlparse(self.dsn)
+        if parsed.scheme in ("postgres", "postgresql"):
+            if parsed.hostname:
+                args += ["-h", parsed.hostname]
+            if parsed.port:
+                args += ["-p", str(parsed.port)]
+            if parsed.username:
+                args += ["-U", urllib.parse.unquote(parsed.username)]
+            if parsed.password:
+                env["PGPASSWORD"] = urllib.parse.unquote(parsed.password)
+            args.append(urllib.parse.unquote(
+                parsed.path.lstrip("/")) or "postgres")
+        elif "password" in self.dsn:
+            return {"ok": False, "path": str(dest_path),
+                    "error": "keyword DSN with password not supported "
+                             "for backup; use a postgresql:// DSN"}
+        else:
+            args.append(self.dsn)
         try:
             parent = os.path.dirname(os.path.abspath(str(dest_path)))
             os.makedirs(parent, exist_ok=True)
-            proc = subprocess.run(
-                [pg_dump_bin, "--no-password", "-f", str(dest_path),
-                 self.dsn],
-                capture_output=True, text=True, timeout=timeout)
+            proc = subprocess.run(args, capture_output=True, text=True,
+                                  timeout=timeout, env=env)
         except Exception as exc:
+            _remove_quietly(dest_path)
             return {"ok": False, "path": str(dest_path),
                     "error": "%s: %s" % (type(exc).__name__, exc)}
         if proc.returncode != 0:
+            _remove_quietly(dest_path)   # no partial dump left behind
             return {"ok": False, "path": str(dest_path),
                     "error": (proc.stderr or "pg_dump failed").strip()[:500]}
         return {"ok": True, "path": str(dest_path), "error": ""}
@@ -1307,6 +1580,10 @@ def _rules_match(rules, row):
     excluded = rules.get("exclude_classes")
     if excluded and klass in {str(c).lower() for c in excluded}:
         return False
+    flags = rules.get("flags")
+    if flags and not (set(str(f).lower() for f in flags)
+                      & set(row.get("flags") or ())):
+        return False
     if rules.get("military_only") and not row["military"]:
         return False
     if rules.get("flagged_only") and not (
@@ -1320,7 +1597,7 @@ def _rules_match(rules, row):
 
 class GeofenceTracker:
     """Live entry/exit detection in pure Python (works with Postgres
-    down; the caller queues/persists the emitted event dicts).
+    down; the caller persists the emitted event dicts best-effort).
 
     Fence dicts: {id, name, geojson (or polygons), alert_rules,
     enabled}. State is per (fence_id, hex) inside/outside plus a
@@ -1387,8 +1664,20 @@ class GeofenceTracker:
         class, military, flight, details:{}} ready for
         PGStore.insert_event_dict()."""
         events = []
-        rows = [r for r in (normalize_record(p) for p in positions or ())
-                if r is not None]
+        rows = []
+        for p in positions or ():
+            row = normalize_record(p, ts=now) if isinstance(p, dict) \
+                and p.get("ts") is None and p.get("_pos_time") is None \
+                else normalize_record(p)
+            if row is None:
+                continue
+            if isinstance(p, dict):
+                # normalize_record drops these; alert rules need them.
+                row["flags"] = [str(f).lower() for f in
+                                (p.get("flags") or ())]
+                if p.get("squawk") is not None:
+                    row["squawk"] = _clean_str(str(p["squawk"]), 8)
+            rows.append(row)
         latest = max([r["ts"] for r in rows], default=None)
         self.prune(now if now is not None else latest)
         for row in rows:

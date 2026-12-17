@@ -14,3 +14,5 @@ data/questdb/*
 data/postgres/*
 data/cold/*
 !data/cold/.gitkeep
+!data/questdb/.gitkeep
+!data/postgres/.gitkeep

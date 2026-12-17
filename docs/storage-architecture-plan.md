@@ -102,7 +102,10 @@ Status: infra done 2026-12-16 (schema code with storage layer).
 
 ### Phase 1 — hot ingest
 
-Status: implementation in progress (coordinator to finalize).
+Status: implemented 2026-12-16; audit fixes applied locally
+the same day (see README "Storage architecture" for shipped
+behaviour). Live QuestDB/PostGIS/Docker verification pending
+first rebuild on the server.
 
 - Recorder writes ILP to QuestDB; SQLite recorder continues in
   parallel.
@@ -113,17 +116,25 @@ Status: implementation in progress (coordinator to finalize).
 
 ### Phase 2 — cold compaction + read routing
 
-Status: implementation in progress (coordinator to finalize).
+Status: implemented 2026-12-16; audit fixes applied locally
+the same day (see README "Storage architecture" for shipped
+behaviour). Live QuestDB/PostGIS/Docker verification pending
+first rebuild on the server.
 
 - Scheduled job exports QuestDB partitions older than
   `HOT_RETENTION_DAYS` to Parquet (partitioned `date=/class=`),
   verifies row counts, drops hot partitions.
-- DuckDB read path for history/heatmap/playback beyond the hot
-  window; query router merges hot + cold results.
+- DuckDB read path for history/playback beyond the hot window;
+  query router merges hot + cold results. (Heatmap, per-aircraft
+  track and CSV export remain SQLite as shipped; routing them is
+  future work, not a silent gap in the README.)
 
 ### Phase 3 — reference/spatial
 
-Status: implementation in progress (coordinator to finalize).
+Status: implemented 2026-12-16; audit fixes applied locally
+the same day (see README "Storage architecture" for shipped
+behaviour). Live QuestDB/PostGIS/Docker verification pending
+first rebuild on the server.
 
 - Postgres schema: registry, airports, geofences, events.
 - Detector writes events (interesting, pass, emergency,
@@ -132,7 +143,10 @@ Status: implementation in progress (coordinator to finalize).
 
 ### Phase 4 — cutover
 
-Status: implementation in progress (coordinator to finalize).
+Status: implemented 2026-12-16; audit fixes applied locally
+the same day (see README "Storage architecture" for shipped
+behaviour). Live QuestDB/PostGIS/Docker verification pending
+first rebuild on the server.
 
 - Flip reads to the new stack behind an env flag; soak.
 - Retire SQLite history, keeping a fallback flag for one release.

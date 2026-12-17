@@ -64,10 +64,12 @@ class IlpTest(unittest.TestCase):
         lines = storage.format_ilp([rec(
             ts=BASE_TS + 0.5, alt_baro=10000, gs=250, squawk="1200",
             flight="UAL123", t="B738", cls="passenger")])
+        # type/receiver are SYMBOL columns: tags, not string fields
         self.assertEqual(lines, [
-            "positions,hex=abc123,class=passenger,source=local "
+            "positions,hex=abc123,class=passenger,source=local,"
+            "type=B738 "
             "lat=40.0,lon=-74.0,alt=10000.0,gs=250.0,military=f,"
-            'squawk="1200",flight="UAL123",type="B738" '
+            'squawk="1200",flight="UAL123" '
             "1700000000500000000"])
 
     def test_escaping(self):
@@ -342,6 +344,7 @@ class FakeCursor:
         self.conn = conn
         self.description = None
         self._rows = []
+        self.rowcount = 1
 
     def __enter__(self):
         return self
@@ -526,6 +529,116 @@ class ColdParquetTest(unittest.TestCase):
                 cold, BASE_TS, BASE_TS + 60), [])
             self.assertEqual(storage.cold_heatmap(
                 os.path.join(cold, "nope"), BASE_TS, BASE_TS + 60), [])
+
+
+class AuditRegressionTest(unittest.TestCase):
+    """2026-12-16 storage audit fixes."""
+
+    def test_config_clamps_negative_retention(self):
+        cfg = storage.StorageConfig.from_env(
+            {"HOT_RETENTION_DAYS": "-1",
+             "COLD_CIVIL_DOWNSAMPLE_S": "-5"})
+        self.assertEqual(cfg.hot_retention_days, 14)
+        self.assertEqual(cfg.cold_civil_downsample_s, 60)
+
+    def test_compact_all_invalid_not_verified(self):
+        with tempfile.TemporaryDirectory() as cold:
+            report = storage.compact_to_parquet(
+                [{"hex": "abc123", "lat": 999, "lon": 0,
+                  "_pos_time": BASE_TS}], cold)
+            self.assertFalse(report["verified"])
+            self.assertEqual(report["rows_dropped_invalid"], 1)
+            self.assertEqual(report["files"], [])
+
+    def test_drop_partition_real_dates_only(self):
+        self.assertEqual(storage.drop_partition_sql(
+            ["2026-99-99"], verified=True), [])
+
+    def test_polygon_problem(self):
+        bowtie = {"type": "Polygon", "coordinates":
+                  [[[0, 0], [2, 2], [2, 0], [0, 2], [0, 0]]]}
+        self.assertIn("self-intersects",
+                      storage.polygon_problem(bowtie))
+        self.assertIsNotNone(storage.polygon_problem(
+            {"type": "Polygon", "coordinates":
+             [[[999, 999], [1000, 999], [1000, 1000], [999, 999]]]}))
+        self.assertIsNotNone(storage.polygon_problem(
+            {"type": "Polygon", "coordinates": ["junk"]}))
+        self.assertIsNone(storage.polygon_problem(SQUARE))
+
+    def test_tracker_positions_without_ts_and_flags_rule(self):
+        tracker = storage.GeofenceTracker([
+            {"id": 1, "name": "mil", "geojson": SQUARE,
+             "alert_rules": {"flags": ["military"]}}])
+        # app-shaped positions: no ts, flags list (was dead: every
+        # position dropped by normalize_record)
+        pos = {"hex": "abc123", "lat": 40.0, "lon": -74.0,
+               "class": "passenger", "flags": [],
+               "military": False}
+        self.assertEqual(tracker.update([pos], now=BASE_TS), [])
+        pos2 = dict(pos, hex="def456", flags=["military"],
+                    military=True)
+        events = tracker.update([pos2], now=BASE_TS)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["kind"], "geofence_entry")
+
+    def test_pg_auto_ensure_and_rowcount(self):
+        conn = FakeConn()
+        store = storage.PGStore("postgresql://x",
+                                connect_factory=lambda dsn: conn)
+        # No explicit ensure_schema: first statement ensures.
+        self.assertTrue(store.upsert_sighting("abc123", ts=BASE_TS))
+        self.assertTrue(store.status()["schema_ready"])
+        self.assertIn("CREATE EXTENSION", conn.calls[0][0])
+        self.assertTrue(store.delete_geofence(1))
+        conn2 = FakeConn()
+        store2 = storage.PGStore("postgresql://x",
+                                 connect_factory=lambda dsn: conn2)
+        store2.ensure_schema()
+        # rowcount 0 -> False (nonexistent id)
+        orig = FakeCursor.execute
+        def zero(self, sql, params=()):
+            orig(self, sql, params)
+            self.rowcount = 0
+        FakeCursor.execute = zero
+        try:
+            self.assertFalse(store2.update_geofence(999, name="x"))
+            self.assertFalse(store2.delete_geofence(999))
+        finally:
+            FakeCursor.execute = orig
+
+    def test_pg_events_epoch_ts(self):
+        from datetime import datetime, timezone
+        conn = FakeConn()
+        store = storage.PGStore("postgresql://x",
+                                connect_factory=lambda dsn: conn)
+        store.ensure_schema()
+        orig = FakeCursor.execute
+        def with_ts(self, sql, params=()):
+            orig(self, sql, params)
+            if "FROM events" in sql:
+                self.description = [("id",), ("ts",)]
+                self._rows = [(1, datetime.fromtimestamp(
+                    BASE_TS, timezone.utc))]
+        FakeCursor.execute = with_ts
+        try:
+            rows = store.query_events()
+        finally:
+            FakeCursor.execute = orig
+        self.assertEqual(rows[0]["ts"], BASE_TS)
+        json.dumps(rows)   # must not raise (was /api/events 502)
+
+    def test_routed_history_clamps_ranges(self):
+        now = BASE_TS + 20 * 86400
+        seen = {}
+        storage.routed_history(
+            BASE_TS, now,
+            hot_fn=lambda s, e: seen.setdefault("hot", (s, e)) or [],
+            cold_fn=lambda s, e: seen.setdefault("cold", (s, e)) or [],
+            now=now)
+        cutoff = now - 14 * 86400
+        self.assertEqual(seen["cold"], (BASE_TS, cutoff))
+        self.assertEqual(seen["hot"], (cutoff, now))
 
 
 if __name__ == "__main__":
