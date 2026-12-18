@@ -5621,14 +5621,17 @@ function drawPrediction() {
   }).addTo(predictionLayer);
   /* Horizon times are drawn as text on the cone itself (rotated
      along its centreline), not boxed labels. Flip the text when the
-     heading would render it upside down. Hide labels when the cone
-     is too short on screen to carry them without clutter. */
+     heading would render it upside down. The text is offset
+     perpendicular from the centreline (translateY after the rotate
+     moves along the rotated axis) so it sits beside its horizon
+     dot instead of on top of the dot/dashed line. Hide labels when
+     the cone is too short on screen to carry them without clutter. */
   let rot = ((ac.track - 90) % 360 + 360) % 360;
   if (rot > 90 && rot < 270) rot -= 180;
   const conePx = map.latLngToContainerPoint(origin)
     .distanceTo(map.latLngToContainerPoint(pts[2].p));
   for (const {min, p} of pts) {
-    L.circleMarker(p, {radius: 4, color: "#ff9100", weight: 2,
+    L.circleMarker(p, {radius: 3.5, color: "#ff9100", weight: 2,
       fillColor: "#fff", fillOpacity: 0.9, interactive: false})
       .addTo(predictionLayer);
     if (conePx < 90 || (conePx < 220 && min < 10)) continue;
@@ -5636,7 +5639,8 @@ function drawPrediction() {
       className: "cone-time-icon", iconSize: [64, 16],
       iconAnchor: [32, 8],
       html: '<span class="cone-time" style="transform:rotate(' +
-        rot.toFixed(1) + 'deg)">+' + min + " min</span>"
+        rot.toFixed(1) + 'deg) translateY(-15px)">+' + min +
+        " min</span>"
     })}).addTo(predictionLayer);
   }
 }

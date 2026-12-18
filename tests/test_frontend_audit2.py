@@ -379,6 +379,14 @@ class TestPredictionConeTimeText(unittest.TestCase):
         self.assertIn("L.marker(p, {interactive: false, keyboard: false",
                       cone)
 
+    def test_text_offset_from_horizon_dot(self):
+        # Text sits beside the dot/centreline, not on top of it:
+        # perpendicular offset applied in the rotated frame.
+        cone = HTML[HTML.index("function drawPrediction()"):]
+        cone = cone[:cone.index("/* ----- altitude")]
+        self.assertIn("translateY(-15px)", cone)
+        self.assertIn("radius: 3.5", cone)
+
     def test_clutter_gating_and_zoom_redraw(self):
         self.assertIn("conePx < 90", HTML)
         self.assertIn("conePx < 220 && min < 10", HTML)
