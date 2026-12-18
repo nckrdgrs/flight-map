@@ -4789,9 +4789,14 @@ def _heatmap_points(data):
 
 
 def _routed_heatmap(bbox, frm, to, cell, kind="all",
-                    cap=HEATMAP_DEFAULT_CAP):
-    """Hot+cold aggregated heatmap cells, or None for SQLite
-    fallback (STORAGE_READS off, or a needed layer down)."""
+                    cap=HEATMAP_DEFAULT_CAP, include_cold=False):
+    """Aggregated heatmap cells from routed storage, or None
+    for SQLite fallback (STORAGE_READS off, or a needed layer
+    down). Hot-only by default: cold Parquet is civil-
+    downsampled on compaction, which skews heat intensity, so
+    it is only merged when include_cold is set; the window is
+    then clipped to the hot-retention cutoff and the payload
+    says so (`clipped`, effective_from)."""
     cap = _heatmap_cap(cap)
     cfg = storage_cfg
     if not cfg or not cfg.storage_reads or _storage is None:
@@ -4805,7 +4810,8 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all",
         cells = {}
         truncated = False
         empty_segments = []    # (name, seg_frm, seg_to) with 0 cells
-        if route["cold"] and frm <= min(to, cutoff):
+        if include_cold and route["cold"] \
+                and frm <= min(to, cutoff):
             if not cfg.cold_enable:
                 print("routed heatmap unavailable (cold disabled);"
                       " SQLite fallback", flush=True)
@@ -4867,6 +4873,18 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all",
             merged = merged[:cap]
         merged.sort(key=lambda c: (c["lat"], c["lon"]))
         if not merged and not empty_segments:
+            if not include_cold and to < cutoff:
+                # Whole window predates hot retention: hot-only
+                # means empty + clipped note, never a silent
+                # SQLite fallback to older sampled data.
+                return {"cell": cell, "kind": kind, "cells": [],
+                        "truncated": False, "cap": cap,
+                        "source": "storage", "scope": "hot",
+                        "include_cold": False, "clipped": True,
+                        "requested_from": frm, "requested_to": to,
+                        "effective_from": cutoff,
+                        "effective_to": to,
+                        "route": {"hot": False, "cold": False}}
             return None  # no segment actually ran
         if history is not None and history.enabled:
             # Empty storage must not mask SQLite -- including one
@@ -4878,11 +4896,20 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all",
                           "SQLite has rows; SQLite fallback"
                           % name, flush=True)
                     return None
+        clipped = not include_cold and frm < cutoff
         return {"cell": cell, "kind": kind, "cells": merged,
                 "truncated": truncated, "cap": cap,
                 "source": "storage",
+                "scope": "hot+cold" if include_cold else "hot",
+                "include_cold": bool(include_cold),
+                "clipped": clipped,
+                "requested_from": frm, "requested_to": to,
+                "effective_from": max(frm, cutoff)
+                if clipped else frm,
+                "effective_to": to,
                 "route": {"hot": route["hot"],
-                          "cold": route["cold"]}}
+                          "cold": bool(include_cold
+                                       and route["cold"])}}
     except Exception as exc:
         print("routed heatmap failed, SQLite fallback: %s" % exc,
               flush=True)
@@ -4923,7 +4950,7 @@ def _merge_heat_cells(cells, cell, cap):
 
 
 def _heatmap_payload(bbox, frm, to, kind="all",
-                     cap=HEATMAP_DEFAULT_CAP):
+                     cap=HEATMAP_DEFAULT_CAP, include_cold=False):
     """Adaptive fine-grained heatmap payload (points added).
 
     Aggregation starts at HEATMAP_FINE_CELL at every zoom. The
@@ -4942,18 +4969,33 @@ def _heatmap_payload(bbox, frm, to, kind="all",
     cell = HEATMAP_FINE_CELL
     while True:
         routed = _routed_heatmap(bbox, frm, to, cell, kind,
-                                 fetch_cap)
+                                 fetch_cap,
+                                 include_cold=include_cold)
         if routed is not None:
             data = routed
         elif history is None or not history.enabled:
             data = {"cell": cell, "kind": kind, "cells": [],
                     "truncated": False, "cap": cap,
-                    "source": "sqlite",
+                    "source": "sqlite", "scope": "sqlite",
+                    "include_cold": bool(include_cold),
+                    "clipped": False,
+                    "requested_from": frm, "requested_to": to,
+                    "effective_from": frm, "effective_to": to,
                     "error": "history disabled"}
         else:
             data = history.heatmap(bbox, frm, to, cell, kind,
                                    fetch_cap)
+            # STORAGE_READS off (or routed layer down): SQLite
+            # sampled history is the only source, so the cold
+            # toggle has no effect -- scope says so honestly.
             data["source"] = "sqlite"
+            data["scope"] = "sqlite"
+            data["include_cold"] = bool(include_cold)
+            data["clipped"] = False
+            data["requested_from"] = frm
+            data["requested_to"] = to
+            data["effective_from"] = frm
+            data["effective_to"] = to
         cells = data.get("cells") or []
         if not data.get("truncated"):
             truncated = False
@@ -8281,8 +8323,14 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("kind")
             cap = _heatmap_cap(qs.get(
                 "cap", [str(HEATMAP_DEFAULT_CAP)])[0])
+            cold_raw = qs.get("cold", ["0"])[0].lower()
+            if cold_raw not in ("0", "1", "true", "false",
+                                "yes", "no", "on", "off"):
+                raise ValueError("cold")
             self.send_json(_heatmap_payload(
-                parse_bbox(qs), frm, to, kind, cap))
+                parse_bbox(qs), frm, to, kind, cap,
+                include_cold=cold_raw in ("1", "true", "yes",
+                                          "on")))
         elif path.startswith("/api/history/"):
             frm, to = self.time_range(qs)
             hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1])

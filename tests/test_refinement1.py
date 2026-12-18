@@ -326,7 +326,8 @@ class RoutedHistoryTest(unittest.TestCase):
             [{"lat": 40.0, "lon": -74.0, "count": 7},
              {"lat": 41.0, "lon": -74.0, "count": 1}], None)
         out = app._routed_heatmap(None, now - 20 * 86400, now,
-                                  1.0, "military")
+                                  1.0, "military",
+                                  include_cold=True)
         self.assertEqual(out["source"], "storage")
         cells = {(c["lat"], c["lon"]): c["count"]
                  for c in out["cells"]}

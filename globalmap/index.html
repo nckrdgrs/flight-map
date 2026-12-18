@@ -135,6 +135,7 @@
       <label>Heatmap intensity <span class="muted" id="heatIntensityVal">100%</span>
         <input type="range" id="heatIntensity" min="25" max="300" step="5" value="100">
       </label>
+      <label><input type="checkbox" id="heatCold"> Include cold (downsampled) data</label>
       <label>Heatmap point cap <span class="muted" id="heatCapVal">250,000</span>
         <input type="range" id="heatCap" min="1000" max="500000" step="5000" value="250000">
       </label>
@@ -4037,9 +4038,11 @@ async function refreshHeatmap() {
     const cap = $("heatCap")
       ? Math.max(1000, Math.min(500000,
           Number($("heatCap").value) || 250000)) : 250000;
+    const cold = $("heatCold") && $("heatCold").checked;
     const data = await getJSON("/api/heatmap?bbox=" + bboxParam() +
       "&from=" + from + "&to=" + to +
-      "&kind=" + encodeURIComponent(kind) + "&cap=" + cap);
+      "&kind=" + encodeURIComponent(kind) + "&cap=" + cap +
+      "&cold=" + (cold ? "1" : "0"));
     if (seq !== heatSeq || !$("lHeatmap").checked) return;
     $("heatNote").textContent = data.error
       ? "Heatmap unavailable: " + data.error
@@ -4053,9 +4056,21 @@ async function refreshHeatmap() {
             "° to fit the point cap — zoom in or raise " +
             "the cap for finer detail. "
           : "") +
-        (data.source ? "Source: " + (data.source === "storage"
-            ? "QuestDB/Parquet (routed)" : "SQLite history") + "."
-          : "");
+        (data.scope === "hot"
+          ? "Source: QuestDB hot only" +
+            (data.clipped
+              ? " — window clipped to hot retention (enable" +
+                " cold data for older, downsampled history)"
+              : "") + "."
+          : data.scope === "hot+cold"
+            ? "Source: QuestDB hot + Parquet cold" +
+              " (cold is downsampled)."
+            : data.source
+              ? "Source: SQLite history" +
+                (cold ? " (cold toggle has no effect" +
+                        " without routed storage reads)" : "") +
+                "."
+              : "");
     const points = Array.isArray(data.points) ? data.points : [];
     heatLayer.setOptions(heatOptions());
     heatLayer.setLatLngs(points);
@@ -4078,7 +4093,7 @@ $("lHeatmap").addEventListener("change", () => {
   else { heatSeq++; heatQueued = false; clearHeat();
          $("heatNote").textContent = ""; }
 });
-["heatKind"].forEach(id => {
+["heatKind", "heatCold"].forEach(id => {
   const el = $(id);
   if (el) el.addEventListener("change", () => {
     saveState();
@@ -4726,7 +4741,7 @@ const CONTROL_IDS = ["fWatchlist","fWatchlistList","fInteresting","fRare","fType
   "fSquawk","fEmitter","fGround","fAltMin","fAltMax","fGsMin","fGsMax",
   "fVertical","fDistMax","fAgeMax",
   "lTrails","lLabels","lRings","lReceiverMarkers","lTerminator","lMetar",
-  "lHeatmap","heatKind","heatRadius","heatBlur","heatIntensity","heatCap","lCorridors","lPrediction","lGeofences",
+  "lHeatmap","heatKind","heatCold","heatRadius","heatBlur","heatIntensity","heatCap","lCorridors","lPrediction","lGeofences",
   "lPlaneAlertBadges","lWatchlistRing","lInterestingMarkers","lRareMarkers",
   "lColorMode","lLabelMode","lLabelZoom","lTrailLength","lTrailFade",
   "lTrailOpacity","lStaleFade","lLabelDeclutter","lCluster",
@@ -6203,6 +6218,7 @@ function updateUrl() {
       p.set(key, $(id).value);
     flag("lTrails", "trails"); flag("lTerminator", "term");
     flag("lMetar", "metar"); flag("lHeatmap", "heat");
+    flag("heatCold", "heatcold");
     flag("lCorridors", "corr"); flag("lPrediction", "pred");
     flag("lGeofences", "geo");
     flag("lLabels", "labels"); flag("lRings", "rings");
@@ -6252,6 +6268,7 @@ function parseUrlState() {
     if (p.has(key)) controls[id] = String(p.get(key)).slice(0, 80);
   flag("trails", "lTrails"); flag("term", "lTerminator");
   flag("metar", "lMetar"); flag("heat", "lHeatmap");
+  flag("heatcold", "heatCold");
   flag("corr", "lCorridors"); flag("pred", "lPrediction");
   flag("geo", "lGeofences");
   flag("labels", "lLabels"); flag("rings", "lRings");

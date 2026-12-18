@@ -145,7 +145,8 @@ class RoutedPartialEmptyTest(unittest.TestCase):
             [{"lat": 40.0, "lon": -74.0, "count": 3}], None)
         try:
             self.assertIsNone(
-                app._routed_heatmap(None, old - 60, now, 1.0))
+                app._routed_heatmap(None, old - 60, now, 1.0,
+                                    include_cold=True))
         finally:
             (storage.cold_heatmap_result,
              storage.questdb_query_result) = saved
