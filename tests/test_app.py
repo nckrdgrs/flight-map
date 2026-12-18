@@ -299,6 +299,66 @@ class HistoryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             app._heatmap_cap("bogus")
 
+    def _payload(self, cap=20000):
+        old_hist, old_routed = app.history, app._routed_heatmap
+        app.history = self.hist
+        app._routed_heatmap = lambda *a, **k: None
+        try:
+            return app._heatmap_payload(None, 0, 2000, "all", cap)
+        finally:
+            app.history, app._routed_heatmap = old_hist, old_routed
+
+    def _insert_positions(self, coords):
+        rows = [(1000.0, "abc123", lat, lon, 10000, "",
+                 "local", 0, "") for lat, lon in coords]
+        with self.hist._lock:
+            self.hist._conn.executemany(
+                "INSERT INTO positions (ts,hex,lat,lon,alt,flight,"
+                "source,military,squawk) VALUES (?,?,?,?,?,?,?,?,?)",
+                rows)
+            self.hist._conn.commit()
+
+    def test_heatmap_payload_fine_by_default(self):
+        # No detail choice: aggregation is the fine 0.01 cell at
+        # every zoom, so Leaflet.heat blur dominates appearance.
+        self._insert_positions([(40.001, -74.001),
+                                (40.009, -74.009),
+                                (40.011, -74.001)])
+        data = self._payload()
+        self.assertEqual(data["cell"], app.HEATMAP_FINE_CELL)
+        self.assertEqual(data["fine_cell"], 0.01)
+        self.assertFalse(data["adapted"])
+        self.assertFalse(data["truncated"])
+        self.assertEqual(len(data["points"]), 2)
+        self.assertEqual(sum(c["count"] for c in data["cells"]), 3)
+
+    def test_heatmap_payload_merges_down_exactly_to_cap(self):
+        # Complete fine set over the point cap merges into
+        # doubling bins with counts preserved, never truncated.
+        self._insert_positions(
+            [(40.0 + i * 0.01, -74.0) for i in range(100)])
+        data = self._payload(cap=10)
+        self.assertTrue(data["adapted"])
+        self.assertFalse(data["truncated"])
+        self.assertGreater(data["cell"], app.HEATMAP_FINE_CELL)
+        self.assertLessEqual(len(data["cells"]), 10)
+        self.assertEqual(len(data["points"]), len(data["cells"]))
+        self.assertEqual(sum(c["count"] for c in data["cells"]), 100)
+        self.assertEqual(data["cap"], 10)
+
+    def test_heatmap_payload_retries_coarser_when_fetch_truncates(self):
+        # Fine cells beyond even the fetch cap: retry at double
+        # the cell until the set is complete, then merge to cap.
+        self._insert_positions(
+            [(-80.0 + (i // 200) * 0.01, -100.0 + (i % 200) * 0.01)
+             for i in range(25000)])
+        data = self._payload(cap=10)
+        self.assertTrue(data["adapted"])
+        self.assertFalse(data["truncated"])
+        self.assertLessEqual(len(data["cells"]), 10)
+        self.assertEqual(sum(c["count"] for c in data["cells"]),
+                         25000)
+
     def test_snapshot_limit_keeps_military_and_emergency(self):
         import time as _t
         now = _t.time()
@@ -793,10 +853,18 @@ class PhotoImageHttpTest(unittest.TestCase):
         # invalid JSON ({"cell": NaN}) or a 502 from the heatmap.
         for path in ("/api/heatmap?cell=0", "/api/heatmap?cell=nan",
                      "/api/heatmap?cell=-1",
+                     "/api/heatmap?detail=bogus",
                      "/api/aircraft?bbox=nan,nan,nan,nan",
                      "/api/history?from=nan&to=inf"):
             status, _, _ = self._get(path)
             self.assertEqual(status, 400, path)
+        # Legacy cell/detail are accepted but ignored: aggregation
+        # is always fine-grained/adaptive now.
+        import json
+        status, _, body = self._get(
+            "/api/heatmap?cell=0.5&detail=coarse")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["fine_cell"], 0.01)
 
     def test_route_callsign_is_url_quoted_upstream(self):
         seen = []
@@ -971,6 +1039,14 @@ class FrontendPersistenceTest(unittest.TestCase):
         for slider in ("heatRadius", "heatBlur", "heatIntensity",
                        "heatCap"):
             self.assertIn('id="%s"' % slider, self.html)
+        # Detail dropdown removed; server adapts cell to cap and
+        # the note reports adaptation instead of asking for a
+        # coarser detail. Old saved views/share links carrying
+        # heatDetail are ignored (not in CONTROL_IDS, not read).
+        self.assertNotIn('id="heatDetail"', self.html)
+        self.assertNotIn('"heatDetail"', self.html)
+        self.assertIn("data.adapted", self.html)
+        self.assertNotIn("pick a coarser detail", self.html)
 
     def test_heatmap_points_weighted_centres(self):
         data = app._heatmap_points({

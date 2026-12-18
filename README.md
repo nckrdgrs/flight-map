@@ -707,22 +707,29 @@ defaults to `HISTORY_OTHER_INTERVAL_S` (60) kept
 mostly civil traffic and that is what made the database grow.
 Each class can be disabled with `HISTORY_MILITARY_ENABLE=false` /
 `HISTORY_OTHER_ENABLE=false`. This powers playback and the
-heatmap (Leaflet.heat rendering; aggregation cell size adapts to
-zoom, or pick Fine/Medium/Coarse, with radius/blur/intensity/point-cap
+heatmap (Leaflet.heat rendering with radius/blur/intensity/point-cap
 sliders in Layers; filterable to all / military / emergency
 aircraft — emergency
 uses the squawk recorded with each position, so it only covers
 data recorded after that column was added; an aircraft that starts
 squawking an emergency code is recorded immediately and then at the
 faster military interval while it lasts, so short emergencies are
-not lost to the civil sampling interval). At fine detail over a
-wide view the heatmap shows the hottest cells up to the point cap
+not lost to the civil sampling interval). There is no detail
+dropdown: aggregation always starts at a fine 0.01° cell (~1.1 km)
+at every zoom, so Leaflet.heat's radius/blur set the appearance
+instead of cell blocks. The cell only coarsens (doubling, counts
+preserved exactly) when the fine cells cannot fit the point cap
 (default 20,000, adjustable 1,000–100,000 with the Heatmap point
 cap slider in Layers, persisted in the browser; the server clamps
-any request to a hard maximum of 100,000) as weighted Leaflet.heat
-points, intensity log-normalised against the hottest cell, and
-says so under the Layers controls when truncated — zoom in, pick
-a coarser detail, or raise the cap for full coverage. The Leaflet.heat + simpleheat
+any request to a hard maximum of 100,000), and the Layers note
+says when that happened (`adapted`, with the cell size used) or
+when even the coarsest cell truncates to the hottest cells
+(`truncated`) — zoom in or raise the cap for finer/full
+coverage. Points are weighted Leaflet.heat points, intensity
+log-normalised against the hottest cell. Legacy `cell`/`detail`
+query parameters on `/api/heatmap` are accepted (validated) but
+ignored, and old saved views/share links carrying a heatmap
+detail value load fine with it ignored. The Leaflet.heat + simpleheat
 plugin is vendored as `globalmap/leaflet-heat.js` (BSD-2-Clause,
 © Volodymyr Agafonkin; license in the file header), not loaded
 from a CDN. The database runs in WAL mode with SQL-side heatmap
@@ -855,7 +862,8 @@ then update `.env` to match and restart globalmap.
 (`/api/history`, time-bucketed sampling across the whole window
 over the cap; `sampled=0` opts back into oldest-first), heatmap
 (`/api/heatmap`, aggregated per layer and merged, all/military/
-emergency kinds, hottest-20,000-cells truncation flagged),
+emergency kinds, fine 0.01° cells coarsening only to fit the
+point cap, adaptation/truncation flagged),
 per-aircraft history (`/api/history/<hex>`, stride-sampled over
 the cap keeping first/last) and history CSV export
 (`/api/export/history.csv`, capped oldest-first — never silently

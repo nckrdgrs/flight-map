@@ -126,14 +126,6 @@
           <option value="emergency">Emergencies only</option>
         </select>
       </label>
-      <label>Heatmap detail
-        <select id="heatDetail">
-          <option value="auto" selected>Auto (finer as you zoom)</option>
-          <option value="fine">Fine</option>
-          <option value="medium">Medium</option>
-          <option value="coarse">Coarse</option>
-        </select>
-      </label>
       <label>Heatmap radius <span class="muted" id="heatRadiusVal">25 px</span>
         <input type="range" id="heatRadius" min="5" max="60" step="1" value="25">
       </label>
@@ -4076,21 +4068,16 @@ async function refreshHeatmap() {
   const from = playback.active ? playback.from : now - 86400;
   const to = playback.active ? playback.to : now;
   try {
-    const detail = $("heatDetail") ? $("heatDetail").value : "auto";
-    const zoomCells = [[11,0.005],[10,0.01],[9,0.025],[8,0.05],
-                       [7,0.1],[6,0.25],[5,0.5],[0,1.0]];
-    const autoCell = zoomCells.find(([z]) => map.getZoom() >= z)[1];
-    /* Detail = server aggregation cell size; radius/blur/
-       intensity sliders control Leaflet.heat rendering. */
-    const cellSize = detail === "fine" ? 0.01
-      : detail === "medium" ? 0.1
-      : detail === "coarse" ? 0.5 : autoCell;
+    /* No detail dropdown: the server always aggregates at a
+       fine cell (~0.01°) and only coarsens to fit the point
+       cap, reporting `adapted`/`truncated` honestly below.
+       Radius/blur/intensity sliders control rendering. */
     const kind = $("heatKind") ? $("heatKind").value : "all";
     const cap = $("heatCap")
       ? Math.max(1000, Math.min(100000,
           Number($("heatCap").value) || 20000)) : 20000;
     const data = await getJSON("/api/heatmap?bbox=" + bboxParam() +
-      "&from=" + from + "&to=" + to + "&cell=" + cellSize +
+      "&from=" + from + "&to=" + to +
       "&kind=" + encodeURIComponent(kind) + "&cap=" + cap);
     if (seq !== heatSeq || !$("lHeatmap").checked) return;
     $("heatNote").textContent = data.error
@@ -4098,9 +4085,13 @@ async function refreshHeatmap() {
       : (data.truncated
         ? "Showing the hottest " +
           Number(data.cap || cap).toLocaleString() +
-          " cells — zoom in, pick a coarser detail, or raise " +
-          "the point cap for full coverage. "
-        : "") +
+          " cells — zoom in or raise the point cap for " +
+          "full coverage. "
+        : data.adapted
+          ? "Cells coarsened to " + data.cell +
+            "° to fit the point cap — zoom in or raise " +
+            "the cap for finer detail. "
+          : "") +
         (data.source ? "Source: " + (data.source === "storage"
             ? "QuestDB/Parquet (routed)" : "SQLite history") + "."
           : "");
@@ -4129,7 +4120,7 @@ $("lHeatmap").addEventListener("change", () => {
   else { heatSeq++; heatQueued = false; clearHeat();
          $("heatNote").textContent = ""; }
 });
-["heatKind", "heatDetail"].forEach(id => {
+["heatKind"].forEach(id => {
   const el = $(id);
   if (el) el.addEventListener("change", () => {
     saveState();
@@ -4771,7 +4762,7 @@ const CONTROL_IDS = ["fWatchlist","fWatchlistList","fInteresting","fRare","fType
   "fSquawk","fEmitter","fGround","fAltMin","fAltMax","fGsMin","fGsMax",
   "fVertical","fDistMax","fAgeMax",
   "lTrails","lLabels","lRings","lReceiverMarkers","lTerminator","lMetar",
-  "lHeatmap","heatKind","heatDetail","heatRadius","heatBlur","heatIntensity","heatCap","lCorridors","lPrediction","lGeofences",
+  "lHeatmap","heatKind","heatRadius","heatBlur","heatIntensity","heatCap","lCorridors","lPrediction","lGeofences",
   "lPlaneAlertBadges","lWatchlistRing","lInterestingMarkers","lRareMarkers",
   "lColorMode","lLabelMode","lLabelZoom","lTrailLength","lTrailFade",
   "lTrailOpacity","lStaleFade","lLabelDeclutter","lCluster",
@@ -6284,7 +6275,6 @@ function updateUrl() {
     p.set("altmin", $("fAltMin").value);
     p.set("altmax", $("fAltMax").value);
     p.set("heatKind", $("heatKind").value);
-    p.set("heatDetail", $("heatDetail").value);
     const off = SOURCES.filter(s => sourceBoxes[s] && !sourceBoxes[s].checked);
     p.set("srcOff", off.join(","));
     const sel = followHex || selectedHex;
@@ -6335,7 +6325,8 @@ function parseUrlState() {
   if (p.has("altmin")) controls.fAltMin = p.get("altmin");
   if (p.has("altmax")) controls.fAltMax = p.get("altmax");
   if (p.has("heatKind")) controls.heatKind = p.get("heatKind");
-  if (p.has("heatDetail")) controls.heatDetail = p.get("heatDetail");
+  /* legacy heatDetail in old share links is ignored:
+     aggregation is always fine-grained now. */
   const sources = {};
   if (p.has("srcOff")) {
     for (const s of SOURCES) sources[s] = true;

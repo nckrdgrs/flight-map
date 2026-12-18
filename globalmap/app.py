@@ -200,6 +200,12 @@ EXTRA_RECEIVER_POLL_S = _env_float("EXTRA_RECEIVER_POLL_S", 2)
 
 HEATMAP_DEFAULT_CAP = 20000
 HEATMAP_MAX_CAP = 100000  # hard server maximum, whatever UI asks
+# Aggregation always starts at this fine cell (~1.1 km) at every
+# zoom, so Leaflet.heat's radius/blur -- not cell blocks -- set
+# the appearance. The cell only coarsens (doubling) when the
+# fine cells cannot fit the point cap; see _heatmap_payload.
+HEATMAP_FINE_CELL = 0.01
+HEATMAP_MAX_CELL = 5.12  # last doubling step; then truncate
 
 
 def _heatmap_cap(value):
@@ -4912,6 +4918,79 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all",
         return None
 
 
+def _merge_heat_cells(cells, cell, cap):
+    """Merge exact fine cells into doubling coarser bins until
+    they fit cap. Returns (cells, cell). Counts are preserved
+    exactly -- this only runs on a complete (untruncated) cell
+    set, never on a hottest-only subset."""
+    while len(cells) > cap:
+        cell *= 2
+        merged = {}
+        for c in cells:
+            key = (math.floor(float(c["lat"]) / cell) * cell,
+                   math.floor(float(c["lon"]) / cell) * cell)
+            merged[key] = merged.get(key, 0) + int(c["count"])
+        cells = [{"lat": la, "lon": lo, "count": n}
+                 for (la, lo), n in merged.items()]
+    cells.sort(key=lambda c: (c["lat"], c["lon"]))
+    return cells, cell
+
+
+def _heatmap_payload(bbox, frm, to, kind="all",
+                     cap=HEATMAP_DEFAULT_CAP):
+    """Adaptive fine-grained heatmap payload (points added).
+
+    Aggregation starts at HEATMAP_FINE_CELL at every zoom. The
+    fetch cap is larger than the point cap (up to the 100,000
+    hard maximum) so a complete fine cell set that merely
+    exceeds the point cap can be merged down exactly in memory.
+    Only when even the fetch cap truncates -- a huge/dense
+    view -- is the query retried at double the cell size, and
+    so on up to HEATMAP_MAX_CELL; past that the hottest cap
+    cells are returned with truncated=true. `adapted` reports
+    whether the final cell is coarser than fine, so the UI can
+    say so instead of silently showing blockier data.
+    """
+    cap = _heatmap_cap(cap)
+    fetch_cap = min(HEATMAP_MAX_CAP, max(cap * 8, 20000))
+    cell = HEATMAP_FINE_CELL
+    while True:
+        routed = _routed_heatmap(bbox, frm, to, cell, kind,
+                                 fetch_cap)
+        if routed is not None:
+            data = routed
+        elif history is None or not history.enabled:
+            data = {"cell": cell, "kind": kind, "cells": [],
+                    "truncated": False, "cap": cap,
+                    "source": "sqlite",
+                    "error": "history disabled"}
+        else:
+            data = history.heatmap(bbox, frm, to, cell, kind,
+                                   fetch_cap)
+            data["source"] = "sqlite"
+        cells = data.get("cells") or []
+        if not data.get("truncated"):
+            if len(cells) > cap:
+                cells, cell = _merge_heat_cells(cells, cell, cap)
+            data["cells"] = cells
+            data["truncated"] = False
+            break
+        if cell >= HEATMAP_MAX_CELL:
+            # Still truncated at the coarsest cell: hottest cap
+            # cells only, flagged -- never silent.
+            cells = sorted(cells, key=lambda c: -int(c["count"]))
+            data["cells"] = sorted(
+                cells[:cap], key=lambda c: (c["lat"], c["lon"]))
+            data["truncated"] = True
+            break
+        cell = min(HEATMAP_MAX_CELL, cell * 2)
+    data["cell"] = cell
+    data["fine_cell"] = HEATMAP_FINE_CELL
+    data["adapted"] = cell > HEATMAP_FINE_CELL
+    data["cap"] = cap
+    return _heatmap_points(data)
+
+
 def _history_payload(bbox, frm, to, limit, hex_id=None,
                      sampled=False):
     """History points from routed storage when STORAGE_READS is
@@ -8216,29 +8295,25 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_history(qs)
         elif path == "/api/heatmap":
             frm, to = self.time_range(qs)
-            cell = float(qs.get("cell", ["0.5"])[0])
-            if not math.isfinite(cell) or cell <= 0:
-                raise ValueError("cell")
+            # Legacy cell/detail params are accepted (validated)
+            # for compatibility with old links/clients but
+            # ignored: aggregation is always fine-grained and
+            # adapts upward only to fit the point cap (see
+            # _heatmap_payload). There is no detail dropdown.
+            if "cell" in qs:
+                cell = float(qs["cell"][0])
+                if not math.isfinite(cell) or cell <= 0:
+                    raise ValueError("cell")
+            if qs.get("detail", ["auto"])[0] not in (
+                    "auto", "fine", "medium", "coarse"):
+                raise ValueError("detail")
             kind = qs.get("kind", ["all"])[0]
             if kind not in ("all", "military", "emergency"):
                 raise ValueError("kind")
             cap = _heatmap_cap(qs.get(
                 "cap", [str(HEATMAP_DEFAULT_CAP)])[0])
-            routed = _routed_heatmap(parse_bbox(qs), frm, to,
-                                     cell, kind, cap)
-            if routed is not None:
-                self.send_json(_heatmap_points(routed))
-            elif history is None or not history.enabled:
-                self.send_json(_heatmap_points(
-                    {"cell": cell, "kind": kind, "cells": [],
-                     "truncated": False, "cap": cap,
-                     "source": "sqlite",
-                     "error": "history disabled"}))
-            else:
-                data = history.heatmap(parse_bbox(qs), frm, to,
-                                       cell, kind, cap)
-                data["source"] = "sqlite"
-                self.send_json(_heatmap_points(data))
+            self.send_json(_heatmap_payload(
+                parse_bbox(qs), frm, to, kind, cap))
         elif path.startswith("/api/history/"):
             frm, to = self.time_range(qs)
             hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1])
