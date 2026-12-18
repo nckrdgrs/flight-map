@@ -767,8 +767,13 @@ def _cold_query_result(cold_dir, sql_template, params, start, end,
     the glob placeholder's position."""
     if not os.path.isdir(str(cold_dir)):
         return [], "cold dir missing: %s" % cold_dir
-    globs = _cold_globs(cold_dir, start, end)
-    if not any(_glob.glob(g, recursive=True) for g in globs):
+    # DuckDB read_parquet errors if ANY glob in the list matches
+    # no files, and a routed cold segment always spans the
+    # uncompacted cutoff day (no partition yet) -- keep only
+    # globs that match something on disk.
+    globs = [g for g in _cold_globs(cold_dir, start, end)
+             if _glob.glob(g, recursive=True)]
+    if not globs:
         return [], None
     try:
         import duckdb
@@ -1011,10 +1016,20 @@ def merge_hot_cold(hot_rows, cold_rows):
 
 
 def route_sources(start, end, now=None, hot_retention_days=14):
-    """Which layers a [start, end] query must touch."""
+    """Which layers a [start, end] query must touch.
+
+    Routing is decided from the whole-UTC-day floor of the hot
+    cutoff, not the cutoff instant: compaction drops whole days
+    before the cutoff day, so rows in [floor, cutoff) are
+    hot-only. Deciding from the instant made a window ending in
+    that gap cold-only (hot rows silently lost) and a window
+    starting in the gap produce an inverted cold segment.
+    hot_cutoff stays the instant (callers floor it for segment
+    splits); hot_day_cutoff is the floored boundary."""
     cutoff = hot_cutoff_ts(now, hot_retention_days)
-    return {"hot": end >= cutoff, "cold": start < cutoff,
-            "hot_cutoff": cutoff}
+    day_cutoff = cutoff - (cutoff % 86400)
+    return {"hot": end >= day_cutoff, "cold": start < day_cutoff,
+            "hot_cutoff": cutoff, "hot_day_cutoff": day_cutoff}
 
 
 def routed_history(start, end, hot_fn=None, cold_fn=None, now=None,
@@ -1031,14 +1046,18 @@ def routed_history(start, end, hot_fn=None, cold_fn=None, now=None,
     # Clamp each layer to its side of the cutoff: querying both
     # over the full range wasted the LIMIT on the wrong layer and
     # could slice recent hot points away after the merge.
-    if route["cold"] and cold_fn is not None:
+    cold_seg = (start, min(end, cutoff))
+    hot_seg = (max(start, cutoff), end)
+    if route["cold"] and cold_fn is not None \
+            and cold_seg[0] <= cold_seg[1]:
         try:
-            cold_rows = cold_fn(start, min(end, cutoff)) or []
+            cold_rows = cold_fn(*cold_seg) or []
         except Exception:
             cold_rows = []
-    if route["hot"] and hot_fn is not None:
+    if route["hot"] and hot_fn is not None \
+            and hot_seg[0] <= hot_seg[1]:
         try:
-            hot_rows = hot_fn(max(start, cutoff), end) or []
+            hot_rows = hot_fn(*hot_seg) or []
         except Exception:
             hot_rows = []
     return merge_hot_cold(hot_rows, cold_rows), route
@@ -1772,6 +1791,18 @@ def point_in_geofence(lat, lon, geojson_or_polygons):
     return False
 
 
+def _rule_list(value):
+    """alert_rules list fields: a bare string is a one-item list;
+    anything else non-list (int/dict/bool from a hand-edited
+    JSONB) is ignored rather than raising TypeError in the
+    tracker update loop."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, (list, tuple, set)):
+        return list(value)
+    return []
+
+
 def _rules_match(rules, row):
     """Per-fence alert_rules filter. Recognized keys (all optional):
     classes [..] allowlist, exclude_classes [..], military_only bool,
@@ -1785,36 +1816,38 @@ def _rules_match(rules, row):
     # (same semantics as the frontend category filters, where an
     # aircraft carries primary + flag classes). Emergency and
     # plane-alert ride in flags the same way.
+    if not isinstance(rules, dict):
+        return True
     klass_set = {str(row.get("class") or "unknown").lower()}
-    klass_set |= {str(f).lower() for f in (row.get("flags") or ())
+    row_flags = row.get("flags")
+    if not isinstance(row_flags, (list, tuple, set)):
+        row_flags = ()
+    klass_set |= {str(f).lower() for f in row_flags
                   if str(f).lower() in ("military", "emergency",
                                         "plane-alert")}
     if row.get("military"):
         klass_set.add("military")
     if row.get("squawk") in EMERGENCY_SQUAWKS:
         klass_set.add("emergency")
-    classes = rules.get("classes")
-    if isinstance(classes, str):
-        classes = [classes]
+    classes = _rule_list(rules.get("classes"))
     if classes and not (klass_set
                         & {str(c).lower() for c in classes}):
         return False
-    excluded = rules.get("exclude_classes")
+    excluded = _rule_list(rules.get("exclude_classes"))
     if excluded and (klass_set
                      & {str(c).lower() for c in excluded}):
         return False
-    flags = rules.get("flags")
-    if isinstance(flags, str):
-        flags = [flags]
+    flags = _rule_list(rules.get("flags"))
     if flags and not (set(str(f).lower() for f in flags)
-                      & set(row.get("flags") or ())):
+                      & {str(f).lower() for f in row_flags}):
         return False
-    if rules.get("military_only") and not row["military"]:
+    if rules.get("military_only") and not row.get("military"):
         return False
     if rules.get("flagged_only") and not (
-            row["military"] or row["squawk"] in EMERGENCY_SQUAWKS):
+            row.get("military")
+            or row.get("squawk") in EMERGENCY_SQUAWKS):
         return False
-    hexes = rules.get("hexes")
+    hexes = _rule_list(rules.get("hexes"))
     if hexes and row["hex"] not in {str(h).lower() for h in hexes}:
         return False
     return True
@@ -1856,10 +1889,11 @@ class GeofenceTracker:
                 polygons = rings_from_geojson(fence.get("geojson"))
             if not polygons:
                 continue
+            rules = fence.get("alert_rules")
             new[fence_id] = {
                 "name": fence.get("name") or "",
                 "polygons": polygons,
-                "rules": fence.get("alert_rules") or {},
+                "rules": rules if isinstance(rules, dict) else {},
             }
         self._fences = new
         self._inside = {k: v for k, v in self._inside.items()
@@ -1876,11 +1910,17 @@ class GeofenceTracker:
         """Drop state for aircraft unseen for stale_s. Returns the
         number of aircraft pruned."""
         cutoff = (time.time() if now is None else now) - self.stale_s
-        stale = [h for h, seen in self._last_seen.items() if seen < cutoff]
-        for hex_id in stale:
-            del self._last_seen[hex_id]
-            self._inside = {k: v for k, v in self._inside.items()
-                            if k[1] != hex_id}
+        stale = {h for h, seen in self._last_seen.items()
+                 if seen < cutoff}
+        if not stale:
+            return 0
+        # Single pass over both dicts: rebuilding _inside per
+        # stale hex was quadratic (minutes at 10k hexes x fences).
+        self._last_seen = {h: seen for h, seen
+                           in self._last_seen.items()
+                           if h not in stale}
+        self._inside = {k: v for k, v in self._inside.items()
+                        if k[1] not in stale}
         return len(stale)
 
     def update(self, positions, now=None):
@@ -1899,7 +1939,7 @@ class GeofenceTracker:
             if isinstance(p, dict):
                 # normalize_record drops these; alert rules need them.
                 row["flags"] = [str(f).lower() for f in
-                                (p.get("flags") or ())]
+                                _rule_list(p.get("flags"))]
                 if p.get("squawk") is not None:
                     row["squawk"] = _clean_str(str(p["squawk"]), 8)
             rows.append(row)

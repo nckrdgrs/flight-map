@@ -72,8 +72,10 @@ class DBTests(unittest.TestCase):
         self.assertEqual(status["count"], 4)  # 3 + 1 new PIA
         self.assertEqual(status["pia"], 1)
         self.assertEqual(status["categories"]["PIA"], 1)
-        self.assertEqual(self.db.lookup("~ABC123")["image"],
+        self.assertEqual(self.db.lookup("ABC123")["image"],
                          "https://example.com/img.jpg")
+        # ~-prefixed non-ICAO hex must not match the ICAO entry.
+        self.assertIsNone(self.db.lookup("~ABC123"))
         self.assertEqual(self.db.lookup("111aaa")["category"], "PIA")
         # Cache fallback: a fresh instance loads from disk.
         again = app.PlaneAlertDB(cache_dir=self.tmp.name,

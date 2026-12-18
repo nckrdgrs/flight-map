@@ -929,6 +929,11 @@ class PlaneAlertDB:
         return True
 
     def lookup(self, hex_id):
+        # ~-prefixed hexes are non-ICAO (TIS-B/MLAT anonymised);
+        # they must not match the real ICAO entry. CSV parsing
+        # still normalises via _pa_key.
+        if str(hex_id or "").strip().startswith("~"):
+            return None
         if not self.enabled:
             return None
         with self._lock:
@@ -963,6 +968,8 @@ plane_alert = None  # created in main(); tests may assign their own
 
 
 def plane_alert_lookup(hex_id):
+    if str(hex_id or "").strip().startswith("~"):
+        return None
     return plane_alert.lookup(hex_id) if plane_alert else None
 
 
@@ -1011,8 +1018,23 @@ def watchlist_ui():
     return _watchlist_ui
 
 
+def _hex_alias(entry):
+    """Zero-filled alias for a short all-hex entry (ABC12 ->
+    0ABC12, matching the feed/plane-alert form), else None.
+    Kept as an ADDITIONAL alias so a callsign/reg that happens
+    to be all-hex still matches in its original form."""
+    e = str(entry or "").strip().upper()
+    if re.fullmatch(r"[0-9A-F]{1,5}", e):
+        return e.zfill(6)
+    if re.fullmatch(r"~[0-9A-F]{1,5}", e):
+        return "~" + e[1:].zfill(6)
+    return None
+
+
 def watchlist_all():
-    return ALERT_WATCHLIST | watchlist_ui()
+    entries = ALERT_WATCHLIST | watchlist_ui()
+    return entries | {a for a in (_hex_alias(e) for e in entries)
+                      if a}
 
 
 def watchlist_save():
@@ -1100,6 +1122,14 @@ def validate_alert_tuning(data, now=None):
     now = time.time() if now is None else now
     if not isinstance(data, dict):
         raise ValueError("tuning must be an object")
+    unknown = set(data) - {"radius_nm", "cooldown_s",
+                           "pass_radius_nm", "pass_eta_min",
+                           "rules", "mutes"}
+    if unknown:
+        # A typo'd key used to be silently ignored while the
+        # full-replace reset every other field to defaults.
+        raise ValueError("unknown tuning field(s): %s"
+                         % ", ".join(sorted(map(str, unknown))))
     out = _default_tuning()
     out["radius_nm"] = _tuning_number(
         data.get("radius_nm"), 0, 2000, "radius_nm")
@@ -1269,7 +1299,9 @@ def alert_muted(hex_id, rule, now=None):
         if mute["expires_at"] is not None \
                 and mute["expires_at"] <= now:
             continue
-        if mute["hex"] and mute["hex"] != hex_id:
+        if mute["hex"] and mute["hex"] != hex_id and not (
+                _hex_alias(mute["hex"])
+                and _hex_alias(mute["hex"]).lower() == hex_id):
             continue
         if mute["rule"] and mute["rule"] not in (rule, cat):
             continue
@@ -1347,6 +1379,48 @@ def alert_rules_for(rec):
     return out
 
 
+_WEBHOOK_LINK_RE = re.compile(
+    r"https?://\S+"
+    r"|//[A-Za-z0-9][^\s]*"
+    r"|\bwww\.\S+"
+    r"|\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\."
+    r"(?:com|net|org|io|gg|me|tv|xyz|info|biz|co|uk|de|fr|nl|"
+    r"eu|us|ca|au|app|dev|site|online|top|club|live|stream|"
+    r"link|click|page|website|host|pro|ai|ly|gl|be|to|cc|ws|"
+    r"mobi|name|museum|aero|jobs|travel|mil|gov|edu|int|"
+    r"example|test|local|onion|internal|home|lan|ru|cn|jp|kr|"
+    r"in|br|mx|es|it|pl|se|no|dk|fi|nz|za|ar|cl|pe|ve|ua|tr|"
+    r"id|th|vn|ph|my|sg|hk|tw|il|ae|sa|eg|ng|ke|gh|pk|bd|lk)"
+    r"(?:/\S*)?",
+    re.IGNORECASE)
+_WEBHOOK_MENTION_RE = re.compile(
+    r"<@[!&]?\d+>|<#[0-9]+>|@(everyone|here)\b",
+    re.IGNORECASE)
+
+
+def _sanitize_webhook_text(value, cap=500):
+    """Strip URLs (scheme, protocol-relative, www., bare
+    domains incl. discord.gg/...) and Discord mentions
+    (@everyone/@here/<@id>/<@&id>) from operator/upstream text
+    headed to a webhook."""
+    text = _WEBHOOK_LINK_RE.sub("[link]", str(value or ""))
+    text = _WEBHOOK_MENTION_RE.sub(
+        lambda m: "@\u200b" + m.group(1) if m.group(1)
+        else "[mention]", text)
+    return text[:cap]
+
+
+def _sanitize_webhook_value(value):
+    if isinstance(value, str):
+        return _sanitize_webhook_text(value)
+    if isinstance(value, dict):
+        return {k: _sanitize_webhook_value(v)
+                for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_webhook_value(v) for v in value]
+    return value
+
+
 def build_webhook_payload(fmt, alert):
     # Test-fires (geofence test button) are labelled in every
     # format: the message itself starts with TEST and generic
@@ -1356,10 +1430,7 @@ def build_webhook_payload(fmt, alert):
     hex_id = str(alert.get("hex") or "")
     # Fence names / callsigns are operator/upstream-controlled:
     # strip URLs and mass mentions from webhook text, cap length.
-    message = re.sub(r"https?://\S+", "[link]",
-                     str(alert["message"]))
-    message = re.sub(r"@(everyone|here)\b", "@\u200b\\1",
-                     message)[:500]
+    message = _sanitize_webhook_text(alert.get("message"))
     # Coverage/test alerts have no aircraft: no dead globe link.
     linkable = re.fullmatch(r"~?[0-9a-fA-F]{6}", hex_id)
     text = "%sFlight alert: %s%s" % (
@@ -1372,8 +1443,13 @@ def build_webhook_payload(fmt, alert):
         return {"topic": "",
                 "title": "Flight alert (TEST)" if test else "Flight alert",
                 "message": text, "tags": ["airplane"]}
+    # Generic receivers get a sanitized COPY: nested
+    # alert.message/flight used to ride verbatim even though
+    # the top-level text was cleaned.
     return {"event": "flight_alert_test" if test else "flight_alert",
-            "test": test, "alert": alert, "text": text}
+            "test": test,
+            "alert": _sanitize_webhook_value(alert),
+            "text": text}
 
 
 def send_webhook(alert):
@@ -1893,23 +1969,85 @@ class History:
     def note_seen(self, records, now=None):
         """Track hex/type sightings; log first-seen and rare returns.
 
-        Returns visitor events created. A hex/type not seen within
-        VISITOR_RARE_DAYS counts as a rare return. The very first
-        batch after this feature lands would log everything as
-        first-seen, so an empty seen table is seeded silently.
+        Returns visitor events created, coalesced to at most one
+        per hex per batch (first-seen + first-type for the same
+        arrival is one event whose detail names both, not two
+        log rows / webhooks). A hex not seen within
+        VISITOR_RARE_DAYS counts as a rare return.
+
+        Seeding: an empty seen_aircraft OR seen_types table is
+        seeded silently (each table independently -- a populated
+        aircraft table with an empty types table used to flood
+        first-type events). A quiet first batch followed within
+        an hour by a flood of >20 new hexes/types (other sources
+        merging in after upgrade) is also seeded silently;
+        ordinary arrivals in that window still log.
         """
         if not self.enabled:
             return []
         now = time.time() if now is None else now
         rare_before = now - VISITOR_RARE_DAYS * 86400
-        events = []
+        records = [r for r in records
+                   if isinstance(r.get("hex"), str) and r.get("hex")]
+        events = {}            # hex -> event tuple (coalesced)
+        order = []
+
+        def emit(hex_id, kind, detail, typ, flight, reg,
+                 military, lat, lon):
+            if hex_id in events:
+                old = events[hex_id]
+                # Keep the stronger kind; merge details.
+                rank = {"first-seen": 0, "rare-return": 1,
+                        "first-type": 2}
+                keep = old if rank[old[2]] <= rank[kind] else (
+                    now, hex_id, kind, detail, typ, flight, reg,
+                    military, lat, lon)
+                merged_detail = old[3] if detail in old[3] else \
+                    old[3] + "; " + detail
+                events[hex_id] = keep[:3] + (merged_detail,) \
+                    + keep[4:]
+                return
+            events[hex_id] = (now, hex_id, kind, detail, typ,
+                              flight, reg, military, lat, lon)
+            order.append(hex_id)
+
         with self._lock:
-            seeded = self._conn.execute(
-                "SELECT COUNT(*) FROM seen_aircraft").fetchone()[0] > 0
+            ac_count, ac_first = self._conn.execute(
+                "SELECT COUNT(*), MIN(first_ts) FROM seen_aircraft"
+            ).fetchone()
+            ty_count, ty_first = self._conn.execute(
+                "SELECT COUNT(*), MIN(first_ts) FROM seen_types"
+            ).fetchone()
+            batch_hexes = {r["hex"] for r in records}
+            batch_types = {r["t"] for r in records
+                           if isinstance(r.get("t"), str) and r["t"]}
+            def known(table, column, values):
+                out = set()
+                values = sorted(values)
+                for i in range(0, len(values), 500):
+                    chunk = values[i:i + 500]
+                    out.update(row[0] for row in self._conn.execute(
+                        "SELECT %s FROM %s WHERE %s IN (%s)"
+                        % (column, table, column,
+                           ",".join("?" * len(chunk))), chunk))
+                return out
+            known_hexes = known("seen_aircraft", "hex", batch_hexes)
+            known_types = known("seen_types", "type", batch_types)
+            new_hexes = batch_hexes - known_hexes
+            new_types = batch_types - known_types
+            seed_hexes = ac_count == 0 or (
+                len(new_hexes) > 20 and ac_first is not None
+                and now - ac_first < 3600)
+            # Empty types table beside a populated aircraft
+            # table = feature just landed on existing data:
+            # seed. Beside a near-empty aircraft table it just
+            # means the seed batch carried no typecodes, and a
+            # first type after that is a genuine visitor.
+            seed_types = (ty_count == 0 and (ac_count == 0 or ac_count > 20)) or (
+                len(new_types) > 20 and ty_first is not None
+                and now - ty_first < 3600)
             for rec in records:
-                hex_id = rec.get("hex")
-                if not isinstance(hex_id, str) or not hex_id:
-                    continue
+                hex_id = rec["hex"]
                 military = bool(_finite_number(rec.get("dbFlags"))
                                 and int(rec["dbFlags"]) & 1)
                 typ = rec.get("t") if isinstance(rec.get("t"), str) else ""
@@ -1927,18 +2065,16 @@ class History:
                         "INSERT INTO seen_aircraft VALUES (?,?,?,?,?,?,?,1)",
                         (hex_id, now, now, typ, flight, reg,
                          1 if military else 0))
-                    if seeded:
-                        events.append((now, hex_id, "first-seen",
-                                       "first time this hex was seen",
-                                       typ, flight, reg, military,
-                                       lat, lon))
+                    if not seed_hexes:
+                        emit(hex_id, "first-seen",
+                             "first time this hex was seen",
+                             typ, flight, reg, military, lat, lon)
                 else:
-                    if row[1] < rare_before:
-                        events.append(
-                            (now, hex_id, "rare-return",
+                    if row[1] < rare_before and hex_id in known_hexes:
+                        emit(hex_id, "rare-return",
                              "not seen for %.0f days"
                              % ((now - row[1]) / 86400),
-                             typ, flight, reg, military, lat, lon))
+                             typ, flight, reg, military, lat, lon)
                     # sightings counts visits, not 5 s recorder
                     # passes; military is sticky (a source without
                     # dbFlags must not flip a known military hex).
@@ -1961,11 +2097,10 @@ class History:
                         self._conn.execute(
                             "INSERT INTO seen_types VALUES (?,?,?,1)",
                             (typ, now, now))
-                        if seeded:
-                            events.append(
-                                (now, hex_id, "first-type",
+                        if not seed_types:
+                            emit(hex_id, "first-type",
                                  "first %s seen" % typ,
-                                 typ, flight, reg, military, lat, lon))
+                                 typ, flight, reg, military, lat, lon)
                     else:
                         self._conn.execute(
                             "UPDATE seen_types SET last_ts=?,"
@@ -1973,8 +2108,9 @@ class History:
                             "  CASE WHEN ? - last_ts > 900 THEN 1 ELSE 0 END"
                             " WHERE type=?",
                             (now, now, typ))
+            event_list = [events[h] for h in order]
             for (ts, hex_id, kind, detail, typ, flight, reg, mil,
-                 ev_lat, ev_lon) in events:
+                 ev_lat, ev_lon) in event_list:
                 self._conn.execute(
                     "INSERT INTO visitor_log VALUES (?,?,?,?,?,?,?,?,?,?)",
                     (ts, hex_id, kind, detail, typ, flight, reg,
@@ -1983,7 +2119,7 @@ class History:
         return [{"ts": e[0], "hex": e[1], "kind": e[2], "detail": e[3],
                  "t": e[4], "flight": e[5], "r": e[6],
                  "military": bool(e[7]), "lat": e[8], "lon": e[9]}
-                for e in events]
+                for e in event_list]
 
     def visitors(self, limit=50):
         if not self.enabled:
@@ -2397,9 +2533,16 @@ class History:
                 entry["uptime_pct"] = round(
                     100.0 * sum(1 for x in samples if x["ok"])
                     / max(1, len(samples)), 1)
-                # Cap sparkline payload: keep every nth sample.
+                # Cap sparkline payload: keep every nth sample,
+                # always including the newest (striding alone
+                # dropped it, so the sparkline lagged reality).
                 step = max(1, -(-len(samples) // 120))
-                entry["samples"] = samples[::step]
+                kept = samples[::step]
+                if samples and kept[-1] is not samples[-1]:
+                    kept.append(samples[-1])
+                    if len(kept) > 120:
+                        del kept[-2]
+                entry["samples"] = kept
         with lock:
             status = dict(source_status)
         for name, st in status.items():
@@ -2433,7 +2576,12 @@ class History:
                     "max_range_nm FROM stats_samples WHERE ts>=?"
                     " ORDER BY ts", (now - 86400,))]
         step = max(1, -(-len(data["samples"]) // 240))
-        data["samples"] = data["samples"][::step]
+        kept = data["samples"][::step]
+        if data["samples"] and kept[-1] is not data["samples"][-1]:
+            kept.append(data["samples"][-1])
+            if len(kept) > 240:
+                del kept[-2]
+        data["samples"] = kept
         return data
 
     # ---- compaction + backup ----
@@ -3140,7 +3288,8 @@ def _sample_plan(frm, to, limit, hex_id=None):
 
 def _allocate_limit(limit, counts):
     """Split a point cap across layers proportional to their
-    matching counts (each non-empty layer gets at least 1), so a
+    matching counts (each non-empty layer gets at least 1 when
+    the limit allows), so a
     long cold segment cannot starve the hot segment or vice
     versa. Sum is <= limit unless every count is 0."""
     total = sum(counts)
@@ -3151,9 +3300,17 @@ def _allocate_limit(limit, counts):
     alloc = [max(1, round(limit * c / total)) if c else 0
              for c in counts]
     while sum(alloc) > limit:
-        i = max(range(len(alloc)), key=lambda j: alloc[j])
-        if alloc[i] <= 1:
-            break
+        # Sum must never exceed limit (limit=1, counts=[10,10]
+        # used to return [1,1] and the final cap tail-cut the
+        # newest segment). When every layer is already at 1,
+        # drop the earliest/smallest layer entirely so the
+        # later (hot/newest) segment keeps its point.
+        big = [j for j in range(len(alloc)) if alloc[j] > 1]
+        if big:
+            i = max(big, key=lambda j: alloc[j])
+        else:
+            i = min((j for j in range(len(alloc)) if alloc[j]),
+                    key=lambda j: (counts[j], j))
         alloc[i] -= 1
     while sum(alloc) < limit:
         room = [j for j, c in enumerate(counts) if alloc[j] < c]
@@ -3216,10 +3373,15 @@ def _hot_bucket_fallback(cfg, bbox, frm, to, limit, hex_id, kind,
     sampling is unavailable. Still spans the whole window."""
     if plan["bucket_count"] > 120:
         # Bound fallback HTTP queries; coarser buckets, same span.
-        plan = dict(plan, bucket_count=120,
+        # Floor per_bucket (ceil made buckets*per_bucket exceed
+        # the cap and rows[:limit] tail-cut the newest buckets);
+        # bucket count also capped by limit so per_bucket>=1
+        # cannot overflow a tiny cap.
+        buckets = max(1, min(120, int(limit)))
+        plan = dict(plan, bucket_count=buckets,
                     bucket_width=(plan["bucket_width"]
-                                  * plan["bucket_count"] / 120),
-                    per_bucket=max(1, -(-limit // 120)))
+                                  * plan["bucket_count"] / buckets),
+                    per_bucket=max(1, int(limit) // buckets))
     origin = plan["bucket_origin"]
     width = plan["bucket_width"]
     per_bucket = plan["per_bucket"]
@@ -3386,12 +3548,21 @@ def _routed_history(bbox, frm, to, limit, hex_id=None, kind=None,
         # Whole-UTC-day boundary: compaction drops partitions by
         # day, so cutoff-day rows before the cutoff instant are
         # hot-only (see storage.routed_history).
-        cutoff = route["hot_cutoff"] - (route["hot_cutoff"] % 86400)
+        cutoff = route.get("hot_day_cutoff",
+                           route["hot_cutoff"]
+                           - (route["hot_cutoff"] % 86400))
         segments = []          # (name, seg_frm, seg_to)
         if route["cold"]:
             segments.append(("cold", frm, min(to, cutoff)))
         if route["hot"]:
             segments.append(("hot", max(frm, cutoff), to))
+        # Drop empty/inverted segments (window entirely inside
+        # the cutoff-day gap, or ending exactly at the boundary):
+        # an inverted cold segment used to force SQLite fallback
+        # or an empty result for hot-only rows.
+        segments = [seg for seg in segments if seg[1] <= seg[2]]
+        if not segments:
+            return None
         counts, errors = [], []
         for name, seg_frm, seg_to in segments:
             if name == "hot":
@@ -3408,10 +3579,21 @@ def _routed_history(bbox, frm, to, limit, hex_id=None, kind=None,
                   % "; ".join(errors), flush=True)
             return None
         total = sum(counts)
-        if total == 0 and history is not None and history.enabled:
+        if history is not None and history.enabled:
             # Fresh/empty QuestDB+cold (first boot, writer never
-            # ran) must not mask SQLite history with empty.
-            return None
+            # ran) must not mask SQLite history with empty -- and
+            # neither may ONE empty layer: a segment counting 0
+            # while SQLite holds rows for that segment is a
+            # partial storage result, so fall back whole-query
+            # to SQLite rather than serving the other layer only.
+            for (name, seg_frm, seg_to), count in zip(segments,
+                                                      counts):
+                if count == 0 and history.count(
+                        bbox, seg_frm, seg_to, hex_id, kind) > 0:
+                    print("routed history %s segment empty but "
+                          "SQLite has rows; SQLite fallback"
+                          % name, flush=True)
+                    return None
         plan = _sample_plan(frm, to, limit, hex_id) if sampled \
             else None
         allocs = _allocate_limit(limit, counts) \
@@ -3419,7 +3601,11 @@ def _routed_history(bbox, frm, to, limit, hex_id=None, kind=None,
         rows, sampled_any = [], False
         for (name, seg_frm, seg_to), count, alloc in zip(
                 segments, counts, allocs):
-            if count == 0:
+            if count == 0 or alloc <= 0:
+                # alloc 0 happens when limit < layer count
+                # (_allocate_limit drops a layer); fetching
+                # max(1, alloc) anyway would bust the cap and
+                # tail-cut the newest segment.
                 continue
             seg_plan = plan
             if plan and len(segments) > 1 and alloc > 0:
@@ -3431,8 +3617,11 @@ def _routed_history(bbox, frm, to, limit, hex_id=None, kind=None,
                     plan["bucket_count"],
                     -(-int(seg_to - seg_frm)
                       // max(1, int(plan["bucket_width"])))))
+                # Floor, not ceil: ceil made seg_buckets *
+                # per_bucket exceed alloc, so the fetch LIMIT
+                # tail-cut this segment's newest buckets.
                 seg_plan = dict(plan, per_bucket=max(
-                    1, -(-alloc // seg_buckets)))
+                    1, alloc // seg_buckets))
             fetch = _hot_fetch if name == "hot" else _cold_fetch
             result = fetch(cfg, bbox, seg_frm, seg_to,
                            max(1, alloc), hex_id=hex_id, kind=kind,
@@ -3492,10 +3681,13 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all"):
     try:
         route = _storage.route_sources(
             frm, to, hot_retention_days=cfg.hot_retention_days)
-        cutoff = route["hot_cutoff"] - (route["hot_cutoff"] % 86400)
+        cutoff = route.get("hot_day_cutoff",
+                           route["hot_cutoff"]
+                           - (route["hot_cutoff"] % 86400))
         cells = {}
         truncated = False
-        if route["cold"]:
+        empty_segments = []    # (name, seg_frm, seg_to) with 0 cells
+        if route["cold"] and frm <= min(to, cutoff):
             if not cfg.cold_enable:
                 print("routed heatmap unavailable (cold disabled);"
                       " SQLite fallback", flush=True)
@@ -3509,11 +3701,13 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all"):
                       flush=True)
                 return None
             truncated = truncated or result["truncated"]
+            if not result["cells"]:
+                empty_segments.append(("cold", frm, min(to, cutoff)))
             for c in result["cells"]:
                 key = (round(float(c["lat"]), 10),
                        round(float(c["lon"]), 10))
                 cells[key] = cells.get(key, 0) + int(c["count"])
-        if route["hot"]:
+        if route["hot"] and max(frm, cutoff) <= to:
             if not cfg.questdb_enable:
                 print("routed heatmap unavailable"
                       " (questdb disabled); SQLite fallback",
@@ -3537,6 +3731,8 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all"):
                       " SQLite fallback" % err, flush=True)
                 return None
             truncated = truncated or len(rows) > 20000
+            if not rows:
+                empty_segments.append(("hot", max(frm, cutoff), to))
             for c in rows[:20000]:
                 try:
                     key = (round(float(c["lat"]), 10),
@@ -3552,8 +3748,18 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all"):
             merged.sort(key=lambda c: -c["count"])
             merged = merged[:20000]
         merged.sort(key=lambda c: (c["lat"], c["lon"]))
-        if not merged and history is not None and history.enabled:
-            return None  # empty storage must not mask SQLite
+        if not merged and not empty_segments:
+            return None  # no segment actually ran
+        if history is not None and history.enabled:
+            # Empty storage must not mask SQLite -- including one
+            # empty layer beside a non-empty one (partial result).
+            for name, seg_frm, seg_to in empty_segments:
+                if history.count(bbox, seg_frm, seg_to,
+                                 kind=kind) > 0:
+                    print("routed heatmap %s segment empty but "
+                          "SQLite has rows; SQLite fallback"
+                          % name, flush=True)
+                    return None
         return {"cell": cell, "kind": kind, "cells": merged,
                 "truncated": truncated, "source": "storage",
                 "route": {"hot": route["hot"],
@@ -4946,10 +5152,13 @@ def _custom_type_map(custom_dir):
 def icons_manifest(custom_dir=None):
     """Per-typecode icon manifest.
 
-    Icon rule: user <typecode>.svg (lowercase) in the custom icons
-    dir wins, else bundled assets/iconpack/<typecode>.svg, else a
-    family/make alias file (cessna.svg etc., user then bundled),
-    else fallback.svg (user fallback overrides bundled). `typecodes`
+    Icon rule (README "user icons always win"): an icons.json
+    mapping to a USER file wins, then exact user
+    <typecode>.svg, then a user family/make alias file
+    (cessna.svg etc.), then an icons.json mapping to a bundled
+    file, then bundled assets/iconpack/<typecode>.svg, then a
+    bundled family alias, else fallback.svg (user fallback
+    overrides bundled). `typecodes`
     lists every known designator (for the legend); files for
     unlisted codes work too and are added.
     """
@@ -4961,10 +5170,10 @@ def icons_manifest(custom_dir=None):
     typecodes = sorted(set(TYPE_CATEGORY) |
                        {n.upper() for n in custom + bundled
                         if n not in ICON_CATEGORIES})
-    # Resolution: exact user file, exact bundled file, family/make
-    # alias file (user then bundled -- the bundled pack ships
-    # cessna.svg/b787.svg/... and 36 known types were falling back
-    # despite their family file being present), else fallback.
+    # Resolution per the docstring above: every user source
+    # (icons.json->user file, exact user, user family) beats
+    # every bundled source (icons.json->bundled, exact bundled,
+    # bundled family), else fallback.
     alias_for = {}
     for family, codes in ICON_PACK_ALIASES.items():
         for code in codes.split():
@@ -4975,17 +5184,19 @@ def icons_manifest(custom_dir=None):
         low = t.lower()
         family = alias_for.get(t)
         mapped = type_map.get(t)
-        if mapped and (mapped in custom_set
-                       or mapped in bundled_set):
-            types[t] = mapped          # icons.json wins (documented)
+        if mapped and mapped in custom_set:
+            types[t] = mapped          # icons.json -> user file
         elif low in custom_set:
-            types[t] = low             # exact user file
+            # Exact user file beats an icons.json mapping to a
+            # BUNDLED file and the bundled exact icon alike:
+            # "user icons always win" (README).
+            types[t] = low
         elif family and family in custom_set:
-            # User family file (cessna.svg) beats the bundled
-            # exact icon: "user icons always win" (README). The
-            # generated exact icons must not silently override a
-            # user pack dropped in by family name.
+            # User family file (cessna.svg) beats bundled
+            # sources for the same reason.
             types[t] = family
+        elif mapped and mapped in bundled_set:
+            types[t] = mapped          # icons.json -> bundled
         elif low in bundled_set:
             types[t] = low             # exact bundled (incl. generated)
         elif family and family in bundled_set:
@@ -5191,6 +5402,14 @@ def validate_interesting_tuning(data):
     replace with null/defaults, like alert tuning)."""
     if not isinstance(data, dict):
         raise ValueError("tuning must be an object")
+    unknown = set(data) - {"low_alt_ft", "low_speed_max_kt",
+                           "rapid_descent_fpm", "orbit_turn_deg",
+                           "racetrack_turn_deg",
+                           "rare_sightings_max", "min_score",
+                           "repeat_suppression_s", "kinds"}
+    if unknown:
+        raise ValueError("unknown tuning field(s): %s"
+                         % ", ".join(sorted(map(str, unknown))))
     out = _default_interesting_tuning()
     bounds = {"low_alt_ft": (100, 20000),
               "low_speed_max_kt": (40, 400),
@@ -5336,12 +5555,14 @@ def interesting_aircraft(now=None):
     for rec in recs:
         points = {}
         details = []
+        detail_by_kind = {}
 
         def flag(kind, detail, bonus=0.0):
             if kinds_on.get(kind, True):
                 points[kind] = INTERESTING_KIND_SCORES[kind] \
                     + min(15.0, max(0.0, bonus))
                 details.append(detail)
+                detail_by_kind[kind] = detail
 
         alt = rec.get("alt_baro")
         gs = rec.get("gs")
@@ -5414,38 +5635,63 @@ def interesting_aircraft(now=None):
             "score_reasons": {k: round(points[k], 1) for k in kinds},
             "suppressed_kinds": suppressed,
             "detail": "; ".join(details), "source": rec["_source"],
+            "_points": dict(points),
+            "_detail_by_kind": dict(detail_by_kind),
             "military": bool(_finite_number(rec.get("dbFlags"))
                              and int(rec["dbFlags"]) & 1)})
     if INTERESTING_WEBHOOK:
         window = interesting_suppression_s()
         for item in items:
-            # Plane-Alert-only items webhook under their own
-            # opt-in (PLANE_ALERT_ALERT_ENABLE + radius, in
-            # alert_rules_for), not globally via the interesting
-            # detector just because the kind exists.
-            if item["kinds"] == ["plane-alert"]:
-                # Own opt-in path (alert_rules_for) handles these;
-                # firing here too double-webhooked when both on.
+            # Plane-Alert webhooks only under its own opt-in
+            # (PLANE_ALERT_ALERT_ENABLE + ALERT_RADIUS_NM, in
+            # alert_rules_for) -- README promise. The plane-alert
+            # kind therefore never contributes to interesting
+            # webhook eligibility, score, or detail: a mixed
+            # plane-alert+other item must qualify on its other
+            # kinds alone (previously it bypassed the opt-in /
+            # radius gate, and double-webhooked when the
+            # plane-alert rule also fired for the same hex).
+            # Panel listing/score are unchanged.
+            eff_kinds = [k for k in item["kinds"]
+                         if k != "plane-alert"]
+            if not eff_kinds:
+                continue
+            eff_score = interesting_score(
+                {k: item["_points"][k] for k in eff_kinds})
+            if eff_score < cfg["min_score"]:
                 continue
             if not alert_rule_enabled("interesting") \
                     or alert_muted(item["hex"], "interesting",
                                    now=now):
                 continue
-            fresh = [k for k in item["kinds"]
+            fresh = [k for k in eff_kinds
                      if not window or now - _interesting_last.get(
                          (item["hex"], k), -1e18) >= window]
             if not fresh:
                 continue
-            for kind in item["kinds"]:
-                _interesting_last[(item["hex"], kind)] = now
-            item["suppressed_kinds"] = []
-            _fire_event_alert({
+            eff_detail = "; ".join(
+                item["_detail_by_kind"][k] for k in eff_kinds
+                if k in item["_detail_by_kind"])
+            fired = _fire_event_alert({
                 "ts": now, "hex": item["hex"],
                 "flight": item["flight"], "kind": "interesting",
                 "detail": "Interesting %s (score %d): %s" % (
                     item["flight"] or item["hex"].upper(),
-                    item["score"], item["detail"]),
+                    eff_score, eff_detail),
                 "lat": item["lat"], "lon": item["lon"]})
+            if fired is None:
+                # Suppressed downstream (explicit cooldown etc.):
+                # do not stamp suppression, or the next genuine
+                # alert inside the window would be swallowed.
+                continue
+            for kind in fresh:
+                _interesting_last[(item["hex"], kind)] = now
+            item["suppressed_kinds"] = [
+                k for k in item["suppressed_kinds"]
+                if k not in fresh]
+    for item in items:
+        item.pop("_points", None)
+        item.pop("_detail_by_kind", None)
     items.sort(key=lambda i: (-i["score"], -len(i["kinds"]),
                               i["hex"]))
     return {"items": items[:500], "total": len(items),
@@ -5498,14 +5744,15 @@ def overhead_passes(now=None):
             key = (rec["hex"], "pass")
             if now - _interesting_last.get(key, 0) \
                     >= alert_cooldown_s("overhead-pass"):
-                _interesting_last[key] = now
-                _fire_event_alert({
+                fired = _fire_event_alert({
                     "ts": now, "hex": rec["hex"], "flight": flight,
                     "kind": "overhead-pass",
                     "detail": "%s predicted %.0f nm from receiver in "
                               "%.0f min" % (flight or rec["hex"].upper(),
                                             closest, eta / 60),
                     "lat": rec["lat"], "lon": rec["lon"]})
+                if fired is not None:
+                    _interesting_last[key] = now
     return {"passes": sorted(out, key=lambda e: e["eta_s"])}
 
 
@@ -6242,11 +6489,17 @@ def _feed_hint(name, error):
             and "READSB_LAT" in err:
         return ("Set READSB_LAT/READSB_LON for globalmap so the "
                 "viewport query has a centre.")
-    if name == "local" or name not in (
-            "adsbfi", "flyitaly", "adsblol", "airplanes", "adsbhub"):
+    if name == "local":
         return ("Check ultrafeeder/readsb is up and decoding "
                 "(dongle, antenna, gain), and LOCAL_AIRCRAFT_URL "
                 "points at its aircraft.json.")
+    if name not in ("adsbfi", "flyitaly", "adsblol", "airplanes",
+                    "adsbhub"):
+        # EXTRA_RECEIVERS receiver: its URL lives in that
+        # variable, not LOCAL_AIRCRAFT_URL.
+        return ("Check receiver %s is up and decoding (dongle, "
+                "antenna, gain), and its EXTRA_RECEIVERS entry "
+                "points at its aircraft.json." % name)
     return "Check network/DNS and the source's status; see logs."
 
 

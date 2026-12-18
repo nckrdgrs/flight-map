@@ -1141,7 +1141,7 @@ function syncRightDock() {
   if (typeof map !== "undefined" && map.invalidateSize) {
     const resize = () => {
       if (typeof followProgrammaticUntil !== "undefined")
-        followProgrammaticUntil = Date.now() + 400;
+        followProgrammaticUntil = Date.now() + 250;
       map.invalidateSize();
     };
     requestAnimationFrame(resize);
@@ -1205,19 +1205,41 @@ function setStatus(text) { $("statusText").textContent = text; }
 function saveState() {
   try {
     const c = map.getCenter();
+    /* On mobile, closeMobileSheets force-collapses panel/info and
+       closes filters/layers to show one sheet at a time. Persisting
+       that forced state would clobber the desktop layout the user
+       left, so while mobile keep the previously saved desktop
+       values for those fields (defaults if none saved yet). */
+    const mobile = isMobileSheet();
+    let prev = null;
+    if (mobile) {
+      try { prev = JSON.parse(localStorage.getItem(STATE_KEY) || "null"); }
+      catch (e) { prev = null; }
+      if (!prev || typeof prev !== "object" || Array.isArray(prev))
+        prev = null;
+    }
+    const prevBool = (key, fallback) =>
+      (prev && typeof prev[key] === "boolean") ? prev[key] : fallback;
+    const prevInfo = prevBool("infoCollapsed",
+                              prevBool("legendCollapsed", false));
     const state = {
       basemap: settings.basemap,
       iconScale: settings.iconScale,
       view: {lat: c.lat, lon: c.lng, zoom: map.getZoom()},
-      panelCollapsed: $("panel").classList.contains("collapsed"),
-      infoCollapsed: $("infoPanel").classList.contains("collapsed"),
-      legendCollapsed: $("infoPanel").classList.contains("collapsed"),
+      panelCollapsed: mobile ? prevBool("panelCollapsed", false)
+        : $("panel").classList.contains("collapsed"),
+      infoCollapsed: mobile ? prevInfo
+        : $("infoPanel").classList.contains("collapsed"),
+      legendCollapsed: mobile ? prevInfo
+        : $("infoPanel").classList.contains("collapsed"),
       leftOrder: leftCategoryOrder(),
       classOff: [...classOff], paOff: [...paOff],
       onlyFlags: [...onlyFlags],
       paCatsOpen: $("paCatsDetails").open,
-      filtersOpen: $("filtersPanel").classList.contains("open"),
-      layersOpen: $("layersPanel").classList.contains("open"),
+      filtersOpen: mobile ? prevBool("filtersOpen", false)
+        : $("filtersPanel").classList.contains("open"),
+      layersOpen: mobile ? prevBool("layersOpen", false)
+        : $("layersPanel").classList.contains("open"),
       controls: {},
       sources: {}
     };
@@ -1302,8 +1324,13 @@ function restoreState() {
        an old leftOrder are ignored by applyLeftOrder, and the new
        dedicated menus start closed unless explicitly saved open. */
     applyLeftOrder(state.leftOrder);
-    setMenuOpen("filters", state.filtersOpen === true, false);
-    setMenuOpen("layers", state.layersOpen === true, false);
+    /* Same mobile guard as panel/info above: a desktop-saved open
+       filters/layers menu must not reopen as a bottom sheet (and
+       force-close the other sheets) on a phone. */
+    setMenuOpen("filters",
+                !isMobileSheet() && state.filtersOpen === true, false);
+    setMenuOpen("layers",
+                !isMobileSheet() && state.layersOpen === true, false);
     const v = state.view;
     if (v && typeof v === "object" &&
         typeof v.lat === "number" && isFinite(v.lat) && Math.abs(v.lat) <= 90 &&
@@ -1347,6 +1374,8 @@ let config = {receiver: {lat: null, lon: null}, receivers: [],
 let receiver = null;                 // {lat, lon} or null
 const entries = new Map();           // hex -> {marker, ac, baseLat, baseLon, baseTime, iconKey, visible}
 let followHex = null;
+let followFrameExtent = null;  // {hex,minLat,maxLat,minLon,maxLon}
+let followCenteringMove = false;  // animate() panBy in progress
 let iconManifest = null;             // /api/icons: types/prefixes/custom
 const iconSvgCache = new Map();      // icon name -> svg text (or null)
 const iconPending = new Set();       // names being fetched
@@ -2018,12 +2047,23 @@ setInterval(() => { if (!playback.active) refreshIcons(); }, 15000);
 let clusterBadges = [];   // [{lat, lon, count}] for screenshot
 let layoutTimer = null;
 function scheduleMarkerLayout(always) {
-  /* Pan only changes clustering (grid is in container pixels);
-     label collisions are pan-invariant, so move-end layout is
-     gated to cluster zooms and throttled -- follow-mode
-     centering must not rebuild badges every frame. Priority
-     changes (select/follow/exit) pass always=true. */
-  if (layoutTimer || (!always && map.getZoom() > 6)) return;
+  /* Pan changes clustering (grid is in container pixels) and the
+     in-view set label declutter runs over: markers panning into
+     view carry no (or a stale) labelHidden, so at label zooms a
+     move-end layout is needed too or colliding labels pop in
+     until the next poll. Gated to cluster zooms or visible,
+     decluttered labels, and throttled -- follow-mode centering
+     must not rebuild badges every frame. Priority changes
+     (select/follow/exit) pass always=true and preempt a pending
+     throttled pass instead of being dropped behind it. */
+  const declutterOn = !$("lLabelDeclutter") ||
+                      $("lLabelDeclutter").checked;
+  if (!always && map.getZoom() > 6 &&
+      !(declutterOn && labelsVisible())) return;
+  if (layoutTimer) {
+    if (!always) return;
+    clearTimeout(layoutTimer);
+  }
   layoutTimer = setTimeout(() => {
     layoutTimer = null; refreshMarkerLayout();
   }, always ? 50 : 600);
@@ -2435,34 +2475,48 @@ function clearFilters() {
   syncClassFilterUI();
   applyFilters(); saveState();
 }
-let markerSetsSeq = 0;
+/* Per-set seqs, bumped only when that set's fetch is actually
+   issued: a shared seq bumped unconditionally let the 60 s
+   interval tick (which usually issues no job) invalidate an
+   in-flight forced fetch, leaving e.g. the Interesting filter
+   on an empty set -- an empty map -- until the next cycle. */
+const markerSetsSeq = {interesting: 0, rare: 0};
 async function refreshMarkerSets(force) {
-  const seq = ++markerSetsSeq;
   const now = Date.now();
   const wantInteresting = $("fInteresting").checked ||
     $("lInterestingMarkers").checked;
   const wantRare = $("fRare").checked || $("lRareMarkers").checked;
   const jobs = [];
   if (wantInteresting && (force || now - interestingLoadedAt > 60000)) {
+    const seq = ++markerSetsSeq.interesting;
     interestingLoadedAt = now;
     jobs.push(getJSON("/api/interesting").then(data => {
-      if (seq !== markerSetsSeq) return;
+      if (seq !== markerSetsSeq.interesting) return false;
       interestingHexes = new Set((data.items || [])
         .map(x => String(x.hex || "").toLowerCase()).filter(Boolean));
-    }).catch(() => {}));
+      return true;
+    }).catch(() => {
+      if (seq === markerSetsSeq.interesting) interestingLoadedAt = 0;
+      return null;   // failed, not stale: note below still updates
+    }));
   }
   if (wantRare && (force || now - rareLoadedAt > 60000)) {
+    const seq = ++markerSetsSeq.rare;
     rareLoadedAt = now;
     jobs.push(getJSON("/api/visitors?limit=200").then(data => {
-      if (seq !== markerSetsSeq) return;
+      if (seq !== markerSetsSeq.rare) return false;
       rareHexes = new Set((data.visitors || [])
         .map(x => String(x.hex || "").toLowerCase()).filter(Boolean));
-    }).catch(() => {}));
+      return true;
+    }).catch(() => {
+      if (seq === markerSetsSeq.rare) rareLoadedAt = 0;
+      return null;
+    }));
   }
   if (jobs.length) {
-    await Promise.all(jobs);
-    if (seq !== markerSetsSeq) return;
-    refreshIcons(); applyFilters();
+    const applied = await Promise.all(jobs);
+    if (applied.some(Boolean)) { refreshIcons(); applyFilters(); }
+    else if (applied.every(x => x === false)) return;  // all stale
   }
   const note = $("filterListNote");
   if (note) note.textContent =
@@ -2587,17 +2641,38 @@ function animate(ts) {
        panTo jump. Deadband avoids tile churn when centred. */
     const e = entries.get(followHex);
     if (e) {
-      const pt = map.latLngToContainerPoint(e.marker.getLatLng());
+      /* Frame-trail mode: centre on the framed trail bounds'
+         midpoint (expanded by the aircraft's current position),
+         not on the aircraft -- centering on the aircraft undid
+         frameFollowTrail's fitBounds within a second, pushing
+         the trail off-screen. The midpoint moves at half the
+         aircraft's rate, so the framing holds as it flies. */
+      let target = e.marker.getLatLng();
+      const ext = followFrameExtent;
+      if (ext && ext.hex === followHex &&
+          selectedHex === followHex && followFrameOn() &&
+          ext.maxLon - ext.minLon <= 180) {
+        const cur = e.marker.getLatLng();
+        target = L.latLng(
+          (Math.min(ext.minLat, cur.lat) +
+           Math.max(ext.maxLat, cur.lat)) / 2,
+          (Math.min(ext.minLon, cur.lng) +
+           Math.max(ext.maxLon, cur.lng)) / 2);
+      }
+      const pt = map.latLngToContainerPoint(target);
       const size = map.getSize();
       const dx = pt.x - size.x / 2, dy = pt.y - size.y / 2;
       if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
         const alpha = 1 - Math.exp(-interval / 350);
         /* panBy(animate:false) is synchronous: suppressMove
            covers its movestart. Opening a time window here
-           swallowed real wheel-zoom/keyboard-pan exits. */
+           swallowed real wheel-zoom/keyboard-pan exits.
+           followCenteringMove lets programmaticMove tell this
+           moveend apart from its own move's end. */
         suppressMove = true;
-        map.panBy([dx * alpha, dy * alpha], {animate: false});
-        suppressMove = false;
+        followCenteringMove = true;
+        try { map.panBy([dx * alpha, dy * alpha], {animate: false}); }
+        finally { followCenteringMove = false; suppressMove = false; }
       }
     }
   }
@@ -2611,11 +2686,53 @@ requestAnimationFrame(animate);
    (dragstart) always exits follow, window or not. */
 let followProgrammaticUntil = 0;
 let followFramePending = false;
+let programmaticMoveSeq = 0;
 function programmaticMove(fn, ms) {
-  followProgrammaticUntil = Date.now() + (ms || 900);
+  /* The window covers the move's animation, not a fixed
+     700/900/1600 ms: it closes on the move's own zoomend
+     (follow window) / moveend (window + suppressMove), so a
+     wheel zoom or keyboard pan just after the animation ends
+     exits follow as documented instead of being swallowed.
+     The timeout is only a fallback for a move that never
+     fires moveend (already at the target); the seq + closed
+     guards keep a stale timer/listener from clearing a newer
+     move's window or suppression. suppressMove stays set
+     until moveend (zoomend fires first) so the moveend
+     saveState handler still sees the move as programmatic;
+     this listener was registered after that handler, so it
+     clears suppression only after the save check ran. */
+  const seq = ++programmaticMoveSeq;
+  const windowMs = ms || 900;
+  followProgrammaticUntil = Date.now() + windowMs;
   suppressMove = true;
+  let closed = false;
+  const onZoomEnd = () => {
+    if (followCenteringMove) return;
+    map.off("zoomend", onZoomEnd);
+    if (seq === programmaticMoveSeq) followProgrammaticUntil = 0;
+  };
+  const onMoveEnd = () => {
+    if (followCenteringMove) return;
+    map.off("moveend", onMoveEnd);
+    map.off("zoomend", onZoomEnd);
+    if (seq === programmaticMoveSeq && !closed) {
+      closed = true;
+      followProgrammaticUntil = 0;
+      suppressMove = false;
+    }
+  };
+  map.on("zoomend", onZoomEnd);
+  map.on("moveend", onMoveEnd);
   try { fn(); } finally {
-    setTimeout(() => { suppressMove = false; }, ms || 900);
+    setTimeout(() => {
+      map.off("moveend", onMoveEnd);
+      map.off("zoomend", onZoomEnd);
+      if (seq === programmaticMoveSeq && !closed) {
+        closed = true;
+        followProgrammaticUntil = 0;
+        suppressMove = false;
+      }
+    }, windowMs);
   }
 }
 function followFrameOn() {
@@ -2653,11 +2770,16 @@ function frameFollowTrail() {
   const latlngs = pts.map(p => [p.lat, p.lon]);
   if (e) latlngs.push([e.ac.lat, e.ac.lon]);
   if (latlngs.length >= 2) {
+    const bounds = L.latLngBounds(latlngs);
+    followFrameExtent = {hex: followHex,
+      minLat: bounds.getSouth(), maxLat: bounds.getNorth(),
+      minLon: bounds.getWest(), maxLon: bounds.getEast()};
     programmaticMove(() => map.fitBounds(
-      L.latLngBounds(latlngs).pad(0.18), {maxZoom: 12}), 1600);
+      bounds.pad(0.18), {maxZoom: 12}), 1600);
     followFramePending = false;
     return true;
   }
+  followFrameExtent = null;   // not framed yet: centre the aircraft
   if (e) {
     programmaticMove(() => map.panTo(e.marker.getLatLng()), 700);
     followFramePending = true;   // frame once the trail lands
@@ -2667,8 +2789,13 @@ function frameFollowTrail() {
   return false;
 }
 function setFollow(hex) {
+  /* Stopping follow by hand (follow bar, detail button, palette)
+     is a manual dismiss: a pending search must not re-follow and
+     reopen the detail when it lands. Search's own goto is exempt. */
+  if (!hex && !searchGoto) searchSeq++;
   followHex = hex || null;
   followFramePending = false;
+  followFrameExtent = null;
   syncFollowUI();
   if (followHex) {
     if (!frameFollowTrail()) {
@@ -2682,6 +2809,13 @@ function setFollow(hex) {
   scheduleMarkerLayout(true);  // followed = cluster-exempt
 }
 function exitFollow() {
+  /* Drag / manual pan / manual zoom exit: same manual-dismiss
+     rule as setFollow(null) -- a pending search landing after
+     the user grabbed the map must not override them. Dragging
+     with no follow active counts too (dragstart calls this
+     unconditionally); programmatic moves never fire dragstart. */
+  if (!searchGoto) searchSeq++;
+  followFrameExtent = null;
   if (!followHex) return;
   followHex = null;
   followFramePending = false;
@@ -2703,10 +2837,22 @@ map.on("movestart", () => {
 map.on("zoomstart", () => {
   if (followHex && Date.now() > followProgrammaticUntil) exitFollow();
 });
+/* A resize-extended window (syncRightDock / window resize) has no
+   programmaticMove listener to close it: the resize's own
+   moveend/zoomend ends it, so the next manual zoom/pan exits
+   follow instead of waiting out the extension. Programmatic
+   moves set suppressMove and close their own window above;
+   follow centering is suppressed too and must not close it. */
+map.on("zoomend", () => {
+  if (!suppressMove) followProgrammaticUntil = 0;
+});
+map.on("moveend", () => {
+  if (!suppressMove) followProgrammaticUntil = 0;
+});
 let wasMobileSheet = window.innerWidth <= 700;
 window.addEventListener("resize", () => {
   /* A resize recentres the map; that is not a manual pan. */
-  followProgrammaticUntil = Date.now() + 600;
+  followProgrammaticUntil = Date.now() + 350;
   const nowMobile = window.innerWidth <= 700;
   if (nowMobile && !wasMobileSheet) {
     /* Rotating/resizing into phone width: desktop panels that
@@ -2723,7 +2869,7 @@ window.addEventListener("resize", () => {
 });
 $("lFollowFrameTrail").addEventListener("change", () => {
   if (followHex && followFrameOn()) frameFollowTrail();
-  else followFramePending = false;
+  else { followFramePending = false; followFrameExtent = null; }
 });
 
 /* Live data age for an entry: server age at poll time plus the
@@ -3064,16 +3210,58 @@ function paintStar(ac) {
   btn.setAttribute("aria-label", label);
 }
 let watchlistSeq = 0;
+/* Shared by refreshWatchlist and ensureWatchState: whichever
+   fetch wins watchlistSeq renders the list, so opening a detail
+   (ensureWatchState) before the init refresh lands cannot leave
+   the list stuck on "loading…" when its seq bump makes the init
+   response stale. */
+function renderWatchlistList(mine, env) {
+  const ul = $("watchlistList");
+  if (detailHex && entries.get(detailHex))
+    paintStar(entries.get(detailHex).ac);
+  refreshIcons(); applyFilters();
+  ul.innerHTML = "";
+  if (!mine.length && !env.length)
+    ul.appendChild(listItem("watchlist empty — add a hex, registration or callsign", null, "muted"));
+  for (const entry of mine) {
+    const li = document.createElement("li");
+    li.className = "watch-row";
+    const span = document.createElement("span"); span.textContent = String(entry);
+    const btn = document.createElement("button");
+    btn.type = "button"; btn.textContent = "✕"; btn.title = "Remove " + entry;
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      try {
+        const r = await fetch("/api/watchlist?entry=" + encodeURIComponent(entry),
+                              {method: "DELETE"});
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        refreshWatchlist();
+      } catch (e) { btn.disabled = false; $("watchMsg").textContent = "delete failed: " + e.message; }
+    });
+    li.appendChild(span); li.appendChild(btn); ul.appendChild(li);
+  }
+  for (const entry of env) {
+    ul.appendChild(listItem(String(entry) + " (from server env, read-only here)",
+                            null, "muted"));
+  }
+}
 async function ensureWatchState(ac) {
   if (watchState) { paintStar(ac); return; }
   const seq = ++watchlistSeq;
   try {
     const data = await getJSON("/api/watchlist");
     if (seq !== watchlistSeq) return;
-    watchState = {
-      mine: new Set((data.watchlist || []).map(x => String(x).toUpperCase())),
-      env: new Set((data.env_watchlist || []).map(x => String(x).toUpperCase()))};
-  } catch (e) { /* star stays outline; toggle will surface errors */ }
+    const mine = Array.isArray(data.watchlist) ? data.watchlist : [];
+    const env = Array.isArray(data.env_watchlist) ? data.env_watchlist : [];
+    watchState = {mine: new Set(mine.map(x => String(x).toUpperCase())),
+                  env: new Set(env.map(x => String(x).toUpperCase()))};
+    renderWatchlistList(mine, env);
+  } catch (e) {
+    /* Star stays outline; toggle will surface errors. The list
+       still needs an answer, not a stuck "loading…". */
+    if (seq === watchlistSeq)
+      mutedNote($("watchlistList"), historyOffNote(e));
+  }
   paintStar(ac);   // no-ops if user already switched aircraft
 }
 async function toggleStar(ac) {
@@ -3200,6 +3388,11 @@ function openAircraftDetail(ac) {
   fillProfile(ac, root);
 }
 function closeAircraftDetail() {
+  /* Manual dismiss (✕, Esc, opening another mobile sheet): a
+     pending search must not reopen the detail when it lands.
+     Before the early return, so Esc with no detail open still
+     dismisses the pending search. Search's own goto is exempt. */
+  if (!searchGoto) searchSeq++;
   pendingSelectedHex = null;
   if (!detailHex && !$("detailPanel").classList.contains("open")) return;
   const hex = detailHex;
@@ -3958,6 +4151,63 @@ const ALERT_RULE_LABELS = [
   ["visitor", "First-seen / rare visitor"]];
 let alertTuningState = null;   // last /api/alert-tuning payload
 let alertTuningSeq = 0;
+/* Every tuning read/write runs through this queue, and each
+   write collects its document inside the queued task: two
+   concurrent mutes used to collect from the same mutes list and
+   PUT whole documents, so the second overwrote the first
+   (lost update). Serialized, the second collect sees the first
+   mute in alertTuningState. Refresh is queued too, so a GET
+   cannot land between a PUT and its render and regress state. */
+let alertTuningQueue = Promise.resolve();
+function queueAlertTuning(task) {
+  const run = () => task();
+  const result = alertTuningQueue.then(run, run);
+  alertTuningQueue = result.catch(() => {});
+  return result;
+}
+/* Snapshot of the editable fields as last rendered from the
+   server; a render that finds the fields differ (unsaved edits,
+   or edits typed while a write was in flight) restores them
+   after rendering instead of clobbering them. Reset forces. */
+let alertTuningRenderedEdits = null;
+const AT_FIELD_IDS = ["atRadius", "atCooldown",
+                      "atPassRadius", "atPassEta"];
+function captureAlertTuningEdits() {
+  const values = {}, rules = {};
+  for (const id of AT_FIELD_IDS) values[id] = $(id).value;
+  for (const [id] of ALERT_RULE_LABELS) {
+    const box = document.querySelector(
+      '.at-rule-enabled[data-rule="' + id + '"]');
+    const cd = document.querySelector(
+      '.at-rule-cooldown[data-rule="' + id + '"]');
+    rules[id] = {enabled: box ? box.checked : true,
+                 cooldown: cd ? cd.value : ""};
+  }
+  return {values: values, rules: rules};
+}
+function alertTuningEditsKey(edits) {
+  const norm = v => {
+    const t = String(v).trim();
+    return t === "" ? "" : (isFinite(Number(t)) ? String(Number(t)) : t);
+  };
+  const values = {}, rules = {};
+  for (const id of AT_FIELD_IDS) values[id] = norm(edits.values[id]);
+  for (const [id] of ALERT_RULE_LABELS)
+    rules[id] = {enabled: edits.rules[id].enabled,
+                 cooldown: norm(edits.rules[id].cooldown)};
+  return JSON.stringify({values: values, rules: rules});
+}
+function restoreAlertTuningEdits(edits) {
+  for (const id of AT_FIELD_IDS) $(id).value = edits.values[id];
+  for (const [id] of ALERT_RULE_LABELS) {
+    const box = document.querySelector(
+      '.at-rule-enabled[data-rule="' + id + '"]');
+    const cd = document.querySelector(
+      '.at-rule-cooldown[data-rule="' + id + '"]');
+    if (box) box.checked = edits.rules[id].enabled;
+    if (cd) cd.value = edits.rules[id].cooldown;
+  }
+}
 function atNumOrNull(id, scale) {
   const v = $(id).value.trim();
   if (v === "") return null;
@@ -3992,7 +4242,12 @@ function collectAlertTuning() {
       ? (alertTuningState.tuning.mutes || []).slice() : []
   };
 }
-function renderAlertTuning(data) {
+function renderAlertTuning(data, opts) {
+  const edits = captureAlertTuningEdits();
+  const dirty = !(opts && opts.force) &&
+    alertTuningRenderedEdits !== null &&
+    alertTuningEditsKey(edits) !==
+      alertTuningEditsKey(alertTuningRenderedEdits);
   alertTuningState = data;
   const t = data.tuning || {}, eff = data.effective || {};
   const env = data.env_defaults || {};
@@ -4066,17 +4321,31 @@ function renderAlertTuning(data) {
     btn.addEventListener("click", async () => {
       btn.disabled = true;
       try {
-        const doc = collectAlertTuning();
-        doc.mutes.splice(i, 1);
-        await putAlertTuning(doc);
+        await queueAlertTuning(async () => {
+          const doc = collectAlertTuning();
+          /* Match by value at execution time, not the render-time
+             index: a queued mute add/remove ahead of this one
+             shifts indices. Already gone = nothing to write. */
+          const idx = doc.mutes.findIndex(x =>
+            x.hex === m.hex && x.rule === m.rule &&
+            x.expires_at === m.expires_at);
+          if (idx < 0) return;
+          doc.mutes.splice(idx, 1);
+          await putAlertTuning(doc);
+        });
         $("atMsg").textContent = "mute removed";
-      } catch (e) { $("atMsg").textContent = "failed: " + e.message; }
+      } catch (e) {
+        btn.disabled = false;
+        $("atMsg").textContent = "failed: " + e.message;
+      }
     });
     li.appendChild(span); li.appendChild(btn);
     ul.appendChild(li);
   });
+  alertTuningRenderedEdits = captureAlertTuningEdits();
+  if (dirty) restoreAlertTuningEdits(edits);
 }
-async function refreshAlertTuning() {
+async function refreshAlertTuningNow() {
   const seq = ++alertTuningSeq;
   try {
     const data = await getJSON("/api/alert-tuning");
@@ -4086,6 +4355,9 @@ async function refreshAlertTuning() {
       "alert tuning unavailable — " + e.message;
   }
 }
+function refreshAlertTuning() {
+  return queueAlertTuning(refreshAlertTuningNow);
+}
 async function putAlertTuning(doc) {
   const seq = ++alertTuningSeq;  // a write beats any in-flight GET
   const data = await apiJSON("PUT", "/api/alert-tuning", doc);
@@ -4094,21 +4366,24 @@ async function putAlertTuning(doc) {
 }
 async function saveAlertTuningFromUI() {
   try {
-    const doc = collectAlertTuning();
-    await putAlertTuning(doc);
+    await queueAlertTuning(async () => {
+      await putAlertTuning(collectAlertTuning());
+    });
     $("atMsg").textContent =
       "saved — the webhook engine uses these values now";
   } catch (e) { $("atMsg").textContent = "save failed: " + e.message; }
 }
 async function muteAlertHex(hex, seconds) {
   try {
-    if (!alertTuningState) await refreshAlertTuning();
-    if (!alertTuningState)
-      throw new Error("couldn't load alert tuning — try again");
-    const doc = collectAlertTuning();
-    doc.mutes.push({hex: String(hex).toLowerCase(), rule: null,
-                    expires_at: Math.floor(Date.now() / 1000) + seconds});
-    await putAlertTuning(doc);
+    await queueAlertTuning(async () => {
+      if (!alertTuningState) await refreshAlertTuningNow();
+      if (!alertTuningState)
+        throw new Error("couldn't load alert tuning — try again");
+      const doc = collectAlertTuning();
+      doc.mutes.push({hex: String(hex).toLowerCase(), rule: null,
+                      expires_at: Math.floor(Date.now() / 1000) + seconds});
+      await putAlertTuning(doc);
+    });
     $("atMsg").textContent = "muted " + String(hex).toUpperCase() +
       " for " + Math.round(seconds / 3600) + " h";
   } catch (e) { $("atMsg").textContent = "mute failed: " + e.message; }
@@ -4120,10 +4395,13 @@ function wireAlertTuning() {
     if (!window.confirm("Reset alert tuning to the .env defaults " +
           "(clears rule toggles, cooldowns and mutes)?")) return;
     try {
-      const seq = ++alertTuningSeq;
-      const data = await apiJSON(
-        "POST", "/api/alert-tuning/reset", {});
-      if (seq === alertTuningSeq) renderAlertTuning(data);
+      await queueAlertTuning(async () => {
+        const seq = ++alertTuningSeq;
+        const data = await apiJSON(
+          "POST", "/api/alert-tuning/reset", {});
+        if (seq === alertTuningSeq)
+          renderAlertTuning(data, {force: true});
+      });
       $("atMsg").textContent = "reset to env defaults";
     } catch (e) { $("atMsg").textContent = "reset failed: " + e.message; }
   });
@@ -4138,18 +4416,21 @@ function wireAlertTuning() {
       $("atMsg").textContent = "bad hex";
       return;
     }
+    const expiry = $("atMuteExpiry").value;
     try {
-      if (!alertTuningState) await refreshAlertTuning();
-      if (!alertTuningState)
-        throw new Error("couldn't load alert tuning — try again");
-      const doc = collectAlertTuning();
-      const expiry = $("atMuteExpiry").value;
-      doc.mutes.push({hex: hex || null, rule: rule,
-        expires_at: expiry
-          ? Math.floor(Date.now() / 1000) + parseInt(expiry, 10)
-          : null});
-      await putAlertTuning(doc);
-      $("atMuteHex").value = "";
+      await queueAlertTuning(async () => {
+        if (!alertTuningState) await refreshAlertTuningNow();
+        if (!alertTuningState)
+          throw new Error("couldn't load alert tuning — try again");
+        const doc = collectAlertTuning();
+        doc.mutes.push({hex: hex || null, rule: rule,
+          expires_at: expiry
+            ? Math.floor(Date.now() / 1000) + parseInt(expiry, 10)
+            : null});
+        await putAlertTuning(doc);
+      });
+      if ($("atMuteHex").value.trim().toLowerCase() === hex)
+        $("atMuteHex").value = "";
       $("atMsg").textContent = "mute added";
     } catch (e) { $("atMsg").textContent = "mute failed: " + e.message; }
   });
@@ -4929,8 +5210,14 @@ async function refreshPlaneAlertStatus() {
     if (seq !== paStatusSeq) return;
     paCategories = (data.categories && typeof data.categories === "object")
       ? Object.assign(Object.create(null), data.categories) : {};
-    if (pendingPaOnlyCategory) {
-      /* legacy single-category selection -> hide every other category */
+    if (pendingPaOnlyCategory &&
+        Object.keys(paCategories).length) {
+      /* Legacy single-category selection -> hide every other
+         category. Only consume it once a non-empty category list
+         has actually loaded: an early status response with no
+         categories yet (list not fetched / disabled) must keep
+         it pending for the refresh that does load them. A loaded
+         list without the category means it is gone: clear then. */
       if (Object.prototype.hasOwnProperty.call(
             paCategories, pendingPaOnlyCategory))
         paOff = new Set(Object.keys(paCategories)
@@ -5292,15 +5579,22 @@ function setProfilePoints(points, source) {
   dp.cursor = cursorTs !== null
     ? nearestIndexByTs(dp.points, cursorTs) : -1;
   drawProfile(dp.canvas, dp.points, dp.cursor);
-  if (dp.readout && dp.cursor >= 0)
-    dp.readout.textContent = profilePointText(dp.points[dp.cursor]);
-  if (dp.slider && dp.cursor >= 0)
-    dp.slider.value = String(dp.cursor);
+  if (dp.readout)
+    dp.readout.textContent = dp.cursor >= 0
+      ? profilePointText(dp.points[dp.cursor])
+      : profilePointText(null);
+  if (dp.slider)
+    dp.slider.value = String(Math.max(0, dp.cursor));
 }
 function updateDetailProfileFromTrail(points) {
   const dp = detailProfile;
   if (!dp || detailHex !== dp.hex || !dp.canvas.isConnected) return;
   if (points && points.length >= 2) setProfilePoints(points, "trail");
+  else if (dp.source === "trail")
+    /* Trail shrank below a drawable profile: clear it instead of
+       leaving the previous trail's profile/readout/slider up as
+       if current. A history-sourced profile stays as fallback. */
+    setProfilePoints([], "trail");
 }
 document.addEventListener("flightmap:trail-scrub", ev => {
   /* Map trail hover -> profile cursor. Our own profile-driven
@@ -5384,33 +5678,7 @@ async function refreshWatchlist() {
     const env = Array.isArray(data.env_watchlist) ? data.env_watchlist : [];
     watchState = {mine: new Set(mine.map(x => String(x).toUpperCase())),
                   env: new Set(env.map(x => String(x).toUpperCase()))};
-    if (detailHex && entries.get(detailHex))
-      paintStar(entries.get(detailHex).ac);
-    refreshIcons(); applyFilters();
-    ul.innerHTML = "";
-    if (!mine.length && !env.length)
-      ul.appendChild(listItem("watchlist empty — add a hex, registration or callsign", null, "muted"));
-    for (const entry of mine) {
-      const li = document.createElement("li");
-      li.className = "watch-row";
-      const span = document.createElement("span"); span.textContent = String(entry);
-      const btn = document.createElement("button");
-      btn.type = "button"; btn.textContent = "✕"; btn.title = "Remove " + entry;
-      btn.addEventListener("click", async () => {
-        btn.disabled = true;
-        try {
-          const r = await fetch("/api/watchlist?entry=" + encodeURIComponent(entry),
-                                {method: "DELETE"});
-          if (!r.ok) throw new Error("HTTP " + r.status);
-          refreshWatchlist();
-        } catch (e) { btn.disabled = false; $("watchMsg").textContent = "delete failed: " + e.message; }
-      });
-      li.appendChild(span); li.appendChild(btn); ul.appendChild(li);
-    }
-    for (const entry of env) {
-      ul.appendChild(listItem(String(entry) + " (from server env, read-only here)",
-                              null, "muted"));
-    }
+    renderWatchlistList(mine, env);
   } catch (e) { if (seq === watchlistSeq)
     mutedNote(ul, historyOffNote(e)); }
 }
@@ -5504,7 +5772,31 @@ function applyStateObject(state, opts) {
       const zoom = (typeof v.zoom === "number" && isFinite(v.zoom))
         ? Math.min(19, Math.max(0, v.zoom)) : map.getZoom();
       savedView = {lat: v.lat, lon: v.lon, zoom: zoom};
-      map.setView([v.lat, v.lon], zoom);
+      if (opts && opts.persist === false) {
+        /* Share-link apply: setView's moveend must not saveState
+           over the recipient's saved view. Suppress until that
+           moveend (registered after the save handler, so the
+           save check runs first), with a timeout fallback if
+           the view does not move and no moveend fires. The
+           cleared flag keeps the fallback from clobbering a
+           later suppression; clearing to false (not restoring
+           the prior value) avoids a stuck-true suppressMove
+           when restoreState's own timed clear fires in between
+           -- parseUrlState runs right after restoreState. */
+        let cleared = false;
+        const clearSuppress = () => {
+          if (cleared) return;
+          cleared = true;
+          map.off("moveend", clearSuppress);
+          suppressMove = false;
+        };
+        suppressMove = true;
+        map.on("moveend", clearSuppress);
+        try { map.setView([v.lat, v.lon], zoom); }
+        finally { setTimeout(clearSuppress, 700); }
+      } else {
+        map.setView([v.lat, v.lon], zoom);
+      }
     }
     applyFilters(); drawReceiver(); drawTerminator();
     if ($("lTrails").checked) refreshTrails();

@@ -74,14 +74,15 @@ class HistoryFeaturesTest(unittest.TestCase):
         self.assertEqual(self.hist.note_seen([rec()], now=now), [])
         events = self.hist.note_seen([rec(hex_id="fff001", t="ZZZZ")],
                                      now=now + 60)
-        kinds = {e["kind"] for e in events}
-        self.assertIn("first-seen", kinds)
-        self.assertIn("first-type", kinds)
+        # Coalesced: one event per hex per batch, detail names
+        # both the first-seen hex and the first-seen type.
+        self.assertEqual([e["kind"] for e in events], ["first-seen"])
+        self.assertIn("first ZZZZ seen", events[0]["detail"])
         # Rare return after the window.
         later = now + (app.VISITOR_RARE_DAYS + 1) * 86400
         events = self.hist.note_seen([rec()], now=later)
         self.assertIn("rare-return", {e["kind"] for e in events})
-        self.assertGreaterEqual(len(self.hist.visitors()), 3)
+        self.assertGreaterEqual(len(self.hist.visitors()), 2)
 
     def test_corridors_and_icon_coverage(self):
         now = time.time()
