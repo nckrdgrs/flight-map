@@ -997,25 +997,123 @@ def plane_alert_refresher():
 # ---------------------------------------------------------------- alerts
 EMERGENCY_SQUAWKS = {"7500", "7600", "7700"}
 
-_watchlist_ui = None  # lazily loaded set from WATCHLIST_FILE
-_watchlist_lock = threading.Lock()
-WATCHLIST_MAX = 1000
+# Multiple named watchlists (2026-12-18). On-disk format v2:
+# {"version": 2, "default_list_id": "default",
+#  "lists": [{"id", "name", "enabled", "entries": [...]}]}
+# The pre-existing format was a bare JSON list of entries; it
+# migrates in memory to one enabled default list named
+# "Watchlist" and is rewritten as v2 on the next save (the old
+# file is never rewritten just by being read). ALERT_WATCHLIST
+# from the environment stays a separate read-only built-in list,
+# always enabled, never persisted into the file. Matching
+# (alerts, passes, cold full-rate, map rings/filter) uses the
+# union of the env list and every *enabled* user list.
+_watchlists = None  # lazily loaded state dict (see _load_watchlists)
+_watchlist_lock = threading.RLock()
+WATCHLIST_MAX = 1000          # entries per list
+WATCHLISTS_MAX = 50           # named lists
+WATCHLIST_NAME_MAX = 60
 # Optional leading ~ : non-ICAO hexes from the feeds carry it
 # (e.g. ~a1b2c3) and alert matching compares the full hex.
 WATCHLIST_RE = re.compile(r"~?[A-Za-z0-9-]{1,16}\Z")
+_WATCHLIST_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
+
+
+def _clean_watch_entries(raw):
+    out = set()
+    if isinstance(raw, (list, tuple, set)):
+        for x in raw:
+            e = str(x).strip().upper()
+            if e and WATCHLIST_RE.match(e):
+                out.add(e)
+    return out
+
+
+def _default_watchlist_state(entries=()):
+    return {"default_list_id": "default",
+            "lists": [{"id": "default", "name": "Watchlist",
+                       "enabled": True,
+                       "entries": _clean_watch_entries(entries)}]}
+
+
+def _parse_watchlist_state(data):
+    """Validate/migrate parsed JSON -> state, or None if unusable.
+    A bare list is the legacy single-watchlist format."""
+    if isinstance(data, list):
+        return _default_watchlist_state(data)
+    if not isinstance(data, dict) \
+            or not isinstance(data.get("lists"), list):
+        return None
+    lists, seen_ids, seen_names = [], set(), set()
+    for raw in data["lists"][:WATCHLISTS_MAX]:
+        if not isinstance(raw, dict):
+            continue
+        lid = str(raw.get("id") or "").strip()
+        name = str(raw.get("name") or "").strip()[:WATCHLIST_NAME_MAX]
+        if not _WATCHLIST_ID_RE.match(lid) or not name \
+                or lid in seen_ids or name.lower() in seen_names:
+            continue
+        seen_ids.add(lid)
+        seen_names.add(name.lower())
+        lists.append({"id": lid, "name": name,
+                      "enabled": raw.get("enabled", True) is not False,
+                      "entries": _clean_watch_entries(
+                          raw.get("entries"))})
+    if not lists:
+        return _default_watchlist_state()
+    default_id = str(data.get("default_list_id") or "")
+    if default_id not in seen_ids:
+        default_id = lists[0]["id"]
+    return {"default_list_id": default_id, "lists": lists}
+
+
+def _load_watchlists():
+    global _watchlists
+    if _watchlists is None:
+        try:
+            with open(WATCHLIST_FILE, encoding="utf-8") as fh:
+                state = _parse_watchlist_state(json.load(fh))
+        except Exception:
+            state = None
+        _watchlists = state or _default_watchlist_state()
+    return _watchlists
+
+
+def _watchlist_by_id(state, list_id):
+    for lst in state["lists"]:
+        if lst["id"] == list_id:
+            return lst
+    return None
+
+
+def watchlist_lists():
+    """Deep-enough copy of the user lists (entries as sets)."""
+    with _watchlist_lock:
+        state = _load_watchlists()
+        return [{"id": l["id"], "name": l["name"],
+                 "enabled": l["enabled"],
+                 "entries": set(l["entries"])}
+                for l in state["lists"]]
+
+
+def watchlist_default_id():
+    with _watchlist_lock:
+        return _load_watchlists()["default_list_id"]
+
+
+def watchlist_enabled_entries():
+    with _watchlist_lock:
+        out = set()
+        for lst in _load_watchlists()["lists"]:
+            if lst["enabled"]:
+                out |= lst["entries"]
+        return out
 
 
 def watchlist_ui():
-    global _watchlist_ui
-    if _watchlist_ui is None:
-        try:
-            with open(WATCHLIST_FILE, encoding="utf-8") as fh:
-                data = json.load(fh)
-            _watchlist_ui = {str(x).strip().upper() for x in data
-                             if str(x).strip()}
-        except Exception:
-            _watchlist_ui = set()
-    return _watchlist_ui
+    """Compat: union of enabled user-list entries (the old single
+    UI watchlist)."""
+    return watchlist_enabled_entries()
 
 
 def _hex_alias(entry):
@@ -1032,28 +1130,187 @@ def _hex_alias(entry):
 
 
 def watchlist_all():
-    entries = ALERT_WATCHLIST | watchlist_ui()
+    entries = ALERT_WATCHLIST | watchlist_enabled_entries()
     return entries | {a for a in (_hex_alias(e) for e in entries)
                       if a}
 
 
+def watchlist_payload():
+    with _watchlist_lock:
+        state = _load_watchlists()
+        lists = [{"id": l["id"], "name": l["name"],
+                  "enabled": l["enabled"], "builtin": False,
+                  "default": l["id"] == state["default_list_id"],
+                  "entries": sorted(l["entries"])}
+                 for l in state["lists"]]
+        return {
+            # Legacy fields: effective (enabled) user entries + env.
+            "watchlist": sorted(watchlist_enabled_entries()),
+            "env_watchlist": sorted(ALERT_WATCHLIST),
+            "lists": lists,
+            "default_list_id": state["default_list_id"],
+            "env_list": {"id": "env", "name": "Server env",
+                         "enabled": True, "builtin": True,
+                         "default": False,
+                         "entries": sorted(ALERT_WATCHLIST)},
+        }
+
+
 def watchlist_save():
-    """Persist the UI watchlist. Caller holds _watchlist_lock (or is
-    single-threaded): concurrent saves shared one .tmp name and
-    raced each other's os.replace."""
-    parent = os.path.dirname(os.path.abspath(WATCHLIST_FILE))
-    os.makedirs(parent, exist_ok=True)
-    tmp = "%s.tmp-%d" % (WATCHLIST_FILE, threading.get_ident())
-    try:
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(sorted(watchlist_ui()), fh)
-        os.replace(tmp, WATCHLIST_FILE)
-    except Exception:
+    """Persist named watchlists (format v2) atomically. Caller
+    holds _watchlist_lock (or is single-threaded)."""
+    with _watchlist_lock:
+        state = _load_watchlists()
+        data = {"version": 2,
+                "default_list_id": state["default_list_id"],
+                "lists": [{"id": l["id"], "name": l["name"],
+                           "enabled": l["enabled"],
+                           "entries": sorted(l["entries"])}
+                          for l in state["lists"]]}
+        parent = os.path.dirname(os.path.abspath(WATCHLIST_FILE))
+        os.makedirs(parent, exist_ok=True)
+        tmp = "%s.tmp-%d" % (WATCHLIST_FILE, threading.get_ident())
         try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(data, fh)
+            os.replace(tmp, WATCHLIST_FILE)
+        except Exception:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
+
+
+def _watchlist_snapshot(state):
+    return {"default_list_id": state["default_list_id"],
+            "lists": [{"id": l["id"], "name": l["name"],
+                       "enabled": l["enabled"],
+                       "entries": set(l["entries"])}
+                      for l in state["lists"]]}
+
+
+def _watchlist_mutate(fn):
+    """Run fn(state) under the lock, persist, roll back in memory
+    if the save fails. fn raises ValueError for bad requests
+    (nothing is saved then). Returns the public payload."""
+    global _watchlists
+    with _watchlist_lock:
+        state = _load_watchlists()
+        before = _watchlist_snapshot(state)
+        result = fn(state)
+        try:
+            watchlist_save()
+        except Exception:
+            _watchlists = before
+            raise
+        return result
+
+
+def _clean_watchlist_name(raw):
+    name = raw.strip() if isinstance(raw, str) else ""
+    if not name or len(name) > WATCHLIST_NAME_MAX:
+        raise ValueError("list name must be 1-%d characters"
+                         % WATCHLIST_NAME_MAX)
+    return name
+
+
+def _check_watchlist_name_free(state, name, except_id=None):
+    for lst in state["lists"]:
+        if lst["id"] != except_id \
+                and lst["name"].lower() == name.lower():
+            raise ValueError("a watchlist named %r already exists"
+                             % name)
+
+
+def watchlist_create(name):
+    name = _clean_watchlist_name(name)
+
+    def fn(state):
+        if len(state["lists"]) >= WATCHLISTS_MAX:
+            raise ValueError("too many watchlists (max %d)"
+                             % WATCHLISTS_MAX)
+        _check_watchlist_name_free(state, name)
+        base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") \
+            or "list"
+        lid, n = base[:48], 2
+        while _watchlist_by_id(state, lid) is not None:
+            lid = "%s-%d" % (base[:44], n)
+            n += 1
+        state["lists"].append({"id": lid, "name": name,
+                                "enabled": True, "entries": set()})
+        return lid
+    return _watchlist_mutate(fn)
+
+
+def watchlist_update(list_id, name=None, enabled=None, default=None):
+    def fn(state):
+        lst = _watchlist_by_id(state, list_id)
+        if lst is None:
+            raise KeyError(list_id)
+        if name is not None:
+            clean = _clean_watchlist_name(name)
+            _check_watchlist_name_free(state, clean, except_id=list_id)
+            lst["name"] = clean
+        if enabled is not None:
+            lst["enabled"] = bool(enabled)
+        if default:
+            state["default_list_id"] = list_id
+        return list_id
+    return _watchlist_mutate(fn)
+
+
+def watchlist_delete(list_id):
+    def fn(state):
+        lst = _watchlist_by_id(state, list_id)
+        if lst is None:
+            raise KeyError(list_id)
+        if len(state["lists"]) <= 1:
+            raise ValueError("cannot delete the only watchlist")
+        state["lists"] = [l for l in state["lists"]
+                          if l["id"] != list_id]
+        if state["default_list_id"] == list_id:
+            state["default_list_id"] = state["lists"][0]["id"]
+        return list_id
+    return _watchlist_mutate(fn)
+
+
+def watchlist_add_entry(entry, list_id=None):
+    entry = entry.strip().upper() if isinstance(entry, str) else ""
+    if not WATCHLIST_RE.match(entry):
+        raise ValueError("bad entry: 1-16 letters/digits/hyphens, "
+                         "optional leading ~ for non-ICAO hex")
+
+    def fn(state):
+        lid = list_id or state["default_list_id"]
+        lst = _watchlist_by_id(state, lid)
+        if lst is None:
+            raise KeyError(lid)
+        if entry not in lst["entries"] \
+                and len(lst["entries"]) >= WATCHLIST_MAX:
+            raise ValueError("watchlist %r is full (max %d entries)"
+                             % (lst["name"], WATCHLIST_MAX))
+        lst["entries"].add(entry)
+        return lid
+    return _watchlist_mutate(fn)
+
+
+def watchlist_remove_entry(entry, list_id=None):
+    """Remove from one list, or from every user list when
+    list_id is None (legacy DELETE behaviour)."""
+    entry = entry.strip().upper() if isinstance(entry, str) else ""
+
+    def fn(state):
+        if list_id:
+            lst = _watchlist_by_id(state, list_id)
+            if lst is None:
+                raise KeyError(list_id)
+            lst["entries"].discard(entry)
+        else:
+            for lst in state["lists"]:
+                lst["entries"].discard(entry)
+        return entry
+    return _watchlist_mutate(fn)
 
 
 # --- alert tuning (item 10): server-persisted, env = defaults ---
@@ -7743,9 +8000,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "not listed"}, 404)
             else:
                 self.send_json({"hex": _pa_key(hex_id), "pa": entry})
-        elif path == "/api/watchlist":
-            self.send_json({"watchlist": sorted(watchlist_ui()),
-                            "env_watchlist": sorted(ALERT_WATCHLIST)})
+        elif path in ("/api/watchlist", "/api/watchlists"):
+            self.send_json(watchlist_payload())
         elif path == "/api/export/aircraft.json":
             self.send_body(json.dumps(snapshot(parse_bbox(qs), 20000)),
                            "application/json", 200,
@@ -7839,32 +8095,27 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": "bad JSON body"}, 400)
             return
         if path == "/api/watchlist":
-            raw = body.get("entry")
-            entry = raw.strip().upper() if isinstance(raw, str) else ""
-            if not WATCHLIST_RE.match(entry):
-                self.send_json(
-                    {"error": "bad entry: 1-16 letters/digits/hyphens, "
-                     "optional leading ~ for non-ICAO hex"},
-                    400)
+            self.handle_watchlist_entry_add(body)
+        elif path == "/api/watchlists":
+            try:
+                watchlist_create(body.get("name"))
+            except ValueError as exc:
+                self.send_json({"error": str(exc)}, 400)
                 return
-            with _watchlist_lock:
-                if entry not in watchlist_ui() \
-                        and len(watchlist_ui()) >= WATCHLIST_MAX:
-                    self.send_json({"error": "watchlist full"}, 400)
-                    return
-                was_present = entry in watchlist_ui()
-                watchlist_ui().add(entry)
-                try:
-                    watchlist_save()
-                except Exception as exc:
-                    if not was_present:
-                        watchlist_ui().discard(entry)
-                    self.send_json(
-                        {"error": "save failed: %s" % exc}, 500)
-                    return
-                saved = sorted(watchlist_ui())
-            self.send_json({"watchlist": saved,
-                            "env_watchlist": sorted(ALERT_WATCHLIST)})
+            except Exception as exc:
+                self.send_json({"error": "save failed: %s" % exc}, 500)
+                return
+            self.send_json(watchlist_payload())
+        elif path.startswith("/api/watchlists/"):
+            parts = path.split("/")
+            # /api/watchlists/{id}            update/rename/enable/default
+            # /api/watchlists/{id}/entries    add entry
+            if len(parts) == 4:
+                self.handle_watchlist_update(parts[3], body)
+            elif len(parts) == 5 and parts[4] == "entries":
+                self.handle_watchlist_entry_add(body, parts[3])
+            else:
+                self.send_body("not found", "text/plain", 404)
         elif path == "/api/alert-tuning":
             self.handle_alert_tuning_write(body)
         elif path == "/api/alert-tuning/reset":
@@ -7901,12 +8152,64 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/alert-tuning":
             self.handle_alert_tuning_write(body)
+        elif path.startswith("/api/watchlists/") \
+                and len(path.split("/")) == 4:
+            self.handle_watchlist_update(path.split("/")[3], body)
         elif path == "/api/interesting-tuning":
             self.handle_interesting_tuning_write(body)
         elif path.startswith("/api/geofences/"):
             self.handle_geofence_write(body, path.rsplit("/", 1)[1])
         else:
             self.send_body("not found", "text/plain", 404)
+
+    def handle_watchlist_entry_add(self, body, list_id=None):
+        # No authentication, like geofences/alert tuning (README).
+        try:
+            watchlist_add_entry(
+                body.get("entry"),
+                list_id or body.get("list_id") or None)
+        except KeyError:
+            self.send_json({"error": "no such watchlist"}, 404)
+            return
+        except ValueError as exc:
+            self.send_json({"error": str(exc)}, 400)
+            return
+        except Exception as exc:
+            self.send_json({"error": "save failed: %s" % exc}, 500)
+            return
+        self.send_json(watchlist_payload())
+
+    def handle_watchlist_entry_remove(self, entry, list_id=None):
+        try:
+            watchlist_remove_entry(entry, list_id or None)
+        except KeyError:
+            self.send_json({"error": "no such watchlist"}, 404)
+            return
+        except Exception as exc:
+            self.send_json({"error": "save failed: %s" % exc}, 500)
+            return
+        self.send_json(watchlist_payload())
+
+    def handle_watchlist_update(self, list_id, body):
+        name = body.get("name") if "name" in body else None
+        enabled = body.get("enabled") if "enabled" in body else None
+        if enabled is not None and not isinstance(enabled, bool):
+            self.send_json({"error": "enabled must be a boolean"}, 400)
+            return
+        default = body.get("default") is True
+        try:
+            watchlist_update(list_id, name=name, enabled=enabled,
+                             default=default)
+        except KeyError:
+            self.send_json({"error": "no such watchlist"}, 404)
+            return
+        except ValueError as exc:
+            self.send_json({"error": str(exc)}, 400)
+            return
+        except Exception as exc:
+            self.send_json({"error": "save failed: %s" % exc}, 500)
+            return
+        self.send_json(watchlist_payload())
 
     def handle_alert_tuning_write(self, body):
         # No authentication, like watchlist/geofences: anyone who
@@ -8057,21 +8360,30 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path.rstrip("/") or "/"
         qs = parse_qs(parsed.query)
         if path == "/api/watchlist":
-            entry = qs.get("entry", [""])[0].strip().upper()
-            with _watchlist_lock:
-                was_present = entry in watchlist_ui()
-                watchlist_ui().discard(entry)
+            self.handle_watchlist_entry_remove(
+                qs.get("entry", [""])[0],
+                qs.get("list_id", [None])[0])
+        elif path.startswith("/api/watchlists/"):
+            parts = path.split("/")
+            if len(parts) == 4:
                 try:
-                    watchlist_save()
+                    watchlist_delete(parts[3])
+                except KeyError:
+                    self.send_json({"error": "no such watchlist"}, 404)
+                    return
+                except ValueError as exc:
+                    self.send_json({"error": str(exc)}, 400)
+                    return
                 except Exception as exc:
-                    if was_present:
-                        watchlist_ui().add(entry)
                     self.send_json(
                         {"error": "save failed: %s" % exc}, 500)
                     return
-                saved = sorted(watchlist_ui())
-            self.send_json({"watchlist": saved,
-                            "env_watchlist": sorted(ALERT_WATCHLIST)})
+                self.send_json(watchlist_payload())
+            elif len(parts) == 5 and parts[4] == "entries":
+                self.handle_watchlist_entry_remove(
+                    qs.get("entry", [""])[0], parts[3])
+            else:
+                self.send_body("not found", "text/plain", 404)
         elif path.startswith("/api/geofences/"):
             try:
                 fence_id = int(path.rsplit("/", 1)[1])

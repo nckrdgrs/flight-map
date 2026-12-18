@@ -219,9 +219,16 @@ The global map (`:8081`) includes:
   top-left, top to bottom (left to right on mobile): the
   labelled **☰ Flight map** button, which toggles the settings
   menu, then **Layers** (▱, `y` key), then **Filters** (⧩, `f`
-  key, badge shows active-filter count). The settings menu holds
+  key, badge shows active-filter count). Only one of the three
+  menus is open at a time — opening one closes the other two, on
+  desktop and mobile (shortcuts `f`/`y` and the command palette
+  follow the same rule; the right Info window is separate). The
+  settings menu holds
   search, watchlist, saved views/share/export/screenshot,
-  settings incl. basemap and icon size, and playback. The left
+  settings incl. basemap, icon size and mouse-wheel zoom
+  fineness, and playback. Zoom is fractional: quarter-level
+  steps, half-level +/− buttons, and 120 wheel pixels per zoom
+  level by default (Settings slider, 60–240; higher = finer). The left
   panels open below that button column. Filters and
   Layers are no longer categories inside the hamburger menu; their
   controls persist in the browser, in saved views, and in share
@@ -552,17 +559,37 @@ history DB and degrades gracefully if history is disabled.
   **Screenshot PNG** composites the visible tiles and aircraft
   onto a canvas; if the basemap's tiles block cross-origin reads
   it falls back to aircraft on a blank background and says so.
-- **Watchlist UI** — add/remove alert watchlist entries in the
-  panel; they persist to `data/globalmap/watchlist.json`
-  (`WATCHLIST_FILE`) and apply immediately, no restart. Entries
-  from `ALERT_WATCHLIST` in `.env` still work and are read-only in
-  the UI. The aircraft detail panel has a star button at the top:
-  outline when the airframe is not watchlisted, solid gold when it
-  is (matched by hex, registration, or callsign); clicking toggles
-  the airframe's hex entry. Env-sourced entries show filled but
-  explain they must be removed in `.env`. Note: the UI endpoints have no authentication, like the
-  rest of this personal LAN map — do not expose globalmap to the
-  internet.
+- **Named watchlists** — multiple watchlists in the left menu:
+  create, rename, delete, enable/disable each list, and choose
+  which is the **default**. Entries are hex / registration /
+  callsign (matched against all three). Lists persist server-side
+  to `data/globalmap/watchlist.json` (`WATCHLIST_FILE`, format v2)
+  and apply immediately, no restart; a pre-existing single-list
+  `watchlist.json` (bare JSON list) migrates automatically into
+  an enabled default list named "Watchlist" and is rewritten as
+  v2 on the next save. `ALERT_WATCHLIST` in `.env` remains a
+  separate read-only built-in list, always enabled, never written
+  to the file. Matching — watchlist ring/badge, cluster
+  exemption, overhead-pass prediction, cold full-rate retention
+  and watchlist alerts — uses the union of the env list and every
+  **enabled** list; disabling a list silences it everywhere
+  without deleting it. The Filters menu's Watchlist-only toggle
+  has a list selector: all enabled lists + env (default), one
+  named list (a disabled list can still be selected to inspect
+  it), or the env list alone; the choice persists in the browser
+  and saved views. The aircraft detail panel's star is solid
+  gold when the airframe is on any enabled list or the env list;
+  clicking it toggles the airframe in the **default** list, and
+  the checkboxes under the star add/remove it in specific lists.
+  API: `GET /api/watchlists` (also `GET /api/watchlist`),
+  `POST /api/watchlists` (create), `POST|PUT /api/watchlists/{id}`
+  (`{name, enabled, default}`), `DELETE /api/watchlists/{id}`,
+  `POST /api/watchlists/{id}/entries`,
+  `DELETE /api/watchlists/{id}/entries?entry=…`; the legacy
+  `POST|DELETE /api/watchlist` entry endpoints still work
+  (`list_id` optional, default list if omitted). Note: the UI
+  endpoints have no authentication, like the rest of this
+  personal LAN map — do not expose globalmap to the internet.
 - **Mobile layout** — on narrow screens the left menu, Filters,
   Layers, right Info panel, and aircraft detail panel become
   bottom sheets, one at a time (opening one closes the others;

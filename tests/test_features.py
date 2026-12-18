@@ -178,16 +178,15 @@ class DetectorTest(unittest.TestCase):
             app.RECEIVER_LAT, app.RECEIVER_LON = old
 
     def test_watchlist_roundtrip(self):
-        old_file, old_ui = app.WATCHLIST_FILE, app._watchlist_ui
+        old_file, old_ui = app.WATCHLIST_FILE, app._watchlists
         app.WATCHLIST_FILE = os.path.join(self.tmp.name, "wl.json")
-        app._watchlist_ui = None
+        app._watchlists = None
         try:
-            app.watchlist_ui().add("ABC123")
-            app.watchlist_save()
-            app._watchlist_ui = None
+            app.watchlist_add_entry("ABC123")
+            app._watchlists = None
             self.assertIn("ABC123", app.watchlist_all())
         finally:
-            app.WATCHLIST_FILE, app._watchlist_ui = old_file, old_ui
+            app.WATCHLIST_FILE, app._watchlists = old_file, old_ui
 
 
 class AuditFixesTest(unittest.TestCase):
@@ -315,9 +314,9 @@ class AuditFixesTest(unittest.TestCase):
             app.HISTORY_BACKUP_KEEP = old_keep
 
     def test_watchlist_registration_matches_alert_and_pass(self):
-        old = (app.RECEIVER_LAT, app.RECEIVER_LON, app._watchlist_ui)
+        old = (app.RECEIVER_LAT, app.RECEIVER_LON, app._watchlists)
         app.RECEIVER_LAT, app.RECEIVER_LON = 40.0, -74.0
-        app._watchlist_ui = {"N12345"}
+        app._watchlists = app._default_watchlist_state({"N12345"})
         try:
             now = time.time()
             r = rec(ts=now, lat=41.0, track=180, gs=240, r="N12345")
@@ -331,7 +330,7 @@ class AuditFixesTest(unittest.TestCase):
             r["alt_baro"] = "ground"  # taxiing: no pass
             self.assertEqual(app.overhead_passes(now=now)["passes"], [])
         finally:
-            app.RECEIVER_LAT, app.RECEIVER_LON, app._watchlist_ui = old
+            app.RECEIVER_LAT, app.RECEIVER_LON, app._watchlists = old
 
     def test_expire_and_cache_bounds(self):
         app._prev_squawk["abc123"] = "1200"
@@ -401,9 +400,9 @@ class AuditFixesTest(unittest.TestCase):
         import urllib.error
         import urllib.request
         from http.server import ThreadingHTTPServer
-        old_file, old_ui = app.WATCHLIST_FILE, app._watchlist_ui
+        old_file, old_ui = app.WATCHLIST_FILE, app._watchlists
         app.WATCHLIST_FILE = os.path.join(self.tmp.name, "wl.json")
-        app._watchlist_ui = set()
+        app._watchlists = app._default_watchlist_state()
         server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
         port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -422,12 +421,14 @@ class AuditFixesTest(unittest.TestCase):
             self.assertEqual(post(b'{"entry": "AB CD"}'), 400)
             self.assertEqual(post(b'{"entry": "N12345"}'), 200)
             self.assertIn("N12345", app.watchlist_ui())
-            self.assertEqual(json_mod.loads(
-                pathlib.Path(app.WATCHLIST_FILE).read_text()), ["N12345"])
+            saved = json_mod.loads(
+                pathlib.Path(app.WATCHLIST_FILE).read_text())
+            self.assertEqual(saved["version"], 2)
+            self.assertEqual(saved["lists"][0]["entries"], ["N12345"])
         finally:
             server.shutdown()
             server.server_close()
-            app.WATCHLIST_FILE, app._watchlist_ui = old_file, old_ui
+            app.WATCHLIST_FILE, app._watchlists = old_file, old_ui
 
     def test_frontend_audit_fixes_present(self):
         html = (pathlib.Path(__file__).parent.parent

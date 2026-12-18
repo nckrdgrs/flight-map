@@ -998,12 +998,12 @@ class FrontendPersistenceTest(unittest.TestCase):
         self.assertIn("function toggleStar(ac)", html)
         self.assertIn("function starStateFor(ac)", html)
         self.assertIn("detailHex !== ac.hex", html)
-        self.assertIn('body: JSON.stringify({entry: entry})', html)
-        self.assertIn("read-only here", html)
+        self.assertIn('"/entries"', html)  # per-list entry API
+        self.assertIn("read-only", html)
         # blind toggle refused when watchlist state failed to load;
         # env+UI overlap explained after removing the UI entry
-        self.assertIn("couldn't load the watchlist", html)
-        self.assertIn("still on", html)
+        self.assertIn("couldn't load the watchlists", html)
+        self.assertIn("still watchlisted via", html)
         # non-ICAO ~hex entries accepted by the manual add form
         self.assertIn(r"/^~?[A-Z0-9-]{1,16}$/", html)
 

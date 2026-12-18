@@ -262,11 +262,11 @@ class BackendAuditTest(unittest.TestCase):
                                  "flags": ["watchlist"],
                                  "alert": True}}
         old = (app.geofence_tracker, app._fences_cache,
-               app._watchlist_ui, app.pg_store)
+               app._watchlists, app.pg_store)
         try:
             app.geofence_tracker = storage.GeofenceTracker([fence])
             app._fences_cache = [fence]
-            app._watchlist_ui = {"N123UA"}
+            app._watchlists = app._default_watchlist_state({"N123UA"})
             app.pg_store = None
             app.recent_alerts.clear()
             app._geofence_scan(
@@ -276,7 +276,7 @@ class BackendAuditTest(unittest.TestCase):
             self.assertTrue(list(app.recent_alerts))
         finally:
             (app.geofence_tracker, app._fences_cache,
-             app._watchlist_ui, app.pg_store) = old
+             app._watchlists, app.pg_store) = old
 
 
 class BackendAudit2Test(unittest.TestCase):

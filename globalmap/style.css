@@ -438,3 +438,17 @@ body.drawing-fence #map { cursor: crosshair; }
 .profile-canvas { width: 100%; }
 .receiver-marker-icon { font-size: 18px; text-align: center;
   text-shadow: 0 0 3px #fff; }
+
+/* Named watchlists (2026-12-18). */
+.watch-list-block { border-top: 1px solid #2a323d; padding: 6px 0; }
+.watch-list-head { display: flex; align-items: center; gap: 8px;
+  flex-wrap: wrap; }
+.watch-list-head label { margin: 0; }
+.watch-list-actions { margin-left: auto; display: flex; gap: 4px;
+  flex-wrap: wrap; }
+.watch-list-actions button { padding: 2px 8px; }
+.watch-entries { max-height: 160px; }
+.star-lists { display: flex; flex-wrap: wrap; gap: 4px 10px;
+  align-items: center; padding: 2px 10px 6px; font-size: 12px; }
+.star-lists:empty { display: none; }
+.star-lists label.inline { margin: 0; cursor: pointer; }

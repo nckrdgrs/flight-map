@@ -277,10 +277,10 @@ const mute = hex => queueAlertTuning(async () => {
 class WatchlistRenderTest(unittest.TestCase):
     def test_ensure_watch_state_renders_list(self):  # 23
         ensure = extract_function("ensureWatchState")
-        self.assertIn("renderWatchlistList(mine, env)", ensure)
+        self.assertIn("renderWatchlistList()", ensure)
         self.assertIn("mutedNote", ensure)  # error, not stuck loading
         refresh = extract_function("refreshWatchlist")
-        self.assertIn("renderWatchlistList(mine, env)", refresh)
+        self.assertIn("renderWatchlistList()", refresh)
 
 
 class MobilePersistTest(unittest.TestCase):

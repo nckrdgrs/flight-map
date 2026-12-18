@@ -1,0 +1,285 @@
+"""Named watchlists + rail exclusivity + finer zoom (2026-12-18)."""
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent
+                       / "globalmap"))
+import app  # noqa: E402
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+HTML = (ROOT / "globalmap" / "index.html").read_text()
+CSS = (ROOT / "globalmap" / "style.css").read_text()
+
+
+class WatchlistIsolation(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.old = (app.WATCHLIST_FILE, app._watchlists,
+                    app.ALERT_WATCHLIST)
+        app.WATCHLIST_FILE = os.path.join(self.tmp.name, "wl.json")
+        app._watchlists = None
+        app.ALERT_WATCHLIST = set()
+
+    def tearDown(self):
+        (app.WATCHLIST_FILE, app._watchlists,
+         app.ALERT_WATCHLIST) = self.old
+        self.tmp.cleanup()
+
+
+class MigrationTest(WatchlistIsolation):
+    def test_legacy_bare_list_migrates_to_default(self):
+        pathlib.Path(app.WATCHLIST_FILE).write_text(
+            json.dumps(["abc123", "N12345", "bad entry!", "abc123"]))
+        payload = app.watchlist_payload()
+        self.assertEqual(payload["default_list_id"], "default")
+        self.assertEqual(len(payload["lists"]), 1)
+        self.assertEqual(payload["lists"][0]["name"], "Watchlist")
+        self.assertTrue(payload["lists"][0]["enabled"])
+        self.assertTrue(payload["lists"][0]["default"])
+        self.assertEqual(payload["lists"][0]["entries"],
+                         ["ABC123", "N12345"])
+        # Reading does not rewrite the legacy file...
+        self.assertEqual(
+            json.loads(pathlib.Path(app.WATCHLIST_FILE).read_text()),
+            ["abc123", "N12345", "bad entry!", "abc123"])
+        # ...the next save writes format v2.
+        app.watchlist_add_entry("UAL123")
+        saved = json.loads(pathlib.Path(app.WATCHLIST_FILE).read_text())
+        self.assertEqual(saved["version"], 2)
+        self.assertEqual(saved["lists"][0]["entries"],
+                         ["ABC123", "N12345", "UAL123"])
+
+    def test_corrupt_file_falls_back_to_empty_default(self):
+        pathlib.Path(app.WATCHLIST_FILE).write_text("{not json")
+        payload = app.watchlist_payload()
+        self.assertEqual(payload["lists"][0]["entries"], [])
+
+    def test_v2_roundtrip_and_bad_rows_skipped(self):
+        pathlib.Path(app.WATCHLIST_FILE).write_text(json.dumps({
+            "version": 2, "default_list_id": "gone",
+            "lists": [
+                {"id": "tankers", "name": "Tankers", "enabled": False,
+                 "entries": ["ae1234"]},
+                {"id": "tankers", "name": "Dupe id", "entries": []},
+                {"id": "bad id!", "name": "Bad", "entries": []},
+                {"id": "x", "name": "tankers", "entries": []},
+                "junk",
+            ]}))
+        payload = app.watchlist_payload()
+        self.assertEqual([l["id"] for l in payload["lists"]],
+                         ["tankers"])
+        self.assertEqual(payload["default_list_id"], "tankers")
+        self.assertFalse(payload["lists"][0]["enabled"])
+
+
+class CrudTest(WatchlistIsolation):
+    def test_create_rename_enable_default_delete(self):
+        lid = app.watchlist_create("Tankers")
+        self.assertEqual(lid, "tankers")
+        with self.assertRaises(ValueError):
+            app.watchlist_create("tankers")      # duplicate name
+        with self.assertRaises(ValueError):
+            app.watchlist_create("   ")
+        with self.assertRaises(ValueError):
+            app.watchlist_create("x" * 61)
+        app.watchlist_add_entry("ae1234", lid)
+        app.watchlist_update(lid, name="Refuelers", enabled=False,
+                             default=True)
+        payload = app.watchlist_payload()
+        lst = [l for l in payload["lists"] if l["id"] == lid][0]
+        self.assertEqual(lst["name"], "Refuelers")
+        self.assertFalse(lst["enabled"])
+        self.assertEqual(payload["default_list_id"], lid)
+        # Disabled list entries do not match.
+        self.assertNotIn("AE1234", app.watchlist_all())
+        app.watchlist_update(lid, enabled=True)
+        self.assertIn("AE1234", app.watchlist_all())
+        # Deleting the default moves default to a remaining list.
+        app.watchlist_delete(lid)
+        payload = app.watchlist_payload()
+        self.assertEqual(payload["default_list_id"], "default")
+        with self.assertRaises(ValueError):
+            app.watchlist_delete("default")      # only list left
+        with self.assertRaises(KeyError):
+            app.watchlist_delete("nope")
+        with self.assertRaises(KeyError):
+            app.watchlist_update("nope", enabled=True)
+
+    def test_entries_per_list_and_env_builtin(self):
+        app.ALERT_WATCHLIST = {"ENV123"}
+        lid = app.watchlist_create("Military")
+        app.watchlist_add_entry("abc123")            # default list
+        app.watchlist_add_entry("def456", lid)
+        app.watchlist_add_entry("def456", lid)       # idempotent
+        payload = app.watchlist_payload()
+        self.assertEqual(payload["watchlist"], ["ABC123", "DEF456"])
+        self.assertEqual(payload["env_watchlist"], ["ENV123"])
+        self.assertTrue(payload["env_list"]["builtin"])
+        self.assertEqual(payload["env_list"]["entries"], ["ENV123"])
+        self.assertIn("ENV123", app.watchlist_all())
+        # Env entries are not persisted into the file.
+        saved = pathlib.Path(app.WATCHLIST_FILE).read_text()
+        self.assertNotIn("ENV123", saved)
+        # Remove from one list only; legacy remove clears all lists.
+        app.watchlist_add_entry("abc123", lid)
+        app.watchlist_remove_entry("abc123", lid)
+        self.assertIn("ABC123", app.watchlist_all())
+        app.watchlist_remove_entry("abc123")
+        self.assertNotIn("ABC123", app.watchlist_all())
+        with self.assertRaises(ValueError):
+            app.watchlist_add_entry("bad entry")
+        with self.assertRaises(KeyError):
+            app.watchlist_add_entry("abc123", "nope")
+
+    def test_disabled_list_does_not_alert(self):
+        lid = app.watchlist_create("Off list")
+        app.watchlist_add_entry("N12345", lid)
+        app.watchlist_update(lid, enabled=False)
+        old = (app.RECEIVER_LAT, app.RECEIVER_LON)
+        app.RECEIVER_LAT, app.RECEIVER_LON = 40.0, -74.0
+        try:
+            import time
+            rec = {"hex": "abc123", "lat": 41.0, "lon": -74.0,
+                   "flight": "", "r": "N12345", "squawk": "1200",
+                   "dbFlags": 0, "_pos_time": time.time()}
+            rules = [n for n, _ in app.alert_rules_for(rec)]
+            self.assertNotIn("watchlist", rules)
+            app.watchlist_update(lid, enabled=True)
+            rules = [n for n, _ in app.alert_rules_for(rec)]
+            self.assertIn("watchlist", rules)
+        finally:
+            app.RECEIVER_LAT, app.RECEIVER_LON = old
+
+    def test_save_failure_rolls_back(self):
+        app.WATCHLIST_FILE = os.path.join(
+            self.tmp.name, "no-such-dir", "..", "wl.json")
+        # Point at a path whose parent is a file: makedirs fails.
+        blocker = os.path.join(self.tmp.name, "blocker")
+        pathlib.Path(blocker).write_text("x")
+        app.WATCHLIST_FILE = os.path.join(blocker, "wl.json")
+        with self.assertRaises(Exception):
+            app.watchlist_create("Tankers")
+        self.assertEqual(
+            [l["name"] for l in app.watchlist_payload()["lists"]],
+            ["Watchlist"])
+
+
+class ApiTest(WatchlistIsolation):
+    def setUp(self):
+        super().setUp()
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever,
+                         daemon=True).start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        super().tearDown()
+
+    def req(self, method, path, body=None):
+        data = json.dumps(body).encode() if body is not None else None
+        r = urllib.request.Request(
+            "http://127.0.0.1:%d%s" % (self.port, path), data=data,
+            method=method,
+            headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(r, timeout=5) as resp:
+                return resp.status, json.loads(resp.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read() or b"{}")
+
+    def test_watchlists_api(self):
+        status, data = self.req("GET", "/api/watchlists")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["lists"][0]["id"], "default")
+        status, data = self.req("POST", "/api/watchlists",
+                                {"name": "Tankers"})
+        self.assertEqual(status, 200)
+        lid = [l for l in data["lists"]
+               if l["name"] == "Tankers"][0]["id"]
+        status, _ = self.req("POST", "/api/watchlists",
+                             {"name": "Tankers"})
+        self.assertEqual(status, 400)
+        status, data = self.req(
+            "POST", "/api/watchlists/%s/entries" % lid,
+            {"entry": "ae1234"})
+        self.assertEqual(status, 200)
+        self.assertIn("AE1234", data["watchlist"])
+        status, data = self.req(
+            "POST", "/api/watchlist",
+            {"entry": "abc123", "list_id": lid})
+        self.assertEqual(status, 200)
+        status, data = self.req(
+            "POST", "/api/watchlists/%s" % lid,
+            {"enabled": False, "default": True})
+        self.assertEqual(status, 200)
+        self.assertNotIn("AE1234", data["watchlist"])  # disabled
+        self.assertEqual(data["default_list_id"], lid)
+        status, _ = self.req("POST", "/api/watchlists/%s" % lid,
+                             {"enabled": "yes"})
+        self.assertEqual(status, 400)
+        status, data = self.req(
+            "DELETE",
+            "/api/watchlists/%s/entries?entry=AE1234" % lid)
+        self.assertEqual(status, 200)
+        status, _ = self.req("DELETE", "/api/watchlists/nope")
+        self.assertEqual(status, 404)
+        status, data = self.req("DELETE", "/api/watchlists/" + lid)
+        self.assertEqual(status, 200)
+        self.assertEqual(data["default_list_id"], "default")
+        # Legacy entry endpoints still work.
+        status, data = self.req("POST", "/api/watchlist",
+                                {"entry": "N12345"})
+        self.assertEqual(status, 200)
+        self.assertIn("N12345", data["watchlist"])
+        status, data = self.req(
+            "DELETE", "/api/watchlist?entry=N12345&list_id=default")
+        self.assertEqual(status, 200)
+        self.assertNotIn("N12345", data["watchlist"])
+
+
+class FrontendTest(unittest.TestCase):
+    def test_watchlist_ui_present(self):
+        for needle in ('id="watchlistList"', 'id="watchListSelect"',
+                       'id="watchNewName"', 'id="watchCreate"',
+                       'id="fWatchlistList"', 'id="starLists"',
+                       "matchesWatchlistFilter", "renderStarLists",
+                       "setWatchlistMembership", "parseWatchData",
+                       "/api/watchlists"):
+            self.assertIn(needle, HTML)
+        self.assertIn(".watch-list-block", CSS)
+        self.assertIn(".star-lists", CSS)
+
+    def test_rail_exclusivity(self):
+        self.assertIn("function closeRailMenus(except)", HTML)
+        # Opening filters/layers closes the other rail menus...
+        self.assertIn('closeRailMenus(which)', HTML)
+        # ...and opening Flight map settings closes layers/filters.
+        self.assertIn('closeRailMenus("panel")', HTML)
+        # Shortcuts/palette route through the same toggles.
+        self.assertIn('case "f": toggleMenu("filters")', HTML)
+        self.assertIn('case "y": toggleMenu("layers")', HTML)
+
+    def test_finer_wheel_zoom(self):
+        self.assertIn("zoomSnap: 0.25", HTML)
+        self.assertIn("zoomDelta: 0.5", HTML)
+        self.assertIn("wheelPxPerZoomLevel: 120", HTML)
+        self.assertIn('id="sWheelZoom"', HTML)
+        self.assertIn("applyWheelZoomPx", HTML)
+        # Cluster bands are ranges, not integer equality, so
+        # fractional zoom cannot fall through.
+        self.assertNotIn("zoom === 5", HTML)
+        self.assertIn("if (zoom < 6) return 66;", HTML)
+
+
+if __name__ == "__main__":
+    unittest.main()

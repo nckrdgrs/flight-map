@@ -115,10 +115,13 @@ class AnalysisUiStaticTest(unittest.TestCase):
         for lid in ("interestingList", "visitorsList", "passesList",
                     "deviationsList", "planeAlertList",
                     "iconCoverageList", "nearestList", "alertsList",
-                    "watchlistList", "savedViewsList",
+                    "savedViewsList",
                     "geofenceList", "searchResults", "atMutes"):
             self.assertIn('<ul class="list scroll-box" id="%s">' % lid,
                           HTML)
+        # Watchlist entries are per-list scroll boxes now.
+        self.assertIn('ul.className = "list scroll-box watch-entries"',
+                      HTML)
         self.assertIn('id="legendBox" class="muted scroll-box"', HTML)
         self.assertIn('id="paCatFilters" class="scroll-box"', HTML)
         self.assertIn(".scroll-box { max-height: 38vh; "

@@ -263,7 +263,7 @@ class Isolation(unittest.TestCase):
             "RECEIVER_LAT", "RECEIVER_LON", "ALERT_WEBHOOK_URL",
             "pg_store", "history", "INTERESTING_WEBHOOK",
             "PLANE_ALERT_ALERT_ENABLE", "plane_alert",
-            "_watchlist_ui", "ALERT_WATCHLIST")}
+            "_watchlists", "ALERT_WATCHLIST")}
         app.ALERT_TUNING_FILE = os.path.join(
             self.tmp.name, "alert-tuning.json")
         app.INTERESTING_TUNING_FILE = os.path.join(
@@ -276,7 +276,7 @@ class Isolation(unittest.TestCase):
         app.INTERESTING_WEBHOOK = False
         app.PLANE_ALERT_ALERT_ENABLE = False
         app.plane_alert = None
-        app._watchlist_ui = set()
+        app._watchlists = app._default_watchlist_state()
         app.ALERT_WATCHLIST = set()
         app.aircraft.clear()
         app.trails.clear()
@@ -395,7 +395,7 @@ class PlaneAlertTildeTest(Isolation):
 
 class ShortHexWatchMuteTest(Isolation):
     def test_watchlist_short_hex_alias(self):
-        app._watchlist_ui = {"ABC12"}
+        app._watchlists = app._default_watchlist_state({"ABC12"})
         self.assertIn("0ABC12", app.watchlist_all())
         self.assertIn("ABC12", app.watchlist_all())  # callsign form
         rules = [r for r, _ in app.alert_rules_for(
