@@ -450,8 +450,8 @@ class MenuAndWikipediaTests(unittest.TestCase):
         # Dedicated menus outside the left category list.
         self.assertIn('id="menuRail"', html)
         # All three menu buttons live in the one top-left rail
-        # column: Flight map, Layers, Filters top-to-bottom
-        # (left-to-right on mobile; no separate panel header).
+        # row: Flight map, Layers, Filters left-to-right on
+        # desktop and mobile (no separate panel header).
         rail = html.split('id="menuRail"')[1].split("</nav>")[0]
         for btn in ('id="railFilters"', 'id="railLayers"',
                     'id="panelToggle"', "Flight map"):

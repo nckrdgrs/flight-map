@@ -215,8 +215,8 @@ The global map (`:8081`) includes:
   lists and search. Both are Layers toggles, on by default and
   persisted (also in saved views and share URLs). Playback gets
   label declutter but not clustering.
-- **Layout:** three menu buttons aligned in one column at the
-  top-left, top to bottom (left to right on mobile): the
+- **Layout:** three menu buttons in one horizontal row at the
+  top-left, left to right on desktop and mobile alike: the
   labelled **☰ Flight map** button, which toggles the settings
   menu, then **Layers** (▱, `y` key), then **Filters** (⧩, `f`
   key, badge shows active-filter count). Only one of the three
@@ -229,7 +229,7 @@ The global map (`:8081`) includes:
   fineness, and playback. Zoom is fractional: quarter-level
   steps, half-level +/− buttons, and 120 wheel pixels per zoom
   level by default (Settings slider, 60–240; higher = finer). The left
-  panels open below that button column. Filters and
+  panels open below that button row. Filters and
   Layers are no longer categories inside the hamburger menu; their
   controls persist in the browser, in saved views, and in share
   URLs, and their open/closed state persists in the browser.

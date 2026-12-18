@@ -94,6 +94,16 @@ class AnalysisUiStaticTest(unittest.TestCase):
                         rail.index('id="railLayers"'))
         self.assertLess(rail.index('id="railLayers"'),
                         rail.index('id="railFilters"'))
+        # Horizontal row on desktop and mobile alike: the base
+        # (desktop) rule is row, and no rule sets the rail to
+        # column anywhere.
+        self.assertIn("display: flex; flex-direction: row; "
+                      "flex-wrap: wrap; gap: 6px;", CSS)
+        rail_css = CSS.split("#menuRail {")[1].split("}")[0]
+        self.assertNotIn("column", rail_css)
+        # Panels open below the row, not below a 3-button column.
+        self.assertIn("left: 10px; top: 60px; "
+                      "max-height: calc(100% - 70px);", CSS)
 
     def test_analysis_subitems_collapsible_and_persisted(self):
         for cid in ("analysisInteresting", "analysisVisitors",
