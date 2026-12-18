@@ -99,8 +99,28 @@ class AnalysisUiStaticTest(unittest.TestCase):
         self.assertIn("ANALYSIS_SUB_IDS", HTML)
 
     def test_event_log_scrollable(self):
-        self.assertIn("#eventsList { max-height: 320px; "
+        self.assertIn(".scroll-box { max-height: 320px; "
                       "overflow-y: auto;", HTML)
+        self.assertIn('<ul class="list scroll-box" id="eventsList">',
+                      HTML)
+
+    def test_scroll_box_standardized_on_long_lists(self):
+        # Analysis entry lists + other long lists share the
+        # 320px scroll-box format; mobile cap follows the class.
+        for lid in ("interestingList", "visitorsList", "passesList",
+                    "deviationsList", "planeAlertList",
+                    "iconCoverageList", "nearestList", "alertsList",
+                    "watchlistList", "savedViewsList",
+                    "geofenceList", "searchResults", "atMutes"):
+            self.assertIn('<ul class="list scroll-box" id="%s">' % lid,
+                          HTML)
+        self.assertIn('id="legendBox" class="muted scroll-box"', HTML)
+        self.assertIn('id="paCatFilters" class="scroll-box"', HTML)
+        self.assertIn(".scroll-box { max-height: 38vh; "
+                      "max-height: 38dvh; }", HTML)
+        # No one-off per-list caps left behind.
+        self.assertNotIn("#iconCoverageList { max-height", HTML)
+        self.assertNotIn("#eventsList { max-height", HTML)
 
     def test_icon_coverage_export_and_settings_note(self):
         self.assertIn("/api/icon-coverage/export?days=7", HTML)

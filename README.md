@@ -465,8 +465,11 @@ history DB and degrades gracefully if history is disabled.
   sub-items (Interesting, Rare/first-seen, Overhead passes,
   Deviations, Plane-Alert in view, Icon coverage) are each
   collapsible with persisted open state; entries show a primary
-  line, detail line, and their timestamp. The Event log list
-  scrolls inside a capped-height box.
+  line, detail line, and their timestamp. Long entry lists use a
+  standard scroll box (320 px cap, 38dvh on mobile): each Analysis
+  category list, the Event log, Nearest, Recent alerts, Watchlist,
+  Saved views, Geofences, Search results, alert mutes, the Legend
+  typecode list, and the Plane-Alert filter categories.
 - **Altitude profile** — clicking an aircraft charts altitude and
   ground speed over its recorded track in the detail panel.
 - **Detail panel depth** — the altitude/speed profile draws the

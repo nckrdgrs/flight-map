@@ -243,10 +243,13 @@
   .entry-sub { color: #9aa4b0; font-size: 12px;
     overflow-wrap: anywhere; }
   .entry-time { color: #7d8794; font-size: 11px; }
-  /* Event log scrolls in place instead of stretching the panel. */
-  #eventsList { max-height: 320px; overflow-y: auto;
+  /* Standard scroll box for long entry lists (Analysis
+     categories, event log, nearest, alerts, watchlist, saved
+     views, geofences, search results, legend, mutes, Plane-Alert
+     filter categories): capped height, scrolls in place instead
+     of stretching its panel. */
+  .scroll-box { max-height: 320px; overflow-y: auto;
     border: 1px solid #2a323d; border-radius: 6px; padding: 2px 4px; }
-  #iconCoverageList { max-height: 300px; overflow-y: auto; }
   .feed-row { display: flex; align-items: center; gap: 6px; margin: 3px 0; }
   .feed-name { flex: 0 0 86px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .feed-health { margin-top: 6px; }
@@ -256,7 +259,7 @@
   .feed-state-red { color: #ff6b6b; }
   .feed-state-grey { color: #9aa4b0; }
   .feed-hint { flex-basis: 100%; margin-left: 14px; }
-  #searchResults { margin: 4px 0; padding-left: 18px; }
+  #searchResults { margin: 4px 0; }
   #searchResults li { cursor: pointer; margin: 2px 0; }
   .spark { flex: 0 0 72px; background: rgba(255,255,255,.04); border-radius: 3px; }
   .visitor-row { display: flex; align-items: center; gap: 8px; }
@@ -380,7 +383,7 @@
     .side-panel .list li { min-height: 40px; display: flex; align-items: center; }
     .side-panel .list li.entry-row { align-items: stretch;
       justify-content: center; }
-    #eventsList { max-height: 38vh; max-height: 38dvh; }
+    .scroll-box { max-height: 38vh; max-height: 38dvh; }
     /* small screens: right window becomes a bottom sheet, map full width */
     body.right-open #map, body.right-rail #map { width: 100%; }
     body.right-open #followbar { left: 50%; }
@@ -461,7 +464,7 @@
           <button id="paCatAll" type="button">Select all</button>
           <button id="paCatNone" type="button">Select none</button>
         </div>
-        <div id="paCatFilters"><div class="muted">loading…</div></div>
+        <div id="paCatFilters" class="scroll-box"><div class="muted">loading…</div></div>
       </details>
       <div class="muted" id="paFilterNote"></div>
       <label>Ground / airborne
@@ -616,7 +619,7 @@
       <input type="text" id="searchBox" placeholder="callsign / hex / registration (all tracked)">
       <button id="searchBtn" type="button">Find</button>
       <div class="muted" id="searchMsg"></div>
-      <ul class="list" id="searchResults"></ul>
+      <ul class="list scroll-box" id="searchResults"></ul>
     </details>
 
 
@@ -631,7 +634,7 @@
       <div class="muted">Drawn polygons; entry/exit events and optional
         webhook alerts are detected on the server. Click a fence on the
         map or Edit to change it.</div>
-      <ul class="list" id="geofenceList"><li class="muted">loading…</li></ul>
+      <ul class="list scroll-box" id="geofenceList"><li class="muted">loading…</li></ul>
       <div class="btn-row">
         <button id="gfNew" type="button">Draw new geofence</button>
         <button id="gfRefresh" type="button">Refresh</button>
@@ -673,7 +676,7 @@
 
     <details id="watchlistSection" data-cat="watchlist">
       <summary>Watchlist</summary>
-      <ul class="list" id="watchlistList"><li class="muted">loading…</li></ul>
+      <ul class="list scroll-box" id="watchlistList"><li class="muted">loading…</li></ul>
       <input type="text" id="watchInput" placeholder="hex / reg / callsign">
       <button id="watchAdd" type="button">Add</button>
       <div class="muted" id="watchMsg"></div>
@@ -710,7 +713,7 @@
       <div class="muted">Mute one hex, one rule, or both, optionally
         until an expiry. Muted alerts are neither recorded nor
         webhooked (a geofence test-fire still sends, labelled TEST).</div>
-      <ul class="list" id="atMutes"><li class="muted">loading…</li></ul>
+      <ul class="list scroll-box" id="atMutes"><li class="muted">loading…</li></ul>
       <label>Mute hex (optional)
         <input type="text" class="full" id="atMuteHex" maxlength="17"
                placeholder="e.g. abc123"></label>
@@ -735,7 +738,7 @@
       <summary>Saved views, share &amp; export</summary>
       <input type="text" id="viewName" placeholder="view name">
       <button id="viewSave" type="button">Save view</button>
-      <ul class="list" id="savedViewsList"><li class="muted">no saved views yet</li></ul>
+      <ul class="list scroll-box" id="savedViewsList"><li class="muted">no saved views yet</li></ul>
       <div class="btn-row">
         <button id="copyShare" type="button">Copy share link</button>
       </div>
@@ -848,7 +851,7 @@
       <summary>Analysis</summary>
       <details class="analysis-sub" id="analysisInteresting" open>
       <summary>Interesting aircraft</summary>
-      <ul class="list" id="interestingList"><li class="muted">open to load…</li></ul>
+      <ul class="list scroll-box" id="interestingList"><li class="muted">open to load…</li></ul>
       <details id="interestingTuning">
         <summary>Detector tuning (sensitivity)</summary>
         <div class="muted">Saved on the server
@@ -891,20 +894,20 @@
       </details>
       <details class="analysis-sub" id="analysisVisitors">
       <summary>Rare / first-seen visitors</summary>
-      <ul class="list" id="visitorsList"><li class="muted">open to load…</li></ul>
+      <ul class="list scroll-box" id="visitorsList"><li class="muted">open to load…</li></ul>
       </details>
       <details class="analysis-sub" id="analysisPasses">
       <summary>Overhead passes</summary>
-      <ul class="list" id="passesList"><li class="muted">open to load…</li></ul>
+      <ul class="list scroll-box" id="passesList"><li class="muted">open to load…</li></ul>
       </details>
       <details class="analysis-sub" id="analysisDeviations">
       <summary>Deviations</summary>
-      <ul class="list" id="deviationsList"><li class="muted">open to load…</li></ul>
+      <ul class="list scroll-box" id="deviationsList"><li class="muted">open to load…</li></ul>
       </details>
       <details class="analysis-sub" id="analysisPlaneAlert">
       <summary>Plane-Alert in view</summary>
       <div class="muted" id="paStatusNote">loading…</div>
-      <ul class="list" id="planeAlertList"><li class="muted">open to load…</li></ul>
+      <ul class="list scroll-box" id="planeAlertList"><li class="muted">open to load…</li></ul>
       </details>
       <details class="analysis-sub" id="analysisIconCoverage">
       <summary>Icon coverage (typecodes seen, 7 days)</summary>
@@ -915,7 +918,7 @@
         <a href="/api/icon-coverage/export?days=7&amp;format=txt"
            download>Export missing icons (TXT)</a>
       </div>
-      <ul class="list" id="iconCoverageList"><li class="muted">open to load…</li></ul>
+      <ul class="list scroll-box" id="iconCoverageList"><li class="muted">open to load…</li></ul>
       </details>
     </details>
 
@@ -939,12 +942,12 @@
       <div class="muted">Click an event to pan to it and select the
         aircraft if it is currently loaded. Refreshes automatically
         while open.</div>
-      <ul class="list" id="eventsList"><li class="muted">open to load…</li></ul>
+      <ul class="list scroll-box" id="eventsList"><li class="muted">open to load…</li></ul>
     </details>
 
     <details open id="nearestSection">
       <summary>Nearest to receiver</summary>
-      <ul class="list" id="nearestList"><li class="muted">loading…</li></ul>
+      <ul class="list scroll-box" id="nearestList"><li class="muted">loading…</li></ul>
     </details>
 
     <details open id="statsSection">
@@ -959,13 +962,13 @@
 
     <details open id="alertsSection">
       <summary>Recent alerts</summary>
-      <ul class="list" id="alertsList"><li class="muted">loading…</li></ul>
+      <ul class="list scroll-box" id="alertsList"><li class="muted">loading…</li></ul>
     </details>
 
     <details id="legendSection">
       <summary>Legend</summary>
       <input type="text" id="legendSearch" placeholder="filter typecode, e.g. B738">
-      <div id="legendBox" class="muted">loading…</div>
+      <div id="legendBox" class="muted scroll-box">loading…</div>
     </details>
   </div>
 </div>
