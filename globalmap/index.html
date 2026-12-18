@@ -6133,7 +6133,6 @@ function applyStateObject(state, opts) {
     refreshIcons(); refreshMarkerLayout(); refreshMarkerSets(true);
     if (selectedTrailPoints.length)
       drawSelectedTrail(selectedTrailPoints);
-    if ($("lTrails").checked) refreshTrails();
     if (!opts || opts.persist !== false) saveState();
   } catch (e) { /* keep current state on any bad field */ }
 }
@@ -7653,8 +7652,7 @@ async function init() {
   refreshWatchlist();
   /* Plane-Alert categories for the Filters menu load now, not
      only when the Analysis section is opened -- otherwise the
-     category toggles sit on "loading…" and a migrated legacy
-     single-category selection never applies. */
+     category toggles sit on "loading…". */
   refreshPlaneAlertStatus();
   refreshMarkerSets(true);
   $("lTrailOpacityVal").textContent = $("lTrailOpacity").value + "%";

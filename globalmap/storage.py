@@ -1242,10 +1242,6 @@ class PGStore:
         self._in_ensure = False
         self._ensure_failed_at = 0.0
 
-    @staticmethod
-    def available():
-        return psycopg_available()
-
     def status(self):
         return {"configured": bool(self.dsn),
                 "psycopg_available": psycopg_available(),
@@ -1898,13 +1894,6 @@ class GeofenceTracker:
         self._fences = new
         self._inside = {k: v for k, v in self._inside.items()
                         if k[0] in new}
-
-    @property
-    def fences(self):
-        return [{"id": fid, "name": f["name"],
-                 "alert_rules": f["rules"]}
-                for fid, f in sorted(self._fences.items(),
-                                     key=lambda kv: str(kv[0]))]
 
     def prune(self, now=None):
         """Drop state for aircraft unseen for stale_s. Returns the

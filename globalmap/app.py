@@ -6187,16 +6187,6 @@ ICON_PACK_ALIASES = {
     "amphibian": "DHC2 DHC3 DHC6",
     "tiltrotorcraft": "V22",
 }
-# Display size per pack icon (falls back to category sizes otherwise).
-ICON_PACK_SIZES = {"a330": 36, "a340": 36, "a380": 38, "b747": 36,
-                   "b767": 34, "b777": 36, "b787": 34, "md11": 34,
-                   "heavyfreighter": 36, "fighter": 28, "cessna": 22,
-                   "beechcraft": 24, "amphibian": 24,
-                   "tiltrotorcraft": 26}
-# ADS-B emitter-category icon files in packs: a0-a7, b0-b4, c0-c3.
-ICON_CATEGORY_FILES = ["a%d" % i for i in range(8)] + \
-                      ["b%d" % i for i in range(5)] + \
-                      ["c%d" % i for i in range(4)]
 
 
 def category_for_type(type_code, dbflags=None):
