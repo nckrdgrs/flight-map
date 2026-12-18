@@ -42,7 +42,8 @@ from datetime import datetime, timezone
 __all__ = [
     "POSITION_FIELDS", "POSITION_SCHEMA", "EMERGENCY_SQUAWKS",
     "normalize_record", "normalize_records",
-    "format_ilp", "questdb_table_ddl", "QuestDBWriter",
+    "format_ilp", "questdb_table_ddl", "heat_cells_table_ddl",
+    "QuestDBWriter",
     "questdb_query", "questdb_query_result",
     "downsample_positions", "compact_to_parquet",
     "drop_partition_sql", "hot_cutoff_ts",
@@ -347,6 +348,28 @@ def questdb_table_ddl(table="positions"):
         'receiver SYMBOL CAPACITY 64 CACHE'
         ') TIMESTAMP(ts) PARTITION BY DAY WAL '
         'DEDUP UPSERT KEYS(ts, hex);' % table)
+
+
+def heat_cells_table_ddl(table="heat_cells"):
+    """Idempotent CREATE TABLE for the heatmap rollup: one row per
+    (hour bucket, fine 0.01-degree cell) with all/military/
+    emergency position counts, finalized from `positions` by
+    INSERT ... SELECT (see app._heat_rollup_finalize_bucket).
+    Dedup upsert on (ts, ila, ilo) makes re-finalizing a bucket
+    idempotent -- a timed-out finalize can simply be retried.
+    Narrow numeric columns only: a 24 h heatmap aggregation scans
+    these instead of the wide full-rate positions table, whose
+    group-by over a day of global traffic timed out inside the
+    QuestDB container's memory limit. Daily partitions align
+    retention pruning with the hot layer."""
+    if not _IDENT_RE.match(str(table)):
+        raise ValueError("invalid table name: %r" % (table,))
+    return (
+        'CREATE TABLE IF NOT EXISTS %s ('
+        'ts TIMESTAMP, ila INT, ilo INT, '
+        'n_all LONG, n_mil LONG, n_emg LONG'
+        ') TIMESTAMP(ts) PARTITION BY DAY WAL '
+        'DEDUP UPSERT KEYS(ts, ila, ilo);' % table)
 
 
 class QuestDBWriter:

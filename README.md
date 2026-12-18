@@ -723,8 +723,10 @@ when even the coarsest cell truncates to the hottest cells
 coverage. Points are weighted Leaflet.heat points, intensity
 log-normalised against the hottest cell. With routed reads on
 the heatmap is QuestDB-hot-only by default (cold is
-downsampled); the Layers cold toggle, source note and
-`fallback_reason` are described under Routed reads below. Note the payload size
+downsampled), served from an hourly fine-cell rollup when it
+covers the window; the Layers cold toggle, source note,
+`fallback_reason` and the rollup are described under Routed
+reads below. Note the payload size
 at high caps: ~2.2 MB at 100,000 points, ~11 MB at the 500,000
 maximum, with matching browser rendering cost -- the default
 250,000 is already heavy on modest hardware. The Leaflet.heat + simpleheat
@@ -935,6 +937,40 @@ and `positions.hex` carries a bitmap index (added to existing
 tables at startup) so per-aircraft lookups don't scan whole
 partitions. Fallback log lines are throttled to one per 5 min
 per cause with a suppressed count.
+
+**Heatmap rollup.** With `STORAGE_READS=true` (and
+`HEATMAP_ROLLUP_ENABLE=true`, the default), whole hours of a
+heatmap window are served from a pre-aggregated rollup instead
+of grouping a day of full-rate positions per refresh: a QuestDB
+`heat_cells` table holds one row per (hour, fine 0.01° cell)
+with all/military/emergency counts, finalized server-side by
+`INSERT ... SELECT` about two minutes after each hour ends.
+On first enable it backfills the hot-retention window newest
+hour first (the 24 h heatmap completes first; progress in
+`/api/storage` under `heat_rollup` and in the Layers note),
+and until a window's hours are all finalized that window
+direct-scans raw positions exactly as before. Counting
+semantics are unchanged — every full-rate position counts once,
+the partial hours at the window edges are still queried
+directly from raw positions so there is no bucket-boundary
+approximation in time, and wide-view coarsening is exact
+merging of fine cells, never a coarser base cell, so regional
+views stay at the fine 0.01° cell. The one approximation is
+spatial: rollup cells intersecting the viewport edge are
+counted whole (~1.1 km cells) where the direct query counts
+only points inside the viewport. The payload reports `rollup`
+(`used`, `complete`, `pending_buckets`, `backfilled_from`);
+the cold toggle still merges Parquet for the pre-cutoff part
+exactly as above, and a rollup read failure falls back to a
+direct QuestDB scan before ever dropping to SQLite. Storage:
+distinct fine cells per hour at global scale is the driver
+(order of a few hundred thousand rows/hour, narrow numeric
+columns, daily partitions pruned with the hot-retention
+window) — measure `data/questdb` growth on your server;
+`HEATMAP_ROLLUP_ENABLE=false` disables building and serving
+the rollup (direct scans only). The rollup needs SQLite
+history enabled for its finalized-bucket bookkeeping (one tiny
+row per hour in `history.db`).
 
 **Resources.** QuestDB is a JVM service: ~1–2 GB RAM comfortable
 (2G container limit in compose, `QUESTDB_MEMORY` in `.env`),

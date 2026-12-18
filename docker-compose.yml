@@ -247,6 +247,9 @@ services:
       COLD_FLAGGED_CLASSES: ${COLD_FLAGGED_CLASSES-military}
       COLD_FLAGGED_HEXES: ${COLD_FLAGGED_HEXES:-}
       STORAGE_READS: ${STORAGE_READS:-false}
+      # Hourly fine-cell heatmap rollup in QuestDB (heat_cells);
+      # only builds/serves when STORAGE_READS is on.
+      HEATMAP_ROLLUP_ENABLE: ${HEATMAP_ROLLUP_ENABLE:-true}
     volumes:
       # SQLite history + photo cache (photos/). The container runs
       # as nobody (uid/gid 65534), so the host directory must be

@@ -201,6 +201,21 @@ HEATMAP_MAX_CAP = 500000  # hard server maximum, whatever UI asks
 # fine cells cannot fit the point cap; see _heatmap_payload.
 HEATMAP_FINE_CELL = 0.01
 HEATMAP_MAX_CELL = 5.12  # last doubling step; then truncate
+# Pre-aggregated heatmap rollup (QuestDB heat_cells): hourly
+# buckets of fine 0.01-degree cells with all/military/emergency
+# counts, finalized from the full-rate positions table once per
+# hour (plus newest-first backfill). A 24 h heatmap then sums
+# narrow rollup rows for whole hours and only scans raw
+# positions for the partial hours at the window edges, instead
+# of grouping a day of full-rate global traffic per refresh --
+# the scan that timed out inside QuestDB's memory limit.
+# Cells stay fine; coarsening for wide views is exact merging
+# of fine cells (integer bin shift), never a coarser base cell.
+HEATMAP_ROLLUP_ENABLE = _env_bool("HEATMAP_ROLLUP_ENABLE", True)
+HEATMAP_ROLLUP_BUCKET_S = 3600
+# Finalize a bucket only this long after it ends, so ILP rows
+# still in flight land before the bucket is counted.
+HEATMAP_ROLLUP_LAG_S = 120
 
 
 def _heatmap_cap(value):
@@ -2049,6 +2064,15 @@ class History:
                 " hour INTEGER, military INTEGER,"
                 " aircraft INTEGER,"
                 " PRIMARY KEY (hour, military))",
+                # Heatmap rollup bookkeeping: which hourly
+                # buckets have been finalized into QuestDB
+                # heat_cells (the counts themselves live there;
+                # this is one tiny row per hour so the heatmap
+                # knows whether the rollup covers its window or
+                # backfill is still running).
+                "CREATE TABLE IF NOT EXISTS heat_rollup_buckets ("
+                " bucket INTEGER PRIMARY KEY,"
+                " finalized_ts REAL)",
                 "CREATE INDEX IF NOT EXISTS idx_visitor_ts"
                 " ON visitor_log(ts)",
                 "CREATE INDEX IF NOT EXISTS idx_stats_ts"
@@ -2462,6 +2486,63 @@ class History:
                 "cap": cap,
                 "cells": sorted(cells,
                                 key=lambda c: (c["lat"], c["lon"]))}
+
+    # ---- heatmap rollup bookkeeping ----
+    def heat_rollup_finalized(self, buckets):
+        """Subset of `buckets` (hour starts) finalized into
+        QuestDB heat_cells. Empty set when history is off."""
+        if not self.enabled or not buckets:
+            return set()
+        buckets = [int(b) for b in buckets]
+        out = set()
+        # Chunked IN lists stay under SQLite's variable limit
+        # for multi-week windows.
+        for i in range(0, len(buckets), 500):
+            chunk = buckets[i:i + 500]
+            rows = self._reader().execute(
+                "SELECT bucket FROM heat_rollup_buckets"
+                " WHERE bucket IN (%s)"
+                % ",".join("?" * len(chunk)), chunk).fetchall()
+            out.update(int(r[0]) for r in rows)
+        return out
+
+    def heat_rollup_mark(self, bucket, now=None):
+        if not self.enabled:
+            return
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO heat_rollup_buckets"
+                " VALUES (?, ?)",
+                (int(bucket),
+                 time.time() if now is None else now))
+            self._conn.commit()
+
+    def heat_rollup_state(self, oldest_bucket, newest_bucket):
+        """{finalized, pending, backfilled_from} over the bucket
+        range the rollup is expected to cover."""
+        if not self.enabled or newest_bucket < oldest_bucket:
+            return {"finalized": 0, "pending": 0,
+                    "backfilled_from": None}
+        total = int((newest_bucket - oldest_bucket)
+                    // HEATMAP_ROLLUP_BUCKET_S) + 1
+        row = self._reader().execute(
+            "SELECT COUNT(*), MIN(bucket) FROM heat_rollup_buckets"
+            " WHERE bucket >= ? AND bucket <= ?",
+            (int(oldest_bucket), int(newest_bucket))).fetchone()
+        finalized = int(row[0] or 0)
+        return {"finalized": finalized,
+                "pending": max(0, total - finalized),
+                "backfilled_from": int(row[1])
+                if row[1] is not None else None}
+
+    def heat_rollup_prune(self, before_bucket):
+        if not self.enabled:
+            return
+        with self._lock:
+            self._conn.execute(
+                "DELETE FROM heat_rollup_buckets WHERE bucket < ?",
+                (int(before_bucket),))
+            self._conn.commit()
 
     # ---- first-seen / rare visitors ----
     def note_seen(self, records, now=None):
@@ -3789,6 +3870,8 @@ def init_storage():
         geofence_tracker = _storage.GeofenceTracker(_fences_cache)
         threading.Thread(target=_storage_init_retry,
                          name="storage-init", daemon=True).start()
+        threading.Thread(target=_heat_rollup_worker,
+                         name="heat-rollup", daemon=True).start()
         print("storage: questdb=%s postgres=%s cold=%s reads=%s "
               "hot_retention=%dd" % (
                   storage_cfg.questdb_enable,
@@ -3847,6 +3930,17 @@ def _storage_init_retry():
                         print("questdb hex index not added (%s); "
                               "hex history queries will scan"
                               % ierr, flush=True)
+                    # Heatmap rollup table (hourly fine cells).
+                    # Failure here only costs the rollup -- the
+                    # heatmap direct-scans meanwhile and the
+                    # finalize step retries DDL on demand.
+                    _r, herr = _storage.questdb_query_result(
+                        cfg.questdb_http_addr,
+                        _storage.heat_cells_table_ddl(), timeout=10)
+                    if herr:
+                        print("questdb heat_cells table not "
+                              "created (%s); heatmap rollup "
+                              "unavailable" % herr, flush=True)
                     quest_done = True
                     if quest_writer is not None:
                         quest_writer.start()
@@ -4062,6 +4156,21 @@ def storage_status():
             out["cold"].update({"ok": True, "bytes": total,
                                 "files": files})
         except OSError:
+            pass
+    # Heatmap rollup coverage: pending > 0 means backfill is
+    # still running and wide heatmaps direct-scan meanwhile.
+    out["heat_rollup"] = {"enabled": HEATMAP_ROLLUP_ENABLE,
+                          "bucket_s": HEATMAP_ROLLUP_BUCKET_S,
+                          "fine_cell": HEATMAP_FINE_CELL,
+                          "finalized": 0, "pending": None,
+                          "backfilled_from": None}
+    if cfg and _storage is not None and history is not None \
+            and history.enabled:
+        try:
+            oldest, newest = _heat_rollup_range(time.time(), cfg)
+            out["heat_rollup"].update(
+                history.heat_rollup_state(oldest, newest))
+        except Exception:
             pass
     return out
 
@@ -4884,6 +4993,352 @@ def _heatmap_points(data):
     return data
 
 
+# ---- heatmap rollup (QuestDB heat_cells) ----
+# Hourly buckets of fine 0.01-degree cells. Storage choice:
+# QuestDB, not SQLite -- the rollup query is a group-by sum over
+# every distinct fine cell in the window (millions of rows at
+# global scale for 24 h); a synthetic SQLite benchmark of that
+# shape (9.6M rows) took 12-28 s, while QuestDB's columnar
+# parallel aggregation over narrow numeric columns is built for
+# it, finalize/backfill is a server-side INSERT ... SELECT with
+# no data transfer, and daily partitions prune with the hot
+# layer. Bucket bookkeeping (which hours are finalized) is one
+# tiny row per hour in SQLite history.db.
+#
+# Counting semantics match the direct QuestDB heatmap exactly:
+# every full-rate position row in the window counts once, kind
+# filters are the same military flag / emergency squawks, and
+# the partial hours at the window edges are still queried
+# directly from raw positions, so there is no bucket-boundary
+# approximation in time. The one approximation is spatial at
+# the bbox edge: rollup cells intersecting the bbox are counted
+# whole (a fine cell is ~1.1 km), where the direct query counts
+# only points inside the bbox.
+_heat_rollup_lock = threading.Lock()
+_heat_rollup_pruned_day = [None]
+
+
+def _heat_rollup_cell_shift(cell):
+    """k when cell == HEATMAP_FINE_CELL * 2**k (exact merging of
+    fine rollup cells by integer bin shift), else None."""
+    try:
+        ratio = float(cell) / HEATMAP_FINE_CELL
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(ratio) or ratio < 1:
+        return None
+    k = int(round(math.log2(ratio)))
+    if k < 0 or abs(2 ** k - ratio) > 1e-9:
+        return None
+    return k
+
+
+def _heat_rollup_range(now, cfg):
+    """(oldest, newest) bucket starts the rollup should cover:
+    from the hot-retention day cutoff (older raw partitions are
+    compacted away, so backfilling them would finalize empty
+    buckets) to the last bucket that ended at least
+    HEATMAP_ROLLUP_LAG_S ago."""
+    route = _storage.route_sources(
+        now, now, now=now,
+        hot_retention_days=cfg.hot_retention_days)
+    oldest = int(route["hot_day_cutoff"])
+    newest = int((now - HEATMAP_ROLLUP_LAG_S)
+                 // HEATMAP_ROLLUP_BUCKET_S) \
+        * HEATMAP_ROLLUP_BUCKET_S - HEATMAP_ROLLUP_BUCKET_S
+    return oldest, newest
+
+
+def _heat_rollup_finalize_bucket(cfg, bucket):
+    """Aggregate one hour of raw positions into heat_cells.
+    Returns error string or None. Idempotent: dedup upsert on
+    (ts, ila, ilo) replaces the bucket's rows, so retrying after
+    a timeout (which may or may not have landed) is safe."""
+    bucket = int(bucket)
+    sql = (
+        "INSERT INTO heat_cells SELECT"
+        " cast('%s' as timestamp) AS ts,"
+        " cast(floor(lat / 0.01) as int) AS ila,"
+        " cast(floor(lon / 0.01) as int) AS ilo,"
+        " count(*) AS n_all,"
+        " sum(case when military = true then 1 else 0 end)"
+        " AS n_mil,"
+        " sum(case when squawk IN ('7500','7600','7700')"
+        " then 1 else 0 end) AS n_emg"
+        " FROM positions WHERE ts >= '%s' AND ts < '%s'"
+        " AND lat IS NOT NULL AND lon IS NOT NULL"
+        " GROUP BY cast(floor(lat / 0.01) as int),"
+        " cast(floor(lon / 0.01) as int)"
+        % (_quest_ts(bucket), _quest_ts(bucket),
+           _quest_ts(bucket + HEATMAP_ROLLUP_BUCKET_S)))
+    _rows, err = _quest_query(cfg, sql, timeout=15)
+    if err and "does not exist" in err.lower():
+        # Table not created yet (storage init raced or an older
+        # deployment): create it and retry the bucket once.
+        _r, derr = _quest_query(
+            cfg, _storage.heat_cells_table_ddl(), timeout=10)
+        if not derr:
+            _rows, err = _quest_query(cfg, sql, timeout=15)
+    return err or None
+
+
+def _heat_rollup_step(now=None, max_buckets=2, budget_s=20.0):
+    """Finalize up to max_buckets missing hourly buckets, newest
+    first (so the 24 h heatmap window completes before older
+    playback history), within a time budget. Returns state dict
+    or None when the rollup is not applicable (reads off,
+    QuestDB/history disabled, or another step is running)."""
+    cfg = storage_cfg
+    if not HEATMAP_ROLLUP_ENABLE or not cfg \
+            or not cfg.storage_reads or not cfg.questdb_enable \
+            or _storage is None or history is None \
+            or not history.enabled:
+        return None
+    if not _heat_rollup_lock.acquire(blocking=False):
+        return None
+    try:
+        now = time.time() if now is None else now
+        oldest, newest = _heat_rollup_range(now, cfg)
+        if newest < oldest:
+            return {"finalized": 0, "pending": 0,
+                    "backfilled_from": None,
+                    "finalized_this_step": 0}
+        buckets = list(range(oldest, newest + 1,
+                             HEATMAP_ROLLUP_BUCKET_S))
+        done = history.heat_rollup_finalized(buckets)
+        missing = [b for b in reversed(buckets) if b not in done]
+        started = time.monotonic()
+        finalized = 0
+        for bucket in missing[:max(1, int(max_buckets))]:
+            if finalized and \
+                    time.monotonic() - started > budget_s:
+                break
+            err = _heat_rollup_finalize_bucket(cfg, bucket)
+            if err:
+                _log_throttled(
+                    "heat-rollup-finalize",
+                    "heatmap rollup finalize failed for bucket"
+                    " %s (%s); will retry" % (bucket, err))
+                break
+            history.heat_rollup_mark(bucket)
+            finalized += 1
+        # Retention: bookkeeping rows and whole day partitions
+        # older than the covered range. Partition drop is
+        # best-effort (a day with no partition errors, ignored).
+        history.heat_rollup_prune(oldest)
+        prune_day = time.strftime(
+            "%Y-%m-%d", time.gmtime(oldest - 86400))
+        if _heat_rollup_pruned_day[0] != prune_day:
+            _heat_rollup_pruned_day[0] = prune_day
+            import datetime as _dt
+            day = _dt.date.fromisoformat(prune_day)
+            drop_days = [(day - _dt.timedelta(days=i)).isoformat()
+                         for i in range(31)]
+            for stmt in _storage.drop_partition_sql(
+                    drop_days, verified=True, table="heat_cells"):
+                _quest_query(cfg, stmt, timeout=10)
+        state = history.heat_rollup_state(oldest, newest)
+        state["finalized_this_step"] = finalized
+        return state
+    finally:
+        _heat_rollup_lock.release()
+
+
+def _heat_rollup_worker():
+    """Background finalize/backfill loop. Sleeps briefly between
+    steps while backfilling so serialized routed queries (the
+    heatmap itself) are not starved by backfill scans, and
+    longer once caught up (one new bucket per hour)."""
+    while True:
+        try:
+            state = _heat_rollup_step()
+        except Exception as exc:
+            _log_throttled("heat-rollup-worker",
+                           "heatmap rollup worker failed: %s" % exc)
+            state = None
+        if state and state.get("pending") \
+                and state.get("finalized_this_step"):
+            time.sleep(2)
+        elif state and state.get("pending"):
+            # Finalize is failing (QuestDB down / breaker open):
+            # back off instead of retrying every couple seconds.
+            time.sleep(15)
+        elif state:
+            time.sleep(60)
+        else:
+            time.sleep(30)
+
+
+def _quest_heatmap_cells(cfg, bbox, frm, to, cell, kind, cap):
+    """Direct raw-positions heatmap segment. Returns
+    (cells, truncated, error); cells are {lat, lon, count} at
+    cell south-west corners, hottest-first capped at cap."""
+    cell_f = float(cell)
+    q = ("SELECT floor(lat / %r) * %r AS lat,"
+         " floor(lon / %r) * %r AS lon, count(*) AS count"
+         " FROM positions WHERE %s"
+         " GROUP BY floor(lat / %r) * %r,"
+         " floor(lon / %r) * %r"
+         " ORDER BY count DESC LIMIT %d"
+         % (cell_f, cell_f, cell_f, cell_f,
+            _quest_where(bbox, frm, to, kind=kind),
+            cell_f, cell_f, cell_f, cell_f, cap + 1))
+    rows, err = _quest_query(cfg, q, timeout=12)
+    if err:
+        return [], False, err
+    cells = []
+    for c in rows[:cap]:
+        try:
+            cells.append({"lat": float(c["lat"]),
+                          "lon": float(c["lon"]),
+                          "count": int(c["count"])})
+        except (KeyError, TypeError, ValueError):
+            continue
+    return cells, len(rows) > cap, None
+
+
+def _rollup_heatmap_cells(cfg, bbox, first_bucket, last_bucket,
+                          cell, kind, cap):
+    """Rollup heatmap segment over whole hourly buckets
+    [first_bucket, last_bucket]. Fine cells merge exactly by
+    integer bin shift to the requested cell. Returns
+    (cells, truncated, error)."""
+    shift = _heat_rollup_cell_shift(cell)
+    if shift is None:
+        return [], False, "cell not a fine-cell doubling"
+    div = float(2 ** shift)
+    col = {"all": "n_all", "military": "n_mil",
+           "emergency": "n_emg"}[kind]
+    where = ["ts >= '%s'" % _quest_ts(first_bucket),
+             "ts < '%s'" % _quest_ts(
+                 last_bucket + HEATMAP_ROLLUP_BUCKET_S)]
+    if kind != "all":
+        where.append("%s > 0" % col)
+    if bbox:
+        min_lat, min_lon, max_lat, max_lon = bbox
+        where.append("ila BETWEEN %d AND %d" % (
+            math.floor(float(min_lat) / HEATMAP_FINE_CELL),
+            math.floor(float(max_lat) / HEATMAP_FINE_CELL)))
+        lo = math.floor(float(min_lon) / HEATMAP_FINE_CELL)
+        hi = math.floor(float(max_lon) / HEATMAP_FINE_CELL)
+        if min_lon <= max_lon:
+            where.append("ilo BETWEEN %d AND %d" % (lo, hi))
+        else:
+            where.append("(ilo >= %d OR ilo <= %d)" % (lo, hi))
+    q = ("SELECT cast(floor(ila / %r) as int) AS ila,"
+         " cast(floor(ilo / %r) as int) AS ilo,"
+         " sum(%s) AS count FROM heat_cells WHERE %s"
+         " GROUP BY cast(floor(ila / %r) as int),"
+         " cast(floor(ilo / %r) as int)"
+         " ORDER BY count DESC LIMIT %d"
+         % (div, div, col, " AND ".join(where),
+            div, div, cap + 1))
+    rows, err = _quest_query(cfg, q, timeout=12)
+    if err:
+        return [], False, err
+    cells = []
+    for c in rows[:cap]:
+        try:
+            cells.append({"lat": int(c["ila"]) * float(cell),
+                          "lon": int(c["ilo"]) * float(cell),
+                          "count": int(c["count"])})
+        except (KeyError, TypeError, ValueError):
+            continue
+    return cells, len(rows) > cap, None
+
+
+def _hot_heatmap_cells(cfg, bbox, frm, to, cell, kind, cap):
+    """Hot-segment heatmap cells: rollup for whole finalized
+    hourly buckets + direct raw queries for the partial hours
+    at the window edges when the rollup covers the window,
+    else one direct raw query over the whole segment (the
+    pre-rollup behaviour, used while backfill runs). Returns
+    (cells, truncated, error, rollup_info)."""
+    info = {"used": False, "complete": False,
+            "bucket_s": HEATMAP_ROLLUP_BUCKET_S,
+            "fine_cell": HEATMAP_FINE_CELL,
+            "finalized_buckets": 0, "pending_buckets": None,
+            "backfilled_from": None}
+    shift = _heat_rollup_cell_shift(cell)
+    if not HEATMAP_ROLLUP_ENABLE or shift is None \
+            or history is None or not history.enabled \
+            or not hasattr(history, "heat_rollup_finalized"):
+        cells, truncated, err = _quest_heatmap_cells(
+            cfg, bbox, frm, to, cell, kind, cap)
+        return cells, truncated, err, info
+    bucket_s = HEATMAP_ROLLUP_BUCKET_S
+    first = int(math.ceil(frm / bucket_s)) * bucket_s \
+        if frm % bucket_s else int(frm)
+    buckets = []
+    b = first
+    while b + bucket_s <= to:
+        buckets.append(b)
+        b += bucket_s
+    if not buckets:
+        # Window inside one hour: direct scan of <1 h of raw
+        # positions is already cheap; no rollup needed.
+        info["complete"] = True
+        info["pending_buckets"] = 0
+        cells, truncated, err = _quest_heatmap_cells(
+            cfg, bbox, frm, to, cell, kind, cap)
+        return cells, truncated, err, info
+    finalized = history.heat_rollup_finalized(buckets)
+    info["finalized_buckets"] = len(finalized)
+    info["pending_buckets"] = len(buckets) - len(finalized)
+    info["backfilled_from"] = min(finalized) if finalized else None
+    if info["pending_buckets"]:
+        cells, truncated, err = _quest_heatmap_cells(
+            cfg, bbox, frm, to, cell, kind, cap)
+        return cells, truncated, err, info
+    info["complete"] = True
+    segments = []
+    if frm < first:
+        segments.append(("direct", frm, first))
+    segments.append(("rollup", buckets[0], buckets[-1]))
+    tail_from = buckets[-1] + bucket_s
+    if tail_from <= to:
+        segments.append(("direct", tail_from, to))
+    merged = {}
+    truncated = False
+    for seg_kind, seg_frm, seg_to in segments:
+        if seg_kind == "rollup":
+            cells, seg_trunc, err = _rollup_heatmap_cells(
+                cfg, bbox, seg_frm, seg_to, cell, kind, cap)
+            if err:
+                # Rollup read failed (table dropped, QuestDB
+                # hiccup): one direct scan over the whole
+                # segment beats falling back to sampled SQLite.
+                _log_throttled(
+                    "heat-rollup-read",
+                    "heatmap rollup read failed (%s); direct"
+                    " QuestDB scan instead" % err)
+                cells, truncated, err = _quest_heatmap_cells(
+                    cfg, bbox, frm, to, cell, kind, cap)
+                return cells, truncated, err, info
+        else:
+            # Partial-hour edge: ts < seg_to for the head (the
+            # bucket starting at seg_to is rollup-counted), and
+            # ts <= to for the tail (window end is inclusive,
+            # matching the direct query's semantics).
+            edge_to = seg_to if seg_to == to else seg_to - 1e-6
+            cells, seg_trunc, err = _quest_heatmap_cells(
+                cfg, bbox, seg_frm, edge_to, cell, kind, cap)
+            if err:
+                return [], False, err, info
+        truncated = truncated or seg_trunc
+        for c in cells:
+            key = (round(c["lat"], 10), round(c["lon"], 10))
+            merged[key] = merged.get(key, 0) + c["count"]
+    info["used"] = True
+    out = [{"lat": la, "lon": lo, "count": n}
+           for (la, lo), n in merged.items()]
+    if truncated and len(out) > cap:
+        out.sort(key=lambda c: -c["count"])
+        out = out[:cap]
+    out.sort(key=lambda c: (c["lat"], c["lon"]))
+    return out, truncated, None, info
+
+
 def _routed_heatmap(bbox, frm, to, cell, kind="all",
                     cap=HEATMAP_DEFAULT_CAP, include_cold=False,
                     reason_out=None):
@@ -4900,12 +5355,15 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all",
     segment triggered it) so the UI can say WHY SQLite is
     showing instead of implying STORAGE_READS is off."""
     cap = _heatmap_cap(cap)
+    rollup_info = None
 
     def fallback(reason, segment=None):
         if reason_out is not None:
             reason_out["fallback_reason"] = reason
             if segment:
                 reason_out["fallback_segment"] = segment
+            if rollup_info is not None:
+                reason_out["rollup"] = rollup_info
         return None
 
     cfg = storage_cfg
@@ -4955,18 +5413,14 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all",
                                "fallback")
                 return fallback("questdb_disabled")
             segments_run.append("hot")
-            cell_f = float(cell)
-            q = ("SELECT floor(lat / %r) * %r AS lat,"
-                 " floor(lon / %r) * %r AS lon, count(*) AS count"
-                 " FROM positions WHERE %s"
-                 " GROUP BY floor(lat / %r) * %r,"
-                 " floor(lon / %r) * %r"
-                 " ORDER BY count DESC LIMIT %d"
-                 % (cell_f, cell_f, cell_f, cell_f,
-                    _quest_where(bbox, max(frm, cutoff), to,
-                                 kind=kind),
-                    cell_f, cell_f, cell_f, cell_f, cap + 1))
-            rows, err = _quest_query(cfg, q, timeout=12)
+            # Rollup for whole finalized hours + direct raw
+            # scans for the partial edge hours; one direct scan
+            # while backfill is still running (see
+            # _hot_heatmap_cells).
+            hot_cells, hot_trunc, err, rollup_info = \
+                _hot_heatmap_cells(
+                    cfg, bbox, max(frm, cutoff), to, cell, kind,
+                    cap)
             if err:
                 _log_throttled(
                     "routed-heatmap-quest",
@@ -4976,17 +5430,13 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all",
                     "questdb_circuit_open"
                     if err.startswith("circuit open")
                     else "questdb_error")
-            truncated = truncated or len(rows) > cap
-            if not rows:
+            truncated = truncated or hot_trunc
+            if not hot_cells:
                 empty_segments.append(("hot", max(frm, cutoff), to))
-            for c in rows[:cap]:
-                try:
-                    key = (round(float(c["lat"]), 10),
-                           round(float(c["lon"]), 10))
-                    cells[key] = cells.get(key, 0) \
-                        + int(c["count"])
-                except (KeyError, TypeError, ValueError):
-                    continue
+            for c in hot_cells:
+                key = (round(float(c["lat"]), 10),
+                       round(float(c["lon"]), 10))
+                cells[key] = cells.get(key, 0) + int(c["count"])
         merged = [{"lat": la, "lon": lo, "count": n}
                   for (la, lo), n in cells.items()]
         if truncated and len(merged) > cap:
@@ -5017,6 +5467,7 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all",
                         "effective_from": cutoff,
                         "effective_to": cutoff,
                         "fallback_reason": None,
+                        "rollup": rollup_info,
                         "route": {"hot": False, "cold": False}}
             return fallback("no_routed_segment")
         if history is not None and history.enabled:
@@ -5051,6 +5502,7 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all",
                 "effective_from": max(frm, cutoff)
                 if clipped else frm,
                 "effective_to": to,
+                "rollup": rollup_info,
                 "route": {"hot": "hot" in segments_run,
                           "cold": "cold" in segments_run}}
     except Exception as exc:
@@ -5179,6 +5631,7 @@ def _heatmap_payload(bbox, frm, to, kind="all",
                     "fallback_reason": reason,
                     "fallback_segment":
                         fallback.get("fallback_segment"),
+                    "rollup": fallback.get("rollup"),
                     # Name both causes: "history disabled" alone
                     # hid a routed-layer failure when
                     # STORAGE_READS was on.
@@ -5201,6 +5654,7 @@ def _heatmap_payload(bbox, frm, to, kind="all",
                 fallback.get("fallback_reason")
             data["fallback_segment"] = \
                 fallback.get("fallback_segment")
+            data["rollup"] = fallback.get("rollup")
             data["requested_from"] = frm
             data["requested_to"] = to
             data["effective_from"] = frm

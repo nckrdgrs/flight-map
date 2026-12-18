@@ -4097,6 +4097,15 @@ async function refreshHeatmap() {
         "routed storage unavailable — check /api/storage";
       sourceNote = "Source: SQLite history (" + why + ").";
     }
+    /* Rollup state from the payload: used = whole hours came
+       from the hourly fine-cell rollup; pending = backfill is
+       still running and this window direct-scanned meanwhile. */
+    if (data.rollup && data.rollup.used)
+      sourceNote += " Hourly fine-cell rollup.";
+    else if (data.rollup && data.rollup.pending_buckets > 0)
+      sourceNote += " Heatmap rollup backfilling (" +
+        data.rollup.pending_buckets +
+        " hourly buckets to go for this window).";
     $("heatNote").textContent = data.error
       ? "Heatmap unavailable: " + data.error
       : (data.truncated
