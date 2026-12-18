@@ -350,7 +350,17 @@ history DB and degrades gracefully if history is disabled.
   `/api/health` as `feed_health`); works with SQLite history off,
   sparklines/uptime need it on.
 - **Traffic rhythm** — hourly distinct aircraft, military vs
-  civil, 7 days (`/api/rhythm`); older hours come from rollups.
+  civil, 7 days (`/api/rhythm`). Completed hours read finalized
+  hourly distinct-count rollups (`rhythm_hours`, built
+  incrementally by the recorder, legacy history backfills
+  newest-first in bounded chunks with a "backfilling" note in
+  the panel); the current partial hour is counted live; hours
+  older than raw retention fall back to compaction rollups
+  (approximate, labelled). It needs `HISTORY_ENABLE=true`
+  (default), a writable `data/globalmap` (uid 65534), and
+  `HISTORY_MILITARY_ENABLE`/`HISTORY_OTHER_ENABLE` recording
+  positions (both default true); the panel states required
+  settings with current values when history is off.
 
 **Analysis section**:
 

@@ -419,6 +419,7 @@
       <canvas id="rhythmCanvas" class="chart" width="260" height="110"></canvas>
       <div class="muted"><span class="rhythm-civil">■</span> civil
         <span class="rhythm-military">■</span> military · distinct aircraft/hour</div>
+      <div class="muted" id="rhythmNote"></div>
     </details>
 
     <details id="analysisSection">
@@ -4774,9 +4775,60 @@ function drawRhythm(data) {
   if (last.ts) { ctx.textAlign = "right"; ctx.fillText(fmtDay(last.ts), W - 4, H - 4); }
   ctx.textAlign = "left"; ctx.fillText("max " + max + "/h", 4, 10);
 }
+let rhythmInFlight = false;
+let rhythmQueued = false;
 async function refreshRhythm() {
-  try { drawRhythm(await getJSON("/api/rhythm?days=7")); }
-  catch (e) { drawRhythm(null); }
+  // One request at a time, like coverage: overlapping 60 s
+  // refreshes used to stack slow rhythm queries server-side.
+  if (rhythmInFlight) { rhythmQueued = true; return; }
+  rhythmInFlight = true;
+  const note = $("rhythmNote");
+  try {
+    const data = await getJSON("/api/rhythm?days=7");
+    drawRhythm(data);
+    const settings = data.settings || {};
+    const rollup = data.rollup || {};
+    if (settings.available === false) {
+      if (note) note.textContent =
+        "Traffic rhythm unavailable: history is OFF. Required: " +
+        ((settings.required || []).join("; ") ||
+         "HISTORY_ENABLE=true") +
+        ". Current: HISTORY_ENABLE=" +
+        (settings.history_enable ? "true" : "false") +
+        ", history.db " +
+        (settings.history_open ? "open" : "not open") +
+        (settings.history_error
+          ? " (" + settings.history_error + ")" : "") + ".";
+    } else if (note) {
+      note.textContent =
+        (rollup.backfill_pending
+          ? "backfilling recorded history into hourly rollups (" +
+            Number(rollup.pending_hours || 0).toLocaleString() +
+            " hours to go) \u2014 chart fills in as it progresses"
+          : "") +
+        (!(data.buckets || []).length && !rollup.backfill_pending
+          ? "no recorded positions yet: history is on, so check " +
+            "feed health and that HISTORY_MILITARY_ENABLE/" +
+            "HISTORY_OTHER_ENABLE record positions (both " +
+            "default true)"
+          : "") +
+        (data.approximate_hours
+          ? " \u00b7 " + data.approximate_hours +
+            " older hour(s) from compaction rollups (approximate)"
+          : "");
+    }
+  } catch (e) {
+    drawRhythm(null);
+    // A timeout is not "history disabled": name what failed.
+    if (note) note.textContent =
+      "Traffic rhythm request failed: " + e.message +
+      ". It needs HISTORY_ENABLE=true (default) and a writable " +
+      "data/globalmap (uid 65534); check /api/rhythm and the " +
+      "globalmap log.";
+  } finally {
+    rhythmInFlight = false;
+    if (rhythmQueued) { rhythmQueued = false; refreshRhythm(); }
+  }
 }
 function refreshReceiverSection() {
   refreshCoverage(); refreshReceiverStats(); refreshFeedHealth(); refreshRhythm();
