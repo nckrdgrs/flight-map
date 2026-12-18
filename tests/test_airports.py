@@ -1,0 +1,149 @@
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+
+sys.path.insert(
+    0, os.path.join(os.path.dirname(__file__), "..", "globalmap"))
+import app  # noqa: E402
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+CSV = """id,ident,type,name,latitude_deg,longitude_deg,elevation_ft,continent,iso_country,iso_region,municipality,scheduled_service,gps_code,iata_code,local_code
+1,KJFK,large_airport,John F Kennedy Intl,40.6413,-73.7781,13,NA,US,US-NY,New York,yes,KJFK,JFK,
+2,00A,small_airport,Small Field,40.0,-74.0,100,NA,US,US-NJ,Town,no,,,,
+3,HEL1,heliport,City Heliport,40.1,-73.9,50,NA,US,US-NY,New York,no,,,,
+4,OLD1,closed,Closed Field,40.2,-73.8,10,NA,US,US-NY,Nowhere,no,,,,
+5,BAL1,balloonport,Balloon Port,40.3,-73.7,10,NA,US,US-NY,Nowhere,no,,,,
+6,BAD1,medium_airport,No Position,,,10,NA,US,US-NY,Nowhere,no,,,,
+7,NZAA,large_airport,Auckland Intl,-37.0082,174.785,23,OC,NZ,NZ-AUK,Auckland,yes,NZAA,AKL,
+8,NFNA,medium_airport,Nadi Intl,-17.7764,177.4356,59,OC,FJ,FJ-W,Nadi,yes,NFNA,NAN,
+"""
+
+
+def big_csv(n=1001):
+    rows = [CSV.splitlines()[0]]
+    for i in range(n):
+        rows.append(
+            "%d,A%04d,small_airport,Field %d,%.4f,%.4f,10,NA,US,"
+            "US-NY,Town,no,,,," % (100 + i, i, i,
+                                   30 + (i % 100) * 0.01,
+                                   -100 + (i % 100) * 0.01))
+    return "\n".join(rows) + "\n"
+
+
+class ParseTests(unittest.TestCase):
+    def test_parse_filters_closed_balloonport_unpositioned(self):
+        entries = app.parse_airports_csv(CSV)
+        self.assertEqual([e["ident"] for e in entries],
+                         ["KJFK", "NZAA", "NFNA", "00A", "HEL1"])
+        jfk = entries[0]
+        self.assertEqual(jfk["icao"], "KJFK")
+        self.assertEqual(jfk["iata"], "JFK")
+        self.assertEqual(jfk["elev_ft"], 13)
+        self.assertEqual(jfk["municipality"], "New York")
+
+    def test_icon_svg_valid_currentcolor(self):
+        path = ROOT / "globalmap" / "assets" / "airport.svg"
+        text = path.read_text()
+        root = ET.fromstring(text)
+        self.assertTrue(root.tag.endswith("svg"))
+        self.assertEqual(root.get("viewBox"), "0 0 64 64")
+        self.assertIn("currentColor", text)
+        self.assertNotIn("<script", text.lower())
+        self.assertEqual(oct(path.stat().st_mode & 0o777), "0o644")
+        dockerfile = (ROOT / "globalmap" / "Dockerfile").read_text()
+        self.assertIn("COPY --chmod=0644 assets/airport.svg", dockerfile)
+
+
+class DBTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cache = os.path.join(self.tmp.name, "airports.json")
+        self.db = app.AirportDB(cache_file=self.cache, enabled=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_refresh_writes_atomic_json_cache_and_reloads(self):
+        self.assertTrue(self.db.refresh(fetcher=lambda url: big_csv()))
+        self.assertEqual(self.db.status()["count"], 1001)
+        with open(self.cache, encoding="utf-8") as fh:
+            data = json.load(fh)
+        self.assertEqual(data["count"], 1001)
+        self.assertEqual(data["attribution"],
+                         "OurAirports (public domain)")
+        self.assertEqual(oct(os.stat(self.cache).st_mode & 0o777),
+                         "0o644")
+        again = app.AirportDB(cache_file=self.cache, enabled=True)
+        self.assertEqual(again.status()["count"], 1001)
+        self.assertIsNotNone(again.updated_at)
+
+    def test_refresh_failure_and_shrink_keep_stale(self):
+        self.assertTrue(self.db.refresh(fetcher=lambda url: big_csv()))
+
+        def boom(url):
+            raise OSError("network down")
+        self.assertFalse(self.db.refresh(fetcher=boom))
+        self.assertEqual(self.db.status()["count"], 1001)
+        self.assertIn("network down", self.db.status()["error"])
+        # Truncated download parsing far fewer rows is refused.
+        self.assertFalse(self.db.refresh(fetcher=lambda url: CSV))
+        self.assertEqual(self.db.status()["count"], 1001)
+
+    def test_corrupt_cache_refetches_not_fresh(self):
+        with open(self.cache, "w", encoding="utf-8") as fh:
+            fh.write("{not json")
+        db = app.AirportDB(cache_file=self.cache, enabled=True)
+        self.assertEqual(db.status()["count"], 0)
+        self.assertIsNone(db.updated_at)
+        self.assertIn("cache load failed", db.status()["error"])
+
+    def test_bbox_types_antimeridian_cap(self):
+        self.db._apply(app.parse_airports_csv(CSV), 123.0)
+        got = self.db.query([39, -75, 41, -73])
+        self.assertEqual([e["ident"] for e in got["airports"]],
+                         ["KJFK", "00A", "HEL1"])
+        self.assertFalse(got["truncated"])
+        large = self.db.query([39, -75, 41, -73],
+                              types=["large_airport"])
+        self.assertEqual([e["ident"] for e in large["airports"]],
+                         ["KJFK"])
+        # Antimeridian bbox: west > east wraps through 180.
+        wrap = self.db.query([-40, 170, -10, -170])
+        self.assertEqual([e["ident"] for e in wrap["airports"]],
+                         ["NZAA", "NFNA"])
+        capped = self.db.query([-90, -180, 90, 180], limit=2)
+        self.assertEqual(capped["total"], 5)
+        self.assertEqual(capped["count"], 2)
+        self.assertTrue(capped["truncated"])
+        # Largest first under truncation.
+        self.assertEqual([e["ident"] for e in capped["airports"]],
+                         ["KJFK", "NZAA"])
+
+
+class FrontendTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.html = (ROOT / "globalmap" / "index.html").read_text()
+        cls.css = (ROOT / "globalmap" / "style.css").read_text()
+
+    def test_airport_layer_wiring(self):
+        html = self.html
+        self.assertIn('id="lAirports" checked', html)
+        self.assertIn("METAR weather", html)
+        self.assertIn("function airportTypesForZoom(zoom)", html)
+        self.assertIn('"/api/airports?bbox="', html)
+        self.assertIn('"lAirports"', html)  # persisted controls
+        self.assertIn('flag("lAirports", "airports")', html)
+        self.assertIn('flag("airports", "lAirports")', html)
+        self.assertIn("refreshAirports(); refreshMetar();", html)
+        self.assertIn("OurAirports (public domain)", html)
+        self.assertIn('mask: url("/airport.svg")', self.css)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -36,6 +36,7 @@ COPY --chmod=0644 app.py index.html style.css storage.py ./
 # Bundled per-type icon pack (user overrides live in /data/icons
 # and win over these; see README "Custom plane icons").
 COPY --chmod=0644 assets/iconpack/ ./assets/iconpack/
+COPY --chmod=0644 assets/airport.svg ./assets/airport.svg
 USER nobody
 EXPOSE 8081
 CMD ["python3", "-u", "app.py"]

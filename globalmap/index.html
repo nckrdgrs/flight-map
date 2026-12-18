@@ -114,7 +114,10 @@
       <label><input type="checkbox" id="lRings" checked> Receiver range rings</label>
       <label><input type="checkbox" id="lReceiverMarkers" checked> Receiver markers</label>
       <label><input type="checkbox" id="lTerminator"> Day/night terminator</label>
-      <label><input type="checkbox" id="lMetar"> METAR / airports</label>
+      <label><input type="checkbox" id="lAirports" checked> Airports
+        <span class="muted">(OurAirports; more types as you zoom in)</span></label>
+      <label><input type="checkbox" id="lMetar"> METAR weather
+        <span class="muted">(stations may overlap airport markers)</span></label>
       <label><input type="checkbox" id="lCorridors"> Corridors (7-day routes)</label>
       <label><input type="checkbox" id="lPrediction"> Prediction cone (selected/followed)</label>
       <label><input type="checkbox" id="lGeofences" checked> Geofences (g)</label>
@@ -656,7 +659,8 @@ L.control.scale({position: "bottomleft"}).addTo(map);
 const FLIGHT_ATTRIBUTION =
   "Flight data: local receiver, adsb.fi, " +
   "FlyItalyADSB (flyitalyadsb.com), CC BY-SA 4.0 · " +
-  "Plane-Alert: SDR-Enthusiasts plane-alert-db (ODbL 1.0)";
+  "Plane-Alert: SDR-Enthusiasts plane-alert-db (ODbL 1.0) · " +
+  "Airports: OurAirports (public domain)";
 const BASEMAPS = {
   osm: {url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
         options: {maxZoom: 19,
@@ -1042,6 +1046,7 @@ const terminatorLayer = L.layerGroup().addTo(map);
 const ringLayer = L.layerGroup().addTo(map);
 const trailLayer = L.layerGroup().addTo(map);
 const selectedTrailLayer = L.layerGroup().addTo(map);
+const airportLayer = L.layerGroup().addTo(map);
 const metarLayer = L.layerGroup().addTo(map);
 const aircraftLayer = L.layerGroup().addTo(map);
 const clusterLayer = L.layerGroup().addTo(map);
@@ -1056,7 +1061,7 @@ const eventLayer = L.layerGroup().addTo(map);
 const SOURCES = ["local", "adsbhub", "flyitaly", "adsblol", "airplanes", "adsbfi"];
 const EMERGENCY = new Set(["7500", "7600", "7700"]);
 let config = {receiver: {lat: null, lon: null}, receivers: [],
-              features: {playback: true, alerts: true, metar: true, photo: true, route: true, airframes: true,
+              features: {playback: true, alerts: true, metar: true, airports: true, photo: true, route: true, airframes: true,
                         geofences: true, events: true, storage: true}};
 let receiver = null;                 // {lat, lon} or null
 const entries = new Map();           // hex -> {marker, ac, baseLat, baseLon, baseTime, iconKey, visible}
@@ -2303,6 +2308,8 @@ function extrapolated(e, nowMs) {
   return [lat, lon];
 }
 let lastFrame = 0;
+let lastPredictionDraw = 0;
+let lastPredictionPos = null;  // marker latlng at last cone draw
 function animate(ts) {
   requestAnimationFrame(animate);
   const interval = entries.size > 1000 ? 200 : 50;
@@ -2326,6 +2333,22 @@ function animate(ts) {
       const alpha = 1 - Math.exp(-interval / 1200);  // ~1.2 s time const
       e.marker.setLatLng([cur.lat + dLat * alpha,
                           normLon(cur.lng + dLon * alpha)]);
+    }
+  }
+  if ((followHex || selectedHex) && now - lastPredictionDraw >= 500) {
+    /* Only when the marker actually moved >= 2 px since the last
+       cone draw (both points projected now, so panning cancels):
+       a static/slow aircraft must not churn cone DOM twice a
+       second. Track/speed changes still land via the 5 s poll. */
+    const pe = entries.get(followHex || selectedHex);
+    const pos = pe && pe.marker.getLatLng();
+    const moved = !pos || !lastPredictionPos ||
+      map.latLngToContainerPoint(pos)
+        .distanceTo(map.latLngToContainerPoint(lastPredictionPos)) >= 2;
+    if (moved) {
+      lastPredictionDraw = now;
+      lastPredictionPos = pos;
+      drawPrediction();
     }
   }
   if (followHex) {
@@ -3933,6 +3956,56 @@ $("lTrailOpacity").addEventListener("input", () => {
 $("lTrailOpacity").addEventListener("change", refreshTrails);
 setInterval(refreshTrails, 15000);
 
+/* ---------- airports (OurAirports, server-cached) ---------- */
+let airportsSeq = 0;
+const AIRPORT_TYPE_LABELS = {large_airport: "Large airport",
+  medium_airport: "Medium airport", small_airport: "Small airport",
+  heliport: "Heliport", seaplane_base: "Seaplane base"};
+function airportTypesForZoom(zoom) {
+  /* Declutter: large only when zoomed out, everything by zoom 9. */
+  if (zoom < 5) return ["large_airport"];
+  if (zoom < 7) return ["large_airport", "medium_airport"];
+  if (zoom < 9) return ["large_airport", "medium_airport", "small_airport"];
+  return ["large_airport", "medium_airport", "small_airport",
+          "heliport", "seaplane_base"];
+}
+async function refreshAirports() {
+  if (!$("lAirports").checked || !config.features.airports) return;
+  const seq = ++airportsSeq;
+  try {
+    const types = airportTypesForZoom(map.getZoom()).join(",");
+    const data = await getJSON("/api/airports?bbox=" + bboxParam() +
+      "&types=" + encodeURIComponent(types) + "&limit=1000");
+    if (seq !== airportsSeq || !$("lAirports").checked) return;
+    airportLayer.clearLayers();
+    for (const ap of data.airports || []) {
+      if (typeof ap.lat !== "number" || typeof ap.lon !== "number") continue;
+      const size = ap.type === "large_airport" ? 26 :
+        ap.type === "medium_airport" ? 22 : 18;
+      const ident = ap.icao || ap.ident || ap.iata || "";
+      const title = [ident, ap.name].filter(Boolean).join(" · ");
+      const details = [AIRPORT_TYPE_LABELS[ap.type] || ap.type,
+        ap.municipality, ap.iso_country,
+        ap.elev_ft != null ? "elev " + ap.elev_ft + " ft" : ""]
+        .filter(Boolean).join(" · ");
+      const html = "<b>" + esc(title) + "</b>" +
+        (details ? "<br>" + esc(details) : "");
+      L.marker([ap.lat, ap.lon], {
+        keyboard: false, title: title,
+        icon: L.divIcon({className: "airport-icon airport-" +
+          String(ap.type || "").replace(/_/g, "-"),
+          iconSize: [size, size], iconAnchor: [size / 2, size / 2],
+          html: '<span class="airport-glyph" aria-hidden="true"></span>'})
+      }).bindPopup(html).bindTooltip(esc(ident || ap.name || ""))
+        .addTo(airportLayer);
+    }
+  } catch (e) { /* keep old layer on error */ }
+}
+$("lAirports").addEventListener("change", () => {
+  if ($("lAirports").checked) refreshAirports();
+  else { airportsSeq++; airportLayer.clearLayers(); }
+});
+
 /* ---------- METAR ---------- */
 const FLTCAT_COLORS = {VFR: "#2ecc71", MVFR: "#29b6f6", IFR: "#ff1744", LIFR: "#e040fb"};
 let metarSeq = 0;
@@ -4472,6 +4545,7 @@ function stopPlaybackTimer() {
 }
 $("pbToggle").addEventListener("change", async () => {
   playback.active = $("pbToggle").checked;
+  drawPrediction();   // clears the live cone in playback, restores after
   $("pbScrub").disabled = !playback.active;
   $("pbPlay").disabled = !playback.active;
   if (playback.active) {
@@ -4570,7 +4644,7 @@ map.on("moveend", () => {
   moveTimer = setTimeout(refreshAircraft, 300);
   clearTimeout(layerTimer);
   layerTimer = setTimeout(() => {
-    refreshTrails(); refreshMetar();
+    refreshTrails(); refreshAirports(); refreshMetar();
     if (playback.active) fetchHistory(true);
   }, 600);
 });
@@ -4588,7 +4662,7 @@ const VIEWS_KEY = "flightmap-views-v1";
 const CONTROL_IDS = ["fWatchlist","fWatchlistList","fInteresting","fRare","fType","fCallsign","fReg","fHex",
   "fSquawk","fEmitter","fGround","fAltMin","fAltMax","fGsMin","fGsMax",
   "fVertical","fDistMax","fAgeMax",
-  "lTrails","lLabels","lRings","lReceiverMarkers","lTerminator","lMetar",
+  "lTrails","lLabels","lRings","lReceiverMarkers","lTerminator","lAirports","lMetar",
   "lCorridors","lPrediction","lGeofences",
   "lPlaneAlertBadges","lWatchlistRing","lInterestingMarkers","lRareMarkers",
   "lColorMode","lLabelMode","lLabelZoom","lTrailLength","lTrailFade",
@@ -5601,66 +5675,105 @@ function drawPrediction() {
   if (typeof ac.gs !== "number" || ac.gs <= 0 || typeof ac.track !== "number" ||
       typeof ac.lat !== "number" || typeof ac.lon !== "number") return;
   const origin = e.marker.getLatLng();
-  const pts = [1, 5, 10].map(min => ({
-    min: min,
-    p: destinationPoint(origin.lat, origin.lng, ac.track, ac.gs * min / 60)
-  }));
-  /* widening cone: half-angle grows with horizon */
+  /* Unwrap longitudes against the origin so a cone crossing the
+     antimeridian draws the short way (destinationPoint normalizes
+     to [-180,180), which would stretch the polygon/ticks across
+     the whole map and put the text markers a world away). */
+  const unwrap = pt => [pt[0],
+    pt[1] + 360 * Math.round((origin.lng - pt[1]) / 360)];
+  /* Widening cone: half-angle grows with horizon. Each horizon's
+     tick joins the cone's own edge points l/r at that horizon, so
+     it spans exactly the cone width there and the +10 tick is the
+     cone's end edge. Edge points sit at axial distance
+     dist*cos(half-angle), so c -- where the centreline crosses
+     the tick -- is that far along the track, NOT the full dist:
+     anchoring the centreline end or the +10 text at the full-dist
+     centreline point pokes both past the end edge (by
+     conePx*(1-cos(16deg)) px, e.g. ~39 px on a 1000 px cone; the
+     +10 glyph crossed its tick once the cone passed ~440 px). */
+  const pts = [1, 5, 10].map(min => ({min: min}));
   const left = [], right = [];
   for (const pt of pts) {
     const dist = ac.gs * pt.min / 60, half = 4 + pt.min * 1.2;   // degrees
-    pt.l = destinationPoint(origin.lat, origin.lng, ac.track - half, dist);
-    pt.r = destinationPoint(origin.lat, origin.lng, ac.track + half, dist);
+    pt.l = unwrap(destinationPoint(origin.lat, origin.lng,
+                                   ac.track - half, dist));
+    pt.r = unwrap(destinationPoint(origin.lat, origin.lng,
+                                   ac.track + half, dist));
+    pt.c = unwrap(destinationPoint(origin.lat, origin.lng, ac.track,
+                                   dist * Math.cos(half * Math.PI / 180)));
     left.push(pt.l); right.push(pt.r);
   }
   L.polygon([[origin.lat, origin.lng]].concat(left, right.slice().reverse()), {
     color: "#ff9100", weight: 1, opacity: 0.7,
     fillColor: "#ff9100", fillOpacity: 0.12, interactive: false
   }).addTo(predictionLayer);
-  L.polyline([[origin.lat, origin.lng]].concat(pts.map(x => x.p)), {
+  L.polyline([[origin.lat, origin.lng]].concat(pts.map(x => x.c)), {
     color: "#ff9100", weight: 2, dashArray: "5 5", interactive: false
   }).addTo(predictionLayer);
-  /* Each horizon is marked by a dashed tick across the cone
-     joining the cone's own edge points at that horizon, so the
-     tick spans exactly the cone width there and the +10 tick is
-     the cone's end edge. (A perpendicular through the centreline
-     point with half-width distance*tan(half-angle) overshoots:
-     edge points sit at axial distance dist*cos(half-angle), so
-     that tick floated beyond/wider than the cone end.) No dots.
-     Horizon times are drawn as text on the cone itself (rotated
-     along its centreline), not boxed labels. Flip the text when the
-     heading would render it upside down. The text is offset
-     perpendicular from the centreline (translateY after the rotate
-     moves along the rotated axis) and shifted along the centreline
-     clear of its tick -- forward of the +1/+5 ticks, back from the
-     +10 tick so it stays inside the cone -- so the tick does not
-     strike through the text. translateX runs opposite the heading
-     when the text is flipped, hence the sign. Hide labels when the
-     cone is too short on screen to carry them without clutter;
-     the all-labels threshold leaves room for the along-axis shift
-     without neighbouring labels colliding. */
-  let rot = ((ac.track - 90) % 360 + 360) % 360;
-  const flipped = rot > 90 && rot < 270;
-  if (flipped) rot -= 180;
-  const conePx = map.latLngToContainerPoint(origin)
-    .distanceTo(map.latLngToContainerPoint(pts[2].p));
-  pts.forEach(({min, p, l, r}) => {
+  /* Horizon times are text on the cone itself (rotated along its
+     centreline), not boxed labels, anchored at the tick crossing
+     c and shifted 40 px along the centreline clear of the tick --
+     forward of +1/+5, back from +10 so it stays inside the cone.
+     Rotation comes from the on-screen origin->c direction, not
+     the raw track: at high latitude the projected centreline
+     bends away from track-90 (by ~11deg at 85N eastbound), and
+     the text must lie along the line as drawn. Flip the text
+     when that would render it upside down; both translate signs
+     flip with it, so the shift stays along the heading and the
+     text stays on the same (left) side of the centreline across
+     the north/south flip boundary instead of jumping 30 px to
+     the other side. The perpendicular offset is capped by the
+     cone's half-width at the label's axial position (floor 10 px
+     to clear the centreline): a flat 15 px left the +1 text --
+     and the +10 text on a just-big-enough cone -- floating
+     outside the fill where the cone is still narrow. Hide labels
+     when the cone is too short on screen to carry them without
+     clutter; the all-labels threshold leaves room for the
+     along-axis shift without neighbouring labels colliding. */
+  const oPt = map.latLngToContainerPoint(origin);
+  const c10Pt = map.latLngToContainerPoint(pts[2].c);
+  const conePx = oPt.distanceTo(c10Pt);
+  const ux = conePx ? (c10Pt.x - oPt.x) / conePx : 1;
+  const uy = conePx ? (c10Pt.y - oPt.y) / conePx : 0;
+  /* Cone edge profile in screen px: [axial, halfWidth] per horizon. */
+  const edge = [[0, 0]].concat(pts.map(pt => {
+    const q = map.latLngToContainerPoint(pt.l);
+    const dx = q.x - oPt.x, dy = q.y - oPt.y;
+    return [dx * ux + dy * uy, Math.abs(-dx * uy + dy * ux)];
+  }));
+  const halfWidthAt = axial => {
+    for (let i = 1; i < edge.length; i++) {
+      if (axial <= edge[i][0]) {
+        const [x1, y1] = edge[i - 1], [x2, y2] = edge[i];
+        return x2 > x1 ? y1 + (y2 - y1) * (axial - x1) / (x2 - x1) : y2;
+      }
+    }
+    return edge[edge.length - 1][1];
+  };
+  pts.forEach(({min, c, l, r}) => {
     L.polyline([l, r], {
       color: "#ff9100", weight: 1.5, opacity: 0.9,
       dashArray: "4 4", interactive: false
     }).addTo(predictionLayer);
     if (conePx < 90 || (conePx < 280 && min < 10)) return;
-    const shiftX = (min === 10 ? -40 : 40) * (flipped ? -1 : 1);
-    L.marker(p, {interactive: false, keyboard: false, icon: L.divIcon({
+    const cPt = map.latLngToContainerPoint(c);
+    let rot = Math.atan2(cPt.y - oPt.y, cPt.x - oPt.x) * 180 / Math.PI;
+    const flipped = rot > 90 || rot < -90;
+    if (flipped) rot += rot > 0 ? -180 : 180;
+    const shift = min === 10 ? -40 : 40;
+    const shiftX = shift * (flipped ? -1 : 1);
+    const axial = (cPt.x - oPt.x) * ux + (cPt.y - oPt.y) * uy + shift;
+    const offset = Math.min(15, Math.max(10, halfWidthAt(axial) - 6));
+    const shiftY = (flipped ? offset : -offset).toFixed(1);
+    L.marker(c, {interactive: false, keyboard: false, icon: L.divIcon({
       className: "cone-time-icon", iconSize: [64, 16],
       iconAnchor: [32, 8],
       html: '<span class="cone-time" style="transform:rotate(' +
-        rot.toFixed(1) + 'deg) translate(' + shiftX + 'px,-15px)">+' +
-        min + " min</span>"
+        rot.toFixed(1) + 'deg) translate(' + shiftX + 'px,' +
+        shiftY + 'px)">+' + min + " min</span>"
     })}).addTo(predictionLayer);
   });
 }
-
 /* ----- altitude / speed profile in popup ----- */
 function drawProfile(canvas, points, cursorIndex) {
   const ctx = canvas.getContext("2d"), W = canvas.width, H = canvas.height;
@@ -6023,6 +6136,8 @@ function applyStateObject(state, opts) {
     applyFilters(); drawReceiver(); drawTerminator();
     if ($("lTrails").checked) refreshTrails();
   else { trailsSeq++; trailLayer.clearLayers(); }
+    if ($("lAirports").checked) refreshAirports();
+  else { airportsSeq++; airportLayer.clearLayers(); }
     if ($("lMetar").checked) refreshMetar();
   else { metarSeq++; metarLayer.clearLayers(); }
     if ($("lCorridors") && $("lCorridors").checked) refreshCorridors();
@@ -6101,6 +6216,7 @@ function updateUrl() {
         ["fDistMax","dist"],["fAgeMax","age"]])
       p.set(key, $(id).value);
     flag("lTrails", "trails"); flag("lTerminator", "term");
+    flag("lAirports", "airports");
     flag("lMetar", "metar");
     flag("lCorridors", "corr"); flag("lPrediction", "pred");
     flag("lGeofences", "geo");
@@ -6145,6 +6261,7 @@ function parseUrlState() {
       ["dist","fDistMax"],["age","fAgeMax"]])
     if (p.has(key)) controls[id] = String(p.get(key)).slice(0, 80);
   flag("trails", "lTrails"); flag("term", "lTerminator");
+  flag("airports", "lAirports");
   flag("metar", "lMetar");
   flag("corr", "lCorridors"); flag("pred", "lPrediction");
   flag("geo", "lGeofences");
@@ -7235,6 +7352,7 @@ function paletteActions() {
     {label: "Refresh events", run: refreshEvents},
     {label: "Refresh storage status", run: refreshStorage},
     {label: "Toggle prediction cone", run: () => toggleCheckbox("lPrediction")},
+    {label: "Toggle airports", run: () => toggleCheckbox("lAirports")},
     {label: "Toggle METAR", run: () => toggleCheckbox("lMetar")},
     {label: "Toggle terminator", run: () => toggleCheckbox("lTerminator")},
     {label: "Toggle Plane-Alert badges", run: () => toggleCheckbox("lPlaneAlertBadges")},
@@ -7474,6 +7592,8 @@ function applyReceiversFromConfig(cfg) {
 /* ---------- init ---------- */
 function applyFeatures() {
   const f = config.features;
+  $("lAirports").disabled = !f.airports;
+  if (!f.airports) airportLayer.clearLayers();
   $("lMetar").disabled = !f.metar;
   /* A restored-on layer whose feature is off must not draw (its checkbox
      is disabled, so the user could not turn it off); the checked state
@@ -7544,7 +7664,7 @@ async function init() {
   if (sectionOpen("receiverSection")) refreshReceiverSection();
   if (sectionOpen("analysisSection")) refreshAnalysis();
   drawTerminator();
-  refreshTrails(); refreshMetar();
+  refreshTrails(); refreshAirports(); refreshMetar();
   updateNearest();
   refreshGeofences();
   if (sectionOpen("eventsSection") || !featureOn("events")) refreshEvents();

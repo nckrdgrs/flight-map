@@ -194,7 +194,8 @@ The global map (`:8081`) includes:
   aircraft plus its selected trail when following starts; dragging
   or zooming the map stops following and clears the follow bar),
   nearest-aircraft readout, range rings around your antenna, a
-  day/night terminator overlay, and a METAR weather overlay.
+  day/night terminator overlay, an OurAirports airport layer,
+  and a METAR weather overlay.
 - **Staleness honesty:** markers fade and desaturate as their data
   ages (aging >35 s — one adsb.fi snapshot cycle — stale >90 s,
   very stale >5 min; emergencies never fade), the detail panel
@@ -260,7 +261,7 @@ The global map (`:8081`) includes:
   altitude colour), labels (content:
   callsign/registration/type/altitude/combinations; from-zoom;
   declutter), receiver rings and receiver markers separately,
-  terminator, METAR, corridors, prediction cone,
+  terminator, airports, METAR weather, corridors, prediction cone,
   Plane-Alert badges, watchlist ring, interesting markers,
   rare/first-seen markers, stale-aircraft fade, low-zoom
   clustering, and marker colour by altitude, aircraft category,
@@ -413,6 +414,24 @@ history DB and degrades gracefully if history is disabled.
   flying >60° off their cell's dominant heading (either direction
   of a two-way airway counts as normal). Heuristic: sparse-history
   areas produce no corridors and no flags.
+- **Airports** (`/api/airports?bbox=s,w,n,e&types=&limit=`) — the
+  [OurAirports](https://ourairports.com/data/) nightly
+  `airports.csv` (all data released to the public domain; credit
+  shown on the map anyway). The server fetches it daily
+  (`AIRPORTS_REFRESH_H`, `AIRPORTS_ENABLE=false` disables),
+  parses large/medium/small airports, heliports and seaplane
+  bases (closed/balloonport dropped), and caches the compact
+  result atomically in `data/globalmap/airports.json` — map pans
+  are bbox queries against an in-memory 2° grid, never a CSV
+  download in the browser. A failed refresh keeps serving the
+  stale cache; responses report `total`/`truncated` when the
+  limit (default 1000, max 5000, largest first) cuts results.
+  The Layers → Airports toggle (on by default, persisted) shows
+  large airports zoomed out and more types as you zoom in
+  (everything by zoom 9) with the crossed-runways + tower icon
+  (`/airport.svg`); click for ident/name/type/elevation. METAR
+  weather stations are a separate layer and may overlap airport
+  markers where both exist.
 - **Plane-Alert** (`/api/plane-alert`) — the
   [SDR-Enthusiasts plane-alert-db](https://github.com/sdr-enthusiasts/plane-alert-db)
   list of ~17,659 interesting aircraft in 54 categories (governments,
@@ -1083,6 +1102,10 @@ Notes and caveats:
   can be stale or wrong; treat it as a hint, not ground truth.
 - **METAR:** weather data from aviationweather.gov (NOAA), gated by
   `METAR_ENABLE`.
+- **Airports:** OurAirports data, released to the public domain
+  with no accuracy/fitness guarantee; fetched at runtime and
+  cached locally in `data/globalmap/airports.json`, not committed
+  to this repo. Attribution is shown on the map.
 - **Plane-Alert:** interesting-aircraft list from
   SDR-Enthusiasts plane-alert-db, © its contributors, made
   available under the Open Database License (ODbL 1.0), contents

@@ -21,7 +21,8 @@ deviation, overhead-pass prediction, watchlist UI, icon coverage
 report, CSV/JSON export, history rollup compaction + scheduled
 backups, extra local receivers, METAR proxy,
 photo (locally cached)/route/aircraft-info enrichment,
-custom per-type SVG icons, Airframes datalink lookup,
+custom per-type SVG icons, OurAirports airport layer,
+Airframes datalink lookup,
 SDR-Enthusiasts plane-alert-db interesting-aircraft list,
 receiver stats. Serves Leaflet map at / and JSON under /api/.
 """
@@ -142,6 +143,18 @@ HISTORY_OTHER_RETENTION_DAYS = _env_float(
     "HISTORY_OTHER_RETENTION_DAYS", 7)
 
 METAR_ENABLE = _env_bool("METAR_ENABLE", True)
+
+# OurAirports airport locations (public-domain nightly CSV; see
+# README). Parsed once server-side into a compact JSON cache under
+# /data so map pans are bbox queries against an in-memory grid,
+# never a 12 MB CSV download/parse in the browser or per request.
+AIRPORTS_ENABLE = _env_bool("AIRPORTS_ENABLE", True)
+AIRPORTS_URL = (os.environ.get("AIRPORTS_URL", "").strip() or
+                "https://davidmegginson.github.io/"
+                "ourairports-data/airports.csv")
+AIRPORTS_CACHE_FILE = os.environ.get(
+    "AIRPORTS_CACHE_FILE", "/data/airports.json")
+AIRPORTS_REFRESH_H = max(1.0, _env_float("AIRPORTS_REFRESH_H", 24))
 
 # Local Planespotters thumbnail cache under the /data volume.
 # Planespotters terms: responses cacheable up to 24 h, photographer
@@ -652,6 +665,249 @@ def in_bbox(lat, lon, bbox):
     if west <= east:
         return west <= lon <= east
     return lon >= west or lon <= east  # crosses the antimeridian
+
+
+# ---------------------------------------------------------------- airports
+# OurAirports (ourairports.com/data): all data released to the
+# public domain, nightly CSV dump mirrored on GitHub Pages. We keep
+# only fields the map shows, in a server-side JSON cache
+# (/data/airports.json, atomic replace), and index them on a
+# 2-degree grid so /api/airports?bbox= touches only nearby cells.
+AIRPORT_TYPES = ("large_airport", "medium_airport", "small_airport",
+                 "heliport", "seaplane_base")
+_AIRPORT_RANK = {t: i for i, t in enumerate(AIRPORT_TYPES)}
+
+
+def _airport_entry(row):
+    """One OurAirports CSV/cache row -> compact entry or None.
+    Closed/balloonport and unpositioned rows are dropped here so
+    they never reach the cache or the map."""
+    if not isinstance(row, dict):
+        return None
+    typ = str(row.get("type") or "").strip()
+    if typ not in _AIRPORT_RANK:
+        return None
+    try:
+        lat = float(row.get("latitude_deg", row.get("lat")))
+        lon = float(row.get("longitude_deg", row.get("lon")))
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(lat) and math.isfinite(lon)
+            and abs(lat) <= 90 and abs(lon) <= 180):
+        return None
+    ident = str(row.get("ident") or "").strip()[:16]
+    name = str(row.get("name") or "").strip()[:160]
+    if not ident and not name:
+        return None
+    elev = row.get("elevation_ft", row.get("elev_ft"))
+    try:
+        elev = int(float(elev)) if elev not in (None, "") else None
+    except (TypeError, ValueError):
+        elev = None
+    entry = {
+        "ident": ident, "name": name, "type": typ,
+        "lat": round(lat, 6), "lon": round(lon, 6),
+        "elev_ft": elev,
+        "municipality": str(row.get("municipality") or "").strip()[:100],
+        "iso_country": str(row.get("iso_country") or "").strip()[:2].upper(),
+        "iata": str(row.get("iata_code", row.get("iata")) or "").strip()[:4].upper(),
+        "icao": str(row.get("icao_code") or row.get("gps_code")
+                    or row.get("icao") or "").strip()[:8].upper(),
+    }
+    return {k: v for k, v in entry.items()
+            if v not in ("", None) or k in ("lat", "lon", "type")}
+
+
+def parse_airports_csv(text):
+    """OurAirports airports.csv text -> [entry], largest first."""
+    reader = csv.DictReader(io.StringIO(text or ""))
+    if not reader.fieldnames or "ident" not in reader.fieldnames:
+        return []
+    out = []
+    for row in reader:
+        entry = _airport_entry(row)
+        if entry:
+            out.append(entry)
+    out.sort(key=lambda e: (_AIRPORT_RANK[e["type"]],
+                            e.get("ident", ""), e.get("name", "")))
+    return out
+
+
+class AirportDB:
+    """OurAirports locations with JSON cache + grid bbox index."""
+
+    CELL = 2.0  # degrees; ~70k entries -> small per-cell lists
+
+    def __init__(self, cache_file=None, enabled=True, url=None):
+        self.enabled = enabled
+        self.cache_file = cache_file or AIRPORTS_CACHE_FILE
+        self.url = url or AIRPORTS_URL
+        self._lock = threading.Lock()
+        self.entries = []
+        self._grid = {}
+        self.updated_at = None
+        self.error = None if enabled else "disabled"
+        if enabled:
+            self.load_cache()
+
+    def _apply(self, entries, updated_at):
+        grid = {}
+        for i, e in enumerate(entries):
+            key = (int(math.floor(e["lat"] / self.CELL)),
+                   int(math.floor(e["lon"] / self.CELL)))
+            grid.setdefault(key, []).append(i)
+        with self._lock:
+            self.entries = entries
+            self._grid = grid
+            self.updated_at = updated_at
+        return len(entries)
+
+    def load_cache(self):
+        try:
+            with open(self.cache_file, encoding="utf-8") as fh:
+                data = json.load(fh)
+            rows = data.get("airports") if isinstance(data, dict) else data
+            entries = [e for e in (_airport_entry(r) for r in rows or [])
+                       if e]
+            entries.sort(key=lambda e: (_AIRPORT_RANK[e["type"]],
+                                        e.get("ident", ""),
+                                        e.get("name", "")))
+            if not entries:
+                raise ValueError("cache held no usable airports")
+            updated = data.get("updated_at") if isinstance(data, dict) else None
+            if not isinstance(updated, (int, float)):
+                updated = os.path.getmtime(self.cache_file)
+            self._apply(entries, float(updated))
+            self.error = None
+            return True
+        except FileNotFoundError:
+            return False
+        except Exception as exc:
+            # Corrupt cache must not look fresh: updated_at stays
+            # None so the refresher fetches immediately.
+            self.updated_at = None
+            self.error = "cache load failed: %s" % exc
+            return False
+
+    def refresh(self, fetcher=None):
+        """Fetch + parse + atomically rewrite the JSON cache.
+        Any failure keeps serving the stale cache."""
+        if not self.enabled:
+            return False
+        fetcher = fetcher or (
+            lambda url: fetch_text(url, timeout=60,
+                                   max_bytes=32 * 1024 * 1024))
+        try:
+            entries = parse_airports_csv(fetcher(self.url))
+            if len(entries) < 1000:
+                raise ValueError(
+                    "airports.csv parsed only %d entries" % len(entries))
+            with self._lock:
+                current = len(self.entries)
+            if current > 1000 and len(entries) < current // 2:
+                raise ValueError(
+                    "airports.csv shrank implausibly (%d -> %d); "
+                    "keeping stale" % (current, len(entries)))
+        except Exception as exc:
+            self.error = str(exc)
+            return False
+        now = time.time()
+        payload = {"version": 1, "source": self.url,
+                   "attribution": "OurAirports (public domain)",
+                   "updated_at": now, "count": len(entries),
+                   "airports": entries}
+        try:
+            parent = os.path.dirname(os.path.abspath(self.cache_file))
+            os.makedirs(parent, exist_ok=True)
+            tmp = "%s.tmp-%d" % (self.cache_file, threading.get_ident())
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, separators=(",", ":"),
+                          ensure_ascii=False)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, self.cache_file)
+        except OSError as exc:
+            # Cache write failure (e.g. /data ownership) must not
+            # discard freshly fetched data.
+            self.error = "cache write failed: %s" % exc
+            self._apply(entries, now)
+            return True
+        self.error = None
+        self._apply(entries, now)
+        return True
+
+    def query(self, bbox=None, types=None, limit=1000):
+        """Airports in bbox (antimeridian-aware), largest first,
+        capped with honest total/truncated."""
+        limit = min(5000, max(1, int(limit)))
+        wanted = (set(types) & set(AIRPORT_TYPES)) if types else None
+        if types and not wanted:
+            wanted = set()
+        south, west, north, east = bbox or (-90.0, -180.0, 90.0, 180.0)
+        with self._lock:
+            entries, grid = self.entries, self._grid
+            updated, error = self.updated_at, self.error
+        lat_cells = range(int(math.floor(south / self.CELL)),
+                          int(math.floor(north / self.CELL)) + 1)
+        if west <= east:
+            lon_ranges = [(west, east)]
+        else:
+            lon_ranges = [(west, 180.0), (-180.0, east)]
+        found = []
+        for lo, hi in lon_ranges:
+            for la in lat_cells:
+                for lo_cell in range(
+                        int(math.floor(lo / self.CELL)),
+                        int(math.floor(hi / self.CELL)) + 1):
+                    for i in grid.get((la, lo_cell), ()):
+                        e = entries[i]
+                        if wanted is not None and e["type"] not in wanted:
+                            continue
+                        if south <= e["lat"] <= north and lo <= e["lon"] <= hi:
+                            found.append(e)
+        # Entries are stored largest-first, but grid order is
+        # geographic; restore size priority so truncation drops
+        # small fields before large airports.
+        found.sort(key=lambda e: (_AIRPORT_RANK[e["type"]],
+                                  e.get("ident", ""), e.get("name", "")))
+        return {"airports": found[:limit], "count": min(len(found), limit),
+                "total": len(found), "truncated": len(found) > limit,
+                "limit": limit, "updated_at": updated, "error": error,
+                "attribution": "OurAirports (public domain)"}
+
+    def status(self):
+        with self._lock:
+            count, updated, error = (len(self.entries),
+                                     self.updated_at, self.error)
+        return {"enabled": self.enabled, "count": count,
+                "updated_at": updated, "source": self.url,
+                "cache_file": self.cache_file, "error": error,
+                "attribution": "OurAirports (public domain)"}
+
+
+airports_db = None  # created in main(); tests may assign their own
+
+
+def airports_refresher():
+    while True:
+        try:
+            if airports_db is not None and airports_db.enabled:
+                age = (time.time() - airports_db.updated_at
+                       if airports_db.updated_at else None)
+                if age is None or age >= AIRPORTS_REFRESH_H * 3600:
+                    ok = airports_db.refresh()
+                    print("airports refresh %s (%d entries)%s"
+                          % ("ok" if ok else "failed",
+                             airports_db.status()["count"],
+                             "" if ok else ": " + str(airports_db.error)),
+                          flush=True)
+                    if not ok:
+                        time.sleep(3600)  # retry hourly, stale serves
+                        continue
+        except Exception as exc:
+            print("airports refresh failed: %s" % exc, flush=True)
+        time.sleep(300)
 
 
 # ---------------------------------------------------------------- plane-alert-db
@@ -7855,6 +8111,9 @@ def stats():
         "plane_alert": (plane_alert.status() if plane_alert else
                         {"enabled": PLANE_ALERT_ENABLE, "count": 0,
                          "error": "not started"}),
+        "airports": (airports_db.status() if airports_db else
+                     {"enabled": AIRPORTS_ENABLE, "count": 0,
+                      "error": "not started"}),
         "photo_cache": (photo_cache.stats() if photo_cache else
                         {"enabled": False, "count": 0, "bytes": 0,
                          "error": "not started"}),
@@ -7879,6 +8138,7 @@ def config():
             "alerts": True,
             "alerts_webhook": bool(ALERT_WEBHOOK_URL),
             "metar": METAR_ENABLE,
+            "airports": AIRPORTS_ENABLE,
             "photo": True,
             "photo_cache": bool(photo_cache and photo_cache.enabled),
             "icons": True,
@@ -7913,6 +8173,7 @@ def config():
 # ---------------------------------------------------------------- HTTP
 INDEX = Path(__file__).with_name("index.html")
 STYLE = Path(__file__).with_name("style.css")
+AIRPORT_ICON = Path(__file__).with_name("assets") / "airport.svg"
 
 
 def parse_bbox(qs):
@@ -8107,6 +8368,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "bad hex"}, 400)
             else:
                 self.send_json(trail_backfill(hex_id.lower()))
+        elif path == "/airport.svg":
+            self.send_body(AIRPORT_ICON.read_bytes(),
+                           "image/svg+xml", 200,
+                           {"Cache-Control": "public, max-age=3600",
+                            "Content-Security-Policy":
+                                "default-src 'none'; sandbox",
+                            "X-Content-Type-Options": "nosniff"})
+        elif path == "/api/airports":
+            self.handle_airports(qs)
         elif path == "/api/metar":
             self.handle_metar(qs)
         elif path == "/api/history":
@@ -8762,6 +9032,24 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(_history_payload(parse_bbox(qs), frm, to,
                                         limit, sampled=sampled))
 
+    def handle_airports(self, qs):
+        if not AIRPORTS_ENABLE or airports_db is None:
+            self.send_json({"airports": [], "count": 0, "total": 0,
+                            "truncated": False,
+                            "error": "airports disabled"})
+            return
+        types = None
+        if "types" in qs:
+            types = [t.strip() for t in qs["types"][0].split(",")
+                     if t.strip()]
+            if any(t not in AIRPORT_TYPES for t in types):
+                raise ValueError("types")
+        try:
+            limit = min(5000, max(1, int(qs.get("limit", ["1000"])[0])))
+        except ValueError:
+            limit = 1000
+        self.send_json(airports_db.query(parse_bbox(qs), types, limit))
+
     def handle_metar(self, qs):
         if not METAR_ENABLE:
             self.send_json({"stations": [], "error": "METAR disabled"})
@@ -8800,14 +9088,18 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    global history, photo_cache, plane_alert
+    global history, photo_cache, plane_alert, airports_db
     history = History(HISTORY_DB, HISTORY_ENABLE)
     photo_cache = make_photo_cache()
     plane_alert = PlaneAlertDB(enabled=PLANE_ALERT_ENABLE)
+    airports_db = AirportDB(enabled=AIRPORTS_ENABLE)
     init_storage()
     threads = [threading.Thread(target=recorder, daemon=True)]
     if PLANE_ALERT_ENABLE:
         threads.append(threading.Thread(target=plane_alert_refresher,
+                                        daemon=True))
+    if AIRPORTS_ENABLE:
+        threads.append(threading.Thread(target=airports_refresher,
                                         daemon=True))
     if LOCAL_URL:
         threads.append(threading.Thread(
