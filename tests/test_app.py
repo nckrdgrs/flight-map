@@ -911,6 +911,8 @@ class FrontendPersistenceTest(unittest.TestCase):
     def setUpClass(cls):
         cls.html = (Path(__file__).parent.parent / "globalmap"
                     / "index.html").read_text()
+        cls.css = (Path(__file__).parent.parent / "globalmap"
+                   / "style.css").read_text()
 
     def test_icon_key_includes_size_so_slider_resizes_existing_markers(self):
         # Without the size in iconKeyFor, refreshIcons() saw an unchanged
@@ -970,8 +972,8 @@ class FrontendPersistenceTest(unittest.TestCase):
         self.assertNotIn("setStatusMinimized", html)
         # right side is a docked window: map shrinks beside it,
         # detail replaces info content inside the dock
-        self.assertIn("body.right-open #map", html)
-        self.assertIn("body.detail-open #infoPanel", html)
+        self.assertIn("body.right-open #map", self.css)
+        self.assertIn("body.detail-open #infoPanel", self.css)
         self.assertIn("function syncRightDock", html)
         self.assertIn("map.invalidateSize", html)
         # rearrange is dots-only pointer drag (mouse + touch)
@@ -992,7 +994,7 @@ class FrontendPersistenceTest(unittest.TestCase):
         html = self.html
         self.assertIn('id="detailStar"', html)
         self.assertIn('aria-pressed="false"', html)
-        self.assertIn("#detailStar.on svg { fill: #f5b301", html)
+        self.assertIn("#detailStar.on svg { fill: #f5b301", self.css)
         self.assertIn("function toggleStar(ac)", html)
         self.assertIn("function starStateFor(ac)", html)
         self.assertIn("detailHex !== ac.hex", html)

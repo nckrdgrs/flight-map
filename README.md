@@ -1090,6 +1090,7 @@ docker-compose.yml      ultrafeeder + globalmap + questdb + postgis,
 globalmap/app.py        merger + API (stdlib, plus storage.py deps)
 globalmap/storage.py    QuestDB/Parquet-DuckDB/PostGIS storage layers
 globalmap/index.html    Leaflet map (tiles/CDN loaded by the browser)
+globalmap/style.css     all map styling (linked from index.html)
 globalmap/assets/iconpack/  bundled per-type SVG icon pack
 globalmap/Dockerfile    python:3.11-slim + pinned duckdb/psycopg,
                         multi-arch

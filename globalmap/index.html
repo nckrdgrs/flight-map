@@ -5,433 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Global flight map</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<style>
-  html, body, #map { height: 100%; height: 100dvh; margin: 0; }
-  body { overscroll-behavior: none;
-         -webkit-tap-highlight-color: transparent; }
-  button, summary, label, .list li { touch-action: manipulation; }
-  body { font: 13px system-ui, -apple-system, "Segoe UI", sans-serif; }
-  /* Right side is a docked window, not an overlay: the map shrinks
-     beside it (344px open, 48px rail when collapsed). */
-  #map { transition: width .18s ease; }
-  body.right-open #map { width: calc(100% - 344px); }
-  body.right-rail #map { width: calc(100% - 48px); }
-  body.right-open #followbar { left: calc((100% - 344px) / 2); }
-  #followbar {
-    position: absolute; z-index: 1001; top: 10px; left: 50%;
-    transform: translateX(-50%); display: none; align-items: center; gap: 8px;
-    background: rgba(120,20,20,.93); color: #fff; padding: 6px 10px; border-radius: 6px;
-  }
-  #followbar.on { display: flex; }
-  .side-panel {
-    position: absolute; z-index: 1000; top: 10px; width: 300px;
-    max-width: 86vw; max-height: calc(100% - 20px); overflow-y: auto;
-    background: rgba(18,22,28,.93); color: #e8eaed; border-radius: 8px;
-    box-shadow: 0 2px 10px rgba(0,0,0,.45);
-  }
-  .side-panel.collapsed { width: auto; overflow: visible; }
-  .side-panel.collapsed .side-body { display: none; }
-  .side-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; }
-  .side-head b { flex: 1; font-size: 14px; }
-  .side-body { padding: 0 10px 10px; }
-  .side-panel details { border-top: 1px solid #333a44; padding: 6px 0; }
-  .side-panel summary { cursor: pointer; font-weight: 600; padding: 2px 0; }
-  .side-panel label { display: block; margin: 4px 0; cursor: pointer; }
-  .side-panel label.inline { display: inline-block; margin-right: 8px; }
-  .side-panel input[type="number"] { width: 76px; }
-  .side-panel input[type="text"], .side-panel input[type="number"], .side-panel select {
-    background: #232a33; color: #eee; border: 1px solid #3a434f;
-    border-radius: 4px; padding: 4px 6px;
-  }
-  .side-panel input[type="text"] { width: calc(100% - 76px); }
-  .side-panel input[type="range"] { width: 100%; }
-  .side-panel button, #followbar button {
-    background: #2b6cb0; color: #fff; border: 0; border-radius: 4px;
-    padding: 5px 10px; cursor: pointer;
-  }
-  .side-panel button:disabled { background: #444; cursor: default; }
-  .legend-row { display: flex; align-items: center; gap: 8px; margin: 3px 0; }
-  .legend-icon { width: 28px; height: 28px; flex: 0 0 28px; color: #cfd8dc;
-                 display: flex; align-items: center; justify-content: center; }
-  .legend-icon svg { width: 100%; height: 100%; }
-  .legend-swatch { width: 14px; height: 14px; flex: 0 0 14px; margin: 0 7px;
-                   border-radius: 3px; border: 1px solid #111; }
-  .legend-head { font-weight: 600; margin: 8px 0 2px; }
-  #legendSearch {
-    width: calc(100% - 14px); background: #232a33; color: #eee;
-    border: 1px solid #3a434f; border-radius: 4px; padding: 4px 6px;
-  }
-  
-  #menuRail {
-    position: absolute; z-index: 1002; left: 10px; top: 10px;
-    display: flex; flex-direction: column; gap: 6px;
-  }
-  #menuRail button {
-    width: 44px; min-height: 44px; position: relative;
-    background: rgba(18,22,28,.93); color: #e8eaed;
-    border: 1px solid #333a44; border-radius: 8px; cursor: pointer;
-    font-size: 19px; box-shadow: 0 2px 10px rgba(0,0,0,.45);
-  }
-  #menuRail button[aria-expanded="true"] { background: #2b6cb0; color: #fff; }
-  /* First rail button: the labelled Flight map settings toggle,
-     same left edge as the square Layers/Filters buttons below it.
-     DOM order is Flight map, Layers, Filters -- that is the
-     top-to-bottom column on desktop and the left-to-right row
-     on mobile. */
-  #menuRail button.rail-wide {
-    width: auto; padding: 0 12px; font-size: 14px; font-weight: 600;
-    display: flex; align-items: center; gap: 8px;
-  }
-  #menuRail button.rail-wide .rail-icon { font-size: 19px; }
-  .rail-badge {
-    position: absolute; right: -5px; top: -5px; min-width: 17px; height: 17px;
-    padding: 0 3px; border-radius: 9px; background: #f5b301; color: #111;
-    font-size: 10px; font-weight: 800; line-height: 17px; display: none;
-  }
-  .rail-badge.on { display: block; }
-  /* Left panels open below the three-button rail column
-     (10px top + 3x44px buttons + 2x6px gaps = rail ends at 154px). */
-  #panel, #filtersPanel, #layersPanel {
-    left: 10px; top: 160px; max-height: calc(100% - 170px);
-  }
-  #panel.collapsed { display: none; }
-  #panel .side-body { padding-top: 10px; }
-  #filtersPanel, #layersPanel { display: none; z-index: 1001; }
-  #filtersPanel.open, #layersPanel.open { display: block; }
-  .menu-subhead { font-weight: 700; margin: 10px 0 3px; color: #cfd8dc; }
-  .class-row { display: flex; align-items: center; gap: 4px; }
-  .class-row label { flex: 1; min-width: 0; }
-  .class-row .class-count { color: #9aa4b0; font-size: 11px; }
-  .class-row .only-btn { background: none; border: 1px solid #333a44;
-    color: #9aa4b0; border-radius: 4px; cursor: pointer;
-    font-size: 11px; padding: 1px 6px; }
-  .class-row .only-btn:hover { color: #e8eaed; border-color: #2b6cb0; }
-  #paCatFilters { margin-left: 14px; }
-  #paCatsDetails summary { cursor: pointer; color: #cfd8dc; }
-  .menu-subhead:first-child { margin-top: 0; }
-  .filter-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 8px; }
-  .filter-grid label { min-width: 0; }
-  .filter-grid input[type="text"], .filter-grid input[type="number"],
-  .filter-grid select { width: calc(100% - 14px); }
-  .side-panel input[type="text"].full { width: calc(100% - 14px); }
-  #infoPanel, #detailPanel {
-    position: fixed; right: 0; top: 0; bottom: 0; width: 344px;
-    max-width: 344px; max-height: none; height: 100%;
-    border-radius: 0; border-left: 1px solid #333a44; }
-  #infoPanel.collapsed { width: 48px; }
-  #infoPanel.collapsed .side-head b { display: none; }
-  #infoPanel.collapsed .side-head { justify-content: center; padding: 8px 0; }
-  #detailPanel { display: none; z-index: 1002; }
-  #detailPanel.open { display: block; }
-  body.detail-open #infoPanel { display: none; }
-  #statusText { overflow-wrap: anywhere; }
-  .side-panel summary { display: flex; align-items: center; gap: 6px; }
-  .side-panel summary .cat-title { flex: 1; }
-  .cat-handle { cursor: grab; padding: 2px 8px; color: #9aa4b0;
-    user-select: none; -webkit-user-select: none; touch-action: none;
-    font-size: 15px; line-height: 1; flex: 0 0 auto; }
-  .cat-handle:active { cursor: grabbing; }
-  details.cat-dragging { opacity: .45; }
-  .ac-detail img { max-width: 100%; border-radius: 4px; margin-top: 6px; }
-  .ac-detail .sect { margin-top: 7px; border-top: 1px solid #333a44; padding-top: 5px; }
-  .ac-detail .msgs { max-height: 160px; overflow-y: auto; font-size: 12px; }
-  .ac-detail button { margin-top: 7px; }
-  #detailStar { background: none; border: none; cursor: pointer;
-    padding: 2px 4px; margin-left: auto; color: #c9d1d9;
-    line-height: 0; border-radius: 4px; }
-  #detailStar svg { width: 20px; height: 20px; fill: none;
-    stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
-  #detailStar.on { color: #f5b301; }
-  #detailStar.on svg { fill: #f5b301; stroke: #f5b301; }
-  #detailStar:focus-visible { outline: 2px solid #90caf9; }
-  #detailStar:disabled { opacity: .5; cursor: wait; }
-  #starMsg { font-size: 12px; color: #ffb74d; padding: 0 10px; }
-  #starMsg:empty { display: none; }
-  .ac-detail a { color: #90caf9; }
-  .muted { color: #9aa4b0; font-size: 12px; }
-  .list { margin: 4px 0; padding: 0; list-style: none; }
-  .list li { padding: 3px 4px; border-radius: 4px; cursor: pointer; }
-  .list li:hover { background: #232a33; }
-  .emerg-text { color: #ff6b6b; font-weight: 700; }
-  .plane-icon { background: transparent; border: 0; }
-  .plane-wrap { position: relative; width: 28px; height: 28px; }
-  .plane-wrap.local::before {
-    content: ""; position: absolute; inset: 1px; border: 2px solid #fff;
-    border-radius: 50%; box-shadow: 0 0 0 1.5px #c0392b, 0 0 5px rgba(0,0,0,.6);
-  }
-  .plane-glyph { position: absolute; inset: 3px; filter: drop-shadow(0 0 1.5px rgba(0,0,0,.8)); }
-  .plane-glyph svg { display: block; width: 100%; height: 100%; }
-  .plane-wrap.emergency { animation: pulse .8s ease-in-out infinite alternate; }
-  /* Plane-Alert listed: gold ring + badge, composes with the white
-     local-receiver ring (drawn inside it) and altitude colour. */
-  .plane-wrap.plane-alert::after {
-    content: ""; position: absolute; inset: -3px; border: 2px solid #f5b301;
-    border-radius: 50%; box-shadow: 0 0 0 1px rgba(0,0,0,.55), 0 0 7px rgba(245,179,1,.75);
-    pointer-events: none;
-  }
-  .pa-badge {
-    position: absolute; right: -5px; top: -5px; width: 13px; height: 13px;
-    border-radius: 50%; background: #f5b301; color: #111; font-size: 9px;
-    font-weight: 800; line-height: 13px; text-align: center;
-    border: 1px solid #111; pointer-events: none; z-index: 2;
-  }
-  .pa-text { color: #f5b301; font-weight: 600; }
-  .ac-badge {
-    position: absolute; width: 13px; height: 13px; border-radius: 50%;
-    font-size: 9px; font-weight: 800; line-height: 13px; text-align: center;
-    border: 1px solid #111; pointer-events: none; z-index: 2;
-  }
-  .watch-badge { right: -5px; bottom: -5px; background: #00bcd4; color: #062a30; }
-  .interesting-badge { left: -5px; top: -5px; background: #ff9100; color: #2a1500; }
-  .rare-badge { left: -5px; bottom: -5px; background: #ab47bc; color: #fff; }
-  .plane-wrap.watchlisted::before {
-    content: ""; position: absolute; inset: -6px; border: 2px dashed #00bcd4;
-    border-radius: 50%; pointer-events: none;
-  }
-  @keyframes pulse {
-    from { transform: scale(1); }
-    to   { transform: scale(1.35); }
-  }
-  .plane-label {
-    position: absolute; left: 26px; top: 5px; white-space: nowrap;
-    font-size: 11px; font-weight: 600; color: #111;
-    text-shadow: 0 0 3px #fff, 0 0 3px #fff, 0 0 3px #fff;
-    pointer-events: none;
-  }
-
-  .mil-text { color: #e040fb; }
-  /* Staleness honesty: older data fades + desaturates (emergencies
-     never fade; see staleBucket). Bucket classes from iconFor. */
-  .plane-wrap.stale-1 { opacity: .8; filter: saturate(.65); }
-  .plane-wrap.stale-2 { opacity: .58; filter: saturate(.35); }
-  .plane-wrap.stale-3 { opacity: .4; filter: saturate(.12); }
-  .cluster-badge {
-    width: 34px; height: 34px; border-radius: 50%; cursor: pointer;
-    background: rgba(21,101,192,.88); color: #fff; font-weight: 800;
-    font-size: 12px; line-height: 34px; text-align: center;
-    border: 2px solid rgba(255,255,255,.85);
-    box-shadow: 0 1px 6px rgba(0,0,0,.55);
-  }
-  .cluster-icon { background: transparent; border: 0; }
-  .trail-scrub-tip {
-    background: rgba(18,22,28,.94); color: #e8eaed; border: 1px solid #333a44;
-    box-shadow: 0 2px 8px rgba(0,0,0,.5); font-size: 12px; white-space: nowrap;
-  }
-  .trail-scrub-tip::before { display: none; }
-  .alt-legend-bar {
-    height: 8px; border-radius: 4px; margin: 3px 0 1px;
-    background: linear-gradient(90deg,#2ecc71,#29b6f6 28%,#ffb300 62%,#ff7043 82%,#ff1744);
-  }
-  .alt-legend-scale { display: flex; justify-content: space-between;
-    color: #9aa4b0; font-size: 10px; }
-  .chart { display: block; width: 100%; max-width: 280px; margin: 4px auto;
-           background: rgba(255,255,255,.04); border-radius: 6px; }
-  .sect-head { font-weight: 600; margin: 10px 0 2px; }
-  /* Analysis sub-items: each category is its own collapsible
-     <details> inside the Analysis section, indented two spaces
-     so the nesting under Analysis is visually clear. */
-  .analysis-sub { border-top: 1px solid #2a323d; padding: 4px 0;
-    margin-left: 1.2em; }
-  .analysis-sub > summary { cursor: pointer; font-weight: 600;
-    padding: 3px 0; color: #cfd8dc; }
-  .analysis-sub > summary:hover { color: #fff; }
-  /* Analysis/event entries: primary line, muted secondary detail,
-     timestamp on its own line so rows scan cleanly. */
-  .entry-row { display: flex; flex-direction: column; gap: 0;
-    align-items: stretch; }
-  .entry-main { font-weight: 600; overflow-wrap: anywhere; }
-  .entry-sub { color: #9aa4b0; font-size: 12px;
-    overflow-wrap: anywhere; }
-  .entry-time { color: #7d8794; font-size: 11px; }
-  /* Standard scroll box for long entry lists (Analysis
-     categories, event log, nearest, alerts, watchlist, saved
-     views, geofences, search results, legend, mutes, Plane-Alert
-     filter categories): capped height, scrolls in place instead
-     of stretching its panel. */
-  .scroll-box { max-height: 320px; overflow-y: auto;
-    border: 1px solid #2a323d; border-radius: 6px; padding: 2px 4px; }
-  .feed-row { display: flex; align-items: center; gap: 6px; margin: 3px 0; }
-  .feed-name { flex: 0 0 86px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .feed-health { margin-top: 6px; }
-  .feed-health .feed-row { align-items: flex-start; flex-wrap: wrap; }
-  .feed-state-green { color: #2ecc71; }
-  .feed-state-amber { color: #ffb300; }
-  .feed-state-red { color: #ff6b6b; }
-  .feed-state-grey { color: #9aa4b0; }
-  .feed-hint { flex-basis: 100%; margin-left: 14px; }
-  #searchResults { margin: 4px 0; }
-  #searchResults li { cursor: pointer; margin: 2px 0; }
-  .spark { flex: 0 0 72px; background: rgba(255,255,255,.04); border-radius: 3px; }
-  .visitor-row { display: flex; align-items: center; gap: 8px; }
-  .visitor-thumb { width: 56px; height: 38px; object-fit: cover; border-radius: 4px;
-                   background: #232a33; flex: 0 0 56px; }
-  .watch-row { display: flex; align-items: center; gap: 8px; cursor: default; }
-  .watch-row span { flex: 1; overflow: hidden; text-overflow: ellipsis; }
-  .watch-row .view-name { cursor: pointer; }
-  .watch-row button { padding: 2px 8px; }
-  .btn-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
-  .btn-row a { background: #2b6cb0; color: #fff; border-radius: 4px;
-               padding: 5px 10px; text-decoration: none; }
-  #palette, #helpOverlay {
-    position: fixed; inset: 0; z-index: 2000; display: none;
-    background: rgba(0,0,0,.55); align-items: flex-start; justify-content: center;
-  }
-  #palette.on, #helpOverlay.on { display: flex; }
-  .palette-box { margin-top: 10vh; width: min(92vw, 480px);
-    background: rgba(18,22,28,.97); color: #e8eaed; border-radius: 10px;
-    padding: 12px; box-shadow: 0 8px 32px rgba(0,0,0,.6); max-height: 76vh; overflow-y: auto; }
-  .palette-box input { width: calc(100% - 14px); background: #232a33; color: #eee;
-    border: 1px solid #3a434f; border-radius: 4px; padding: 8px 6px; font-size: 15px; }
-  #paletteList li.palette-sel { background: #2b6cb0; color: #fff; }
-  .palette-box table { border-collapse: collapse; }
-  .palette-box td { padding: 3px 14px 3px 0; }
-  .palette-box kbd { background: #232a33; border: 1px solid #3a434f; border-radius: 3px;
-                     padding: 1px 6px; font-family: inherit; }
-  /* detail depth (item 9): profile scrub + route progress */
-  .profile-canvas { touch-action: pan-y; cursor: crosshair; }
-  .profile-readout { min-height: 16px; }
-  .profile-scrub { width: 100%; min-height: 28px; }
-  .route-progress { height: 8px; border-radius: 4px; margin: 4px 0 2px;
-    background: #232a33; overflow: hidden; }
-  .route-progress > div { height: 100%; background: #29b6f6; }
-  .squawk-history { margin: 2px 0; padding-left: 16px; }
-  /* alert tuning (item 10) */
-  .alert-rule-row { display: flex; align-items: center; gap: 6px;
-    margin: 3px 0; }
-  .alert-rule-row label { flex: 1; min-width: 0; margin: 0; }
-  .alert-rule-row input[type="number"] { width: 64px; flex: 0 0 auto; }
-  .mute-row { display: flex; align-items: center; gap: 8px;
-    cursor: default; }
-  .mute-row span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-  /* geofences / event log / storage */
-  .geofence-label { background: rgba(18,22,28,.82); color: #fff;
-    border: 0; box-shadow: none; font-weight: 700; font-size: 11px;
-    padding: 1px 5px; border-radius: 3px; }
-  .geofence-label::before { display: none; }
-  .vertex-icon { background: transparent; border: 0; }
-  .vertex-dot { width: 12px; height: 12px; border-radius: 50%;
-    background: #fff; border: 2px solid #111; box-sizing: border-box;
-    cursor: grab; }
-  body.drawing-fence #map { cursor: crosshair; }
-  #drawBar {
-    position: absolute; z-index: 1004; top: 10px; left: 50%;
-    transform: translateX(-50%); display: none; align-items: center;
-    gap: 8px; max-width: 92vw; flex-wrap: wrap; justify-content: center;
-    background: rgba(18,22,28,.95); color: #fff; padding: 6px 10px;
-    border-radius: 6px; box-shadow: 0 2px 10px rgba(0,0,0,.45);
-  }
-  #drawBar.on { display: flex; }
-  #drawBar button { background: #2b6cb0; color: #fff; border: 0;
-    border-radius: 4px; padding: 5px 10px; cursor: pointer; }
-  .fence-row, .event-row { display: flex; align-items: center; gap: 8px; }
-  .fence-row { cursor: default; }
-  .fence-swatch { width: 14px; height: 14px; flex: 0 0 14px;
-    border-radius: 3px; border: 1px solid #111; }
-  .fence-main, .event-row { min-width: 0; }
-  .fence-main { flex: 1; display: flex; flex-direction: column; }
-  .fence-name { cursor: pointer; overflow-wrap: anywhere; }
-  .fence-row button { padding: 2px 8px; }
-  .fence-actions { display: flex; flex-wrap: wrap; gap: 4px;
-    justify-content: flex-end; }
-  .event-row { flex-direction: column; align-items: flex-start; gap: 0; }
-  .event-row span { overflow-wrap: anywhere; }
-  #gfEditor { border-top: 1px solid #333a44; margin-top: 6px; padding-top: 4px; }
-  #gfEditor input[type="color"] { width: 48px; height: 28px; padding: 0;
-    background: #232a33; border: 1px solid #3a434f; border-radius: 4px;
-    vertical-align: middle; }
-  .gf-rules label.inline { margin-right: 10px; }
-  #evHex { width: calc(100% - 14px); }
-  #storageBox { overflow-wrap: anywhere; }
-  @media (max-width: 700px) {
-    /* Bottom-sheet stacking (item 12): one sheet at a time on
-       phones -- opening one closes the others (closeMobileSheets
-       in JS) -- with a deliberate z-order if they ever overlap:
-       detail (1006) > filters/layers (1005) > settings panel
-       (1004) > info (1003) > rail (1002) > follow/draw bars.
-       Safe-area insets keep sheets and the rail clear of the
-       iPhone home indicator / notch (viewport-fit=cover). */
-    .side-panel { top: auto; bottom: 0; left: 0; right: 0; width: auto; max-width: none;
-             max-height: 55vh; max-height: 55dvh;
-             border-radius: 14px 14px 0 0;
-             padding-bottom: env(safe-area-inset-bottom, 0px); }
-    .side-panel.collapsed { width: auto; }
-    .side-head { min-height: 48px; cursor: pointer; }
-    .side-head button, #infoHead button { min-width: 44px; min-height: 44px; }
-    .side-panel button, .btn-row a { min-height: 40px; min-width: 40px;
-                   padding: 8px 14px; }
-    .class-row .only-btn, .fence-row button, .watch-row button,
-    .mute-row button { min-height: 40px; min-width: 40px; }
-    #detailStar { min-width: 44px; min-height: 44px; }
-    .side-panel input[type="color"] { min-width: 48px; min-height: 40px; }
-    .side-panel input[type="range"] { min-height: 40px; }
-    .profile-scrub { min-height: 44px; }
-    .profile-canvas { min-height: 110px; }
-    .leaflet-bar a { width: 40px; height: 40px; line-height: 40px; }
-    .vertex-dot { width: 22px; height: 22px;
-                  transform: translate(-4px, -4px); }
-    .palette-box li { min-height: 40px; display: flex;
-                      align-items: center; }
-    #searchResults li { min-height: 40px; display: flex;
-                        align-items: center; }
-    .side-panel label { min-height: 40px; display: flex; align-items: center; gap: 8px;
-                   flex-wrap: wrap; }
-    .side-panel label.inline { display: inline-flex; margin-right: 12px; }
-    .side-panel input[type="checkbox"] { width: 22px; height: 22px; flex: 0 0 auto; }
-    .side-panel input[type="text"], .side-panel input[type="number"], .side-panel select {
-      min-height: 40px; font-size: 16px; }  /* 16px: no iOS focus zoom */
-    .side-panel summary { min-height: 40px; display: flex; align-items: center; }
-    .side-panel .list li { min-height: 40px; display: flex; align-items: center; }
-    .side-panel .list li.entry-row { align-items: stretch;
-      justify-content: center; }
-    .scroll-box { max-height: 38vh; max-height: 38dvh; }
-    /* small screens: right window becomes a bottom sheet, map full width */
-    body.right-open #map, body.right-rail #map { width: 100%; }
-    body.right-open #followbar { left: 50%; }
-    #infoPanel, #detailPanel { top: auto; bottom: 0; left: 0; right: 0;
-                 width: auto; max-width: none; height: auto;
-                 max-height: 55vh; max-height: 55dvh;
-                 border-radius: 14px 14px 0 0;
-                 border-left: 0; }
-    #infoPanel { z-index: 1003; }
-    #detailPanel { max-height: 72vh; max-height: 72dvh; z-index: 1006; }
-    #infoPanel.collapsed { width: auto; }
-    #infoPanel.collapsed .side-head b { display: block; }
-    .cat-handle { padding: 8px 12px; }
-    /* Rail becomes a top row, clear of the notch; the wide
-       settings button shrinks so all three fit a 360px phone. */
-    #menuRail { flex-direction: row; flex-wrap: wrap;
-      top: calc(10px + env(safe-area-inset-top, 0px));
-      left: calc(10px + env(safe-area-inset-left, 0px));
-      right: calc(10px + env(safe-area-inset-right, 0px)); }
-    #menuRail button { width: 48px; min-height: 48px; }
-    #menuRail button.rail-wide { width: auto; padding: 0 10px; }
-    #panel, #filtersPanel, #layersPanel {
-      left: 0; right: 0; bottom: 0; top: auto; width: auto;
-    }
-    #panel { max-height: 62vh; max-height: 62dvh; z-index: 1004; }
-    #filtersPanel, #layersPanel {
-      max-height: 68vh; max-height: 68dvh; z-index: 1005; }
-    #followbar { bottom: calc(112px +
-      env(safe-area-inset-bottom, 0px)); max-width: 94vw;
-      flex-wrap: wrap; justify-content: center; }
-    #drawBar { top: calc(66px + env(safe-area-inset-top, 0px)); }
-    #drawBar button { min-height: 40px; padding: 8px 14px; }
-    .fence-row input[type="checkbox"] { width: 22px; height: 22px; }
-    #followbar button { min-height: 40px; }
-  }
-  @media (max-width: 700px) and (max-height: 500px) {
-    /* Landscape phone: sheets may use most of the short height,
-       rail stays a single top row. */
-    .side-panel, #panel, #filtersPanel, #layersPanel,
-    #infoPanel, #detailPanel {
-      max-height: 86vh; max-height: 86dvh; }
-    #menuRail button { width: 44px; min-height: 44px; }
-  }
-  @media (max-width: 380px) {
-    #menuRail button.rail-wide { font-size: 13px; padding: 0 8px; }
-    .side-body { padding: 0 8px 10px; }
-  }
-</style>
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
 <div id="map"></div>
@@ -639,7 +213,7 @@
         <button id="gfNew" type="button">Draw new geofence</button>
         <button id="gfRefresh" type="button">Refresh</button>
       </div>
-      <div id="gfEditor" style="display:none">
+      <div id="gfEditor" class="is-hidden">
         <div class="sect-head" id="gfEditorTitle">New geofence</div>
         <label>Name
           <input type="text" class="full" id="gfName" maxlength="80"
@@ -660,10 +234,10 @@
         </div>
         <div class="btn-row">
           <button id="gfSave" type="button">Create geofence</button>
-          <button id="gfDuplicate" type="button" style="display:none">Duplicate</button>
-          <button id="gfTest" type="button" style="display:none"
+          <button id="gfDuplicate" type="button" class="is-hidden">Duplicate</button>
+          <button id="gfTest" type="button" class="is-hidden"
                   title="Send one clearly labelled TEST webhook for this fence">Test webhook</button>
-          <button id="gfDelete" type="button" style="display:none">Delete</button>
+          <button id="gfDelete" type="button" class="is-hidden">Delete</button>
           <button id="gfCancel" type="button">Cancel</button>
         </div>
         <div class="muted">Rename by editing the name above and saving,
@@ -814,7 +388,7 @@
   <div id="infoBody" class="side-body">
     <details id="receiverSection">
       <summary>Receiver</summary>
-      <label id="receiverSelectWrap" style="display:none">Receiver
+      <label id="receiverSelectWrap" class="is-hidden">Receiver
         <select id="receiverSelect"></select>
       </label>
       <div class="sect-head">Coverage polar</div>
@@ -843,8 +417,8 @@
       <div id="feedHealth" class="muted">loading…</div>
       <div class="sect-head">Traffic rhythm (7 days, hourly)</div>
       <canvas id="rhythmCanvas" class="chart" width="260" height="110"></canvas>
-      <div class="muted"><span style="color:#29b6f6">■</span> civil
-        <span style="color:#e040fb">■</span> military · distinct aircraft/hour</div>
+      <div class="muted"><span class="rhythm-civil">■</span> civil
+        <span class="rhythm-military">■</span> military · distinct aircraft/hour</div>
     </details>
 
     <details id="analysisSection">
@@ -2984,7 +2558,7 @@ function detailHtml(ac) {
     '<div class="sect" data-sect="profile">' +
     '<b data-profile-title>Altitude / speed</b><br>' +
     '<canvas class="profile-canvas" width="260" height="110" ' +
-    'style="width:100%"></canvas>' +
+    '></canvas>' +
     '<div class="profile-readout muted" data-profile-readout>' +
     'hover, drag or use the slider to scrub the trail</div>' +
     '<input type="range" class="profile-scrub" data-profile-scrub ' +
@@ -3935,7 +3509,7 @@ function drawReceiver() {
   for (const r of list) {
     if (showMarkers) L.marker([r.lat, r.lon], {
       icon: L.divIcon({className: "plane-icon",
-        html: '<div style="font-size:18px;text-align:center;text-shadow:0 0 3px #fff">📡</div>',
+        html: '<div class="receiver-marker-icon">📡</div>',
         iconSize: [24, 24], iconAnchor: [12, 12]})
     }).bindTooltip(esc(r.name) + (r.primary ? " (primary receiver)" : " (receiver)"))
       .addTo(ringLayer);
@@ -6772,13 +6346,13 @@ function openFenceEditor(f) {
   $("gfAlert").checked = f ? !!f.rules.alert : false;
   setRuleBoxes(f ? f.rules.flags : [], ".gf-flag");
   setRuleBoxes(f ? f.rules.classes : [], ".gf-class");
-  $("gfDelete").style.display = (f && f.id !== null) ? "" : "none";
-  $("gfDuplicate").style.display = (f && f.id !== null) ? "" : "none";
-  $("gfTest").style.display = (f && f.id !== null) ? "" : "none";
+  $("gfDelete").classList.toggle("is-hidden", !(f && f.id !== null));
+  $("gfDuplicate").classList.toggle("is-hidden", !(f && f.id !== null));
+  $("gfTest").classList.toggle("is-hidden", !(f && f.id !== null));
   $("gfSave").textContent = f ? "Save changes" : "Create geofence";
   $("gfMsg").textContent = (f && !f.vertices.length)
     ? "this fence has no usable geometry — redraw it" : "";
-  $("gfEditor").style.display = "";
+  $("gfEditor").classList.remove("is-hidden");
   togglePanel(false);
   $("geofenceSection").open = true;
   drawGeofences(); renderDraft();
@@ -6788,7 +6362,7 @@ function closeFenceEditor() {
   fenceEditorOpen = false;
   fenceEditorId = null;
   fenceVertices = [];
-  $("gfEditor").style.display = "none";
+  $("gfEditor").classList.add("is-hidden");
   drawGeofences(); renderDraft();
 }
 async function saveFence() {
@@ -7371,7 +6945,7 @@ function applyReceiversFromConfig(cfg) {
   }
   const primary = receiversList.find(r => r.primary) || receiversList[0];
   if (primary) sel.value = primary.name;
-  $("receiverSelectWrap").style.display = receiversList.length > 1 ? "" : "none";
+  $("receiverSelectWrap").classList.toggle("is-hidden", receiversList.length <= 1);
   drawReceiver();
 }
 
@@ -7390,7 +6964,7 @@ function applyFeatures() {
     heatLayer.clearLayers();
   $("pbToggle").disabled = !(f.playback !== undefined ? f.playback
                                                      : f.history);
-  if (!f.alerts) $("alertsSection").style.display = "none";
+  if (!f.alerts) $("alertsSection").classList.add("is-hidden");
   if (!receiver && !receiversList.length) {
     $("lRings").disabled = true; $("lReceiverMarkers").disabled = true;
   }

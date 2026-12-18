@@ -11,6 +11,8 @@ import app  # noqa: E402
 
 HTML = (Path(__file__).parent.parent
         / "globalmap" / "index.html").read_text()
+CSS = (Path(__file__).parent.parent
+       / "globalmap" / "style.css").read_text()
 
 
 class IconCoverageSeenTypesTest(unittest.TestCase):
@@ -100,7 +102,7 @@ class AnalysisUiStaticTest(unittest.TestCase):
 
     def test_event_log_scrollable(self):
         self.assertIn(".scroll-box { max-height: 320px; "
-                      "overflow-y: auto;", HTML)
+                      "overflow-y: auto;", CSS)
         self.assertIn('<ul class="list scroll-box" id="eventsList">',
                       HTML)
 
@@ -117,16 +119,22 @@ class AnalysisUiStaticTest(unittest.TestCase):
         self.assertIn('id="legendBox" class="muted scroll-box"', HTML)
         self.assertIn('id="paCatFilters" class="scroll-box"', HTML)
         self.assertIn(".scroll-box { max-height: 38vh; "
-                      "max-height: 38dvh; }", HTML)
+                      "max-height: 38dvh; }", CSS)
         # No one-off per-list caps left behind.
-        self.assertNotIn("#iconCoverageList { max-height", HTML)
-        self.assertNotIn("#eventsList { max-height", HTML)
+        self.assertNotIn("#iconCoverageList { max-height", CSS)
+        self.assertNotIn("#eventsList { max-height", CSS)
 
     def test_icon_coverage_export_and_settings_note(self):
         self.assertIn("/api/icon-coverage/export?days=7", HTML)
         self.assertIn('id="iconCoverageNote"', HTML)
         self.assertIn("iconCoverageInFlight", HTML)
         self.assertIn("timed out after 20 s", HTML)
+
+    def test_stylesheet_external_no_style_block(self):
+        self.assertNotIn("<style", HTML)
+        self.assertIn('<link rel="stylesheet" href="style.css">', HTML)
+        self.assertIn(".is-hidden { display: none; }", CSS)
+        self.assertNotIn('style="display:none"', HTML)
 
     def test_entry_rows_have_timestamps(self):
         self.assertIn("function entryItem(", HTML)

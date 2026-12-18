@@ -20,7 +20,8 @@ sys.path.insert(0, str(ROOT / "globalmap"))
 import app  # noqa: E402
 import storage  # noqa: E402
 
-HTML = (ROOT / "globalmap" / "index.html").read_text()
+HTML = ((ROOT / "globalmap" / "index.html").read_text()
+        + (ROOT / "globalmap" / "style.css").read_text())
 README = (ROOT / "README.md").read_text()
 CHECKLIST = (ROOT / "REFINEMENT_CHECKLIST.md").read_text()
 ENV_EXAMPLE = (ROOT / ".env.example").read_text()

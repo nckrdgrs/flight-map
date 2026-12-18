@@ -6908,6 +6908,7 @@ def config():
 
 # ---------------------------------------------------------------- HTTP
 INDEX = Path(__file__).with_name("index.html")
+STYLE = Path(__file__).with_name("style.css")
 
 
 def parse_bbox(qs):
@@ -6962,6 +6963,13 @@ class Handler(BaseHTTPRequestHandler):
     def route(self, path, qs):
         if path in ("/", "/index.html"):
             self.send_body(INDEX.read_bytes(), "text/html; charset=utf-8")
+        elif path == "/style.css":
+            # Same caching as the icon assets: an hour is short
+            # enough that a rebuild's new CSS lands promptly, and
+            # hard-refresh bypasses it entirely.
+            self.send_body(STYLE.read_bytes(),
+                           "text/css; charset=utf-8", 200,
+                           {"Cache-Control": "public, max-age=3600"})
         elif path == "/api/health":
             with lock:
                 body = {"ok": True, "tracked": len(aircraft),
