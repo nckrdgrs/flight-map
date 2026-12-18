@@ -128,11 +128,16 @@ class CrudTest(WatchlistIsolation):
         # Env entries are not persisted into the file.
         saved = pathlib.Path(app.WATCHLIST_FILE).read_text()
         self.assertNotIn("ENV123", saved)
-        # Remove from one list only; legacy remove clears all lists.
+        # Remove from one list only; legacy remove (no list_id)
+        # removes from the default list only, per README -- it
+        # used to strip the entry from every list.
         app.watchlist_add_entry("abc123", lid)
         app.watchlist_remove_entry("abc123", lid)
         self.assertIn("ABC123", app.watchlist_all())
+        app.watchlist_add_entry("abc123", lid)
         app.watchlist_remove_entry("abc123")
+        self.assertIn("ABC123", app.watchlist_all())  # still in lid
+        app.watchlist_remove_entry("abc123", lid)
         self.assertNotIn("ABC123", app.watchlist_all())
         with self.assertRaises(ValueError):
             app.watchlist_add_entry("bad entry")
