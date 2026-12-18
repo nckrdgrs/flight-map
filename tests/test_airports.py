@@ -62,6 +62,26 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(oct(path.stat().st_mode & 0o777), "0o644")
         dockerfile = (ROOT / "globalmap" / "Dockerfile").read_text()
         self.assertIn("COPY --chmod=0644 assets/airport.svg", dockerfile)
+        # COPY --chmod does not fix directory modes: a 2770
+        # assets/ in the build context made /app/assets
+        # untraversable for nobody (2026-12-18 Permission denied).
+        self.assertIn("RUN chmod -R a+rX /app", dockerfile)
+        self.assertLess(dockerfile.index("RUN chmod -R a+rX /app"),
+                        dockerfile.index("USER nobody"))
+
+    def test_icon_fallback_when_file_unreadable(self):
+        # Embedded fallback matches the bundled file and is
+        # served instead of raising when the file cannot be read.
+        path = ROOT / "globalmap" / "assets" / "airport.svg"
+        self.assertEqual(app.AIRPORT_ICON_FALLBACK.decode().strip(),
+                         path.read_text().strip())
+        orig = app.AIRPORT_ICON
+        try:
+            app.AIRPORT_ICON = ROOT / "globalmap" / "assets" / "nope.svg"
+            self.assertEqual(app.airport_icon_bytes(),
+                             app.AIRPORT_ICON_FALLBACK)
+        finally:
+            app.AIRPORT_ICON = orig
 
 
 class DBTests(unittest.TestCase):

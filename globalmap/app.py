@@ -8174,6 +8174,33 @@ def config():
 INDEX = Path(__file__).with_name("index.html")
 STYLE = Path(__file__).with_name("style.css")
 AIRPORT_ICON = Path(__file__).with_name("assets") / "airport.svg"
+# Embedded copy of assets/airport.svg: if the bundled file is
+# unreadable in the image (directory-mode slip, 2026-12-18),
+# serve this instead of 502ing the airport layer.
+AIRPORT_ICON_FALLBACK = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="currentColor" role="img" aria-label="Airport">
+  <title>Airport</title>
+  <!-- Crossed runways as filled rectangles with square ends:
+       diagonal 03/21 and horizontal 07/25. -->
+  <path d="M8.2 52.2 L13.8 57.8 L57.8 11.8 L52.2 6.2 Z"/>
+  <rect x="5" y="36" width="54" height="8"/>
+  <!-- Small control tower in the upper-left quadrant. -->
+  <path d="M15 7h13l-2.2 6H17.2z"/>
+  <path d="M19.6 13h3.8l1.1 13h-6z"/>
+  <path d="M15.5 26h12v4h-12z"/>
+</svg>""".encode()
+_airport_icon_warned = False
+
+
+def airport_icon_bytes():
+    global _airport_icon_warned
+    try:
+        return AIRPORT_ICON.read_bytes()
+    except OSError as exc:
+        if not _airport_icon_warned:
+            _airport_icon_warned = True
+            print("airport.svg unreadable (%s); serving embedded "
+                  "fallback" % exc, flush=True)
+        return AIRPORT_ICON_FALLBACK
 
 
 def parse_bbox(qs):
@@ -8369,7 +8396,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_json(trail_backfill(hex_id.lower()))
         elif path == "/airport.svg":
-            self.send_body(AIRPORT_ICON.read_bytes(),
+            self.send_body(airport_icon_bytes(),
                            "image/svg+xml", 200,
                            {"Cache-Control": "public, max-age=3600",
                             "Content-Security-Policy":

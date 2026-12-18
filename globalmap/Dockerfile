@@ -37,6 +37,13 @@ COPY --chmod=0644 app.py index.html style.css storage.py ./
 # and win over these; see README "Custom plane icons").
 COPY --chmod=0644 assets/iconpack/ ./assets/iconpack/
 COPY --chmod=0644 assets/airport.svg ./assets/airport.svg
+# COPY --chmod fixes file modes but NOT directory modes: the
+# build context's assets/ dir can be 2770 (setgid, no other-x),
+# and copied as root:root that makes /app/assets untraversable
+# for nobody even though every file inside is 0644 -- the
+# airport.svg Permission denied of 2026-12-18, and the iconpack
+# had the same latent risk. Force a+rX over the whole app tree.
+RUN chmod -R a+rX /app
 USER nobody
 EXPOSE 8081
 CMD ["python3", "-u", "app.py"]
