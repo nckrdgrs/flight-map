@@ -996,7 +996,12 @@ function restoreState() {
       if (!CONTROL_IDS.includes(id)) continue;
       const el = $(id);
       if (!el) continue;
-      if (el.type === "checkbox") el.checked = !!value;
+      if (el.type === "checkbox")
+        /* Strict: a crafted/legacy saved state with the
+           string "false" used to restore as checked (!!value)
+           -- e.g. heatCold silently turning itself on. */
+        el.checked = value === true || value === 1 ||
+          value === "1" || value === "true";
       else if (el.tagName === "SELECT") {
         if ([...el.options].some(o => o.value === String(value)))
           el.value = String(value);
@@ -4044,6 +4049,51 @@ async function refreshHeatmap() {
       "&kind=" + encodeURIComponent(kind) + "&cap=" + cap +
       "&cold=" + (cold ? "1" : "0"));
     if (seq !== heatSeq || !$("lHeatmap").checked) return;
+    const points = Array.isArray(data.points) ? data.points : [];
+    /* Source note from the payload's own scope/reason, never
+       the toggle state captured at fetch start: scope names
+       the segments that actually ran, and fallback_reason
+       says why SQLite served (reads off vs a layer down or
+       disabled vs an empty routed segment SQLite still
+       covers) instead of implying STORAGE_READS is off. */
+    let sourceNote = "";
+    if (data.scope === "hot")
+      sourceNote = "Source: QuestDB hot only" +
+        (data.clipped
+          ? " — window clipped to hot retention (enable" +
+            " cold data for older, downsampled history)"
+          : data.include_cold
+            ? " — window is within hot retention, so no" +
+              " cold data was needed"
+            : "") + ".";
+    else if (data.scope === "cold")
+      sourceNote = "Source: Parquet cold only" +
+        " (downsampled; window predates hot retention).";
+    else if (data.scope === "hot+cold")
+      sourceNote = "Source: QuestDB hot + Parquet cold" +
+        " (cold is downsampled).";
+    else if (data.source) {
+      const why = {
+        storage_reads_off: "STORAGE_READS is off" +
+          (data.include_cold
+            ? "; cold toggle has no effect" : ""),
+        questdb_disabled: "QuestDB layer is disabled" +
+          " (QUESTDB_ENABLE) — check /api/storage",
+        cold_disabled: "cold layer is disabled" +
+          " (COLD_ENABLE) — check /api/storage",
+        questdb_error: "QuestDB query failed" +
+          " — check /api/storage and the globalmap logs",
+        cold_error: "cold Parquet query failed" +
+          " — check /api/storage and the globalmap logs",
+        empty_segment_sqlite_has_rows:
+          "routed " + (data.fallback_segment || "storage") +
+          " segment was empty for this window but SQLite" +
+          " has rows, so SQLite was used instead of serving" +
+          " a partial/empty routed result",
+      }[data.fallback_reason] ||
+        "routed storage unavailable — check /api/storage";
+      sourceNote = "Source: SQLite history (" + why + ").";
+    }
     $("heatNote").textContent = data.error
       ? "Heatmap unavailable: " + data.error
       : (data.truncated
@@ -4056,22 +4106,9 @@ async function refreshHeatmap() {
             "° to fit the point cap — zoom in or raise " +
             "the cap for finer detail. "
           : "") +
-        (data.scope === "hot"
-          ? "Source: QuestDB hot only" +
-            (data.clipped
-              ? " — window clipped to hot retention (enable" +
-                " cold data for older, downsampled history)"
-              : "") + "."
-          : data.scope === "hot+cold"
-            ? "Source: QuestDB hot + Parquet cold" +
-              " (cold is downsampled)."
-            : data.source
-              ? "Source: SQLite history" +
-                (cold ? " (cold toggle has no effect" +
-                        " without routed storage reads)" : "") +
-                "."
-              : "");
-    const points = Array.isArray(data.points) ? data.points : [];
+        (points.length ? "" :
+          "No heatmap cells in this window/view. ") +
+        sourceNote;
     heatLayer.setOptions(heatOptions());
     heatLayer.setLatLngs(points);
   } catch (e) {
@@ -6083,7 +6120,12 @@ function applyStateObject(state, opts) {
       if (!(id in controls)) continue;
       const el = $(id), value = controls[id];
       if (!el) continue;
-      if (el.type === "checkbox") el.checked = !!value;
+      if (el.type === "checkbox")
+        /* Strict: a crafted/legacy saved state with the
+           string "false" used to restore as checked (!!value)
+           -- e.g. heatCold silently turning itself on. */
+        el.checked = value === true || value === 1 ||
+          value === "1" || value === "true";
       else if (el.tagName === "SELECT") {
         if ([...el.options].some(o => o.value === String(value))) el.value = String(value);
       } else if (el.type === "text") {

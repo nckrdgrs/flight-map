@@ -721,7 +721,10 @@ says when that happened (`adapted`, with the cell size used) or
 when even the coarsest cell truncates to the hottest cells
 (`truncated`) — zoom in or raise the cap for finer/full
 coverage. Points are weighted Leaflet.heat points, intensity
-log-normalised against the hottest cell. Note the payload size
+log-normalised against the hottest cell. With routed reads on
+the heatmap is QuestDB-hot-only by default (cold is
+downsampled); the Layers cold toggle, source note and
+`fallback_reason` are described under Routed reads below. Note the payload size
 at high caps: ~2.2 MB at 100,000 points, ~11 MB at the 500,000
 maximum, with matching browser rendering cost -- the default
 250,000 is already heavy on modest hardware. The Leaflet.heat + simpleheat
@@ -770,11 +773,14 @@ fallback (below).
                                                 (small relational +
                                                  spatial data only)
 
-  reads: with STORAGE_READS=true, history/playback, heatmap,
-         per-aircraft track and history CSV export all route
+  reads: with STORAGE_READS=true, history/playback,
+         per-aircraft track and history CSV export route
          across QuestDB (hot window) + DuckDB over Parquet
-         (cold), falling back to SQLite if a needed layer is
-         down/disabled. STORAGE_READS=false = all SQLite.
+         (cold), and the heatmap routes across QuestDB hot
+         only unless "Include cold (downsampled) data" is
+         ticked in Layers, falling back to SQLite if a needed
+         layer is down/disabled. STORAGE_READS=false = all
+         SQLite.
 ```
 
 | Layer | Tool | Job | Data lives in |
@@ -855,24 +861,45 @@ then update `.env` to match and restart globalmap.
 
 **Routed reads.** With `STORAGE_READS=true`: playback
 (`/api/history`, time-bucketed sampling across the whole window
-over the cap; `sampled=0` opts back into oldest-first), heatmap
-(`/api/heatmap`, aggregated per layer and merged, all/military/
-emergency kinds, fine 0.01° cells coarsening only to fit the
-point cap, adaptation/truncation flagged),
+over the cap; `sampled=0` opts back into oldest-first),
 per-aircraft history (`/api/history/<hex>`, stride-sampled over
 the cap keeping first/last) and history CSV export
 (`/api/export/history.csv`, capped oldest-first — never silently
 sampled — with `X-History-Source/-Count/-Returned/-Truncated`
-headers; `limit` up to 200000) all read hot+cold, split at the
+headers; `limit` up to 200000) read hot+cold, split at the
 hot-retention cutoff with the point cap allocated across layers
-by matching count. Responses carry `source`
-(`storage`/`sqlite`), `count`, `returned`, `truncated` and
-`sampled` so a capped or sampled result cannot masquerade as
-complete. If a needed layer is disabled or errors, the read
-falls back to SQLite instead of serving empty/partial storage
-results; an empty-but-healthy storage layer is served as empty
-(that is the cutover you opted into — flip `STORAGE_READS=false`
-to compare against SQLite while soaking).
+by matching count. The heatmap (`/api/heatmap`, aggregated per
+layer and merged, all/military/emergency kinds, fine 0.01°
+cells coarsening only to fit the point cap,
+adaptation/truncation flagged) is the exception: it reads
+QuestDB **hot only by default**, because cold civil data is
+downsampled on compaction and would skew heat intensity
+against full-rate hot cells. Tick **Include cold
+(downsampled) data** in Layers (persisted in the browser and
+carried in share links as `heatcold=1`; API: `cold=1`) to merge
+Parquet cold for the part of the window older than the hot
+cutoff. Hot-only with a window reaching before the cutoff is
+clipped to the cutoff and the Layers note says so
+(`clipped`/`effective_from` in the payload; a window entirely
+before the cutoff serves empty, never silently older SQLite
+data). The payload `scope` names the segments that actually
+ran (`hot`/`cold`/`hot+cold`/`sqlite`), so a hot-only window
+with the cold toggle on still reports `hot`. Responses carry
+`source` (`storage`/`sqlite`), `count`, `returned`, `truncated`
+and `sampled` (heatmap: `scope`, `clipped`, `adapted`) so a
+capped or sampled result cannot masquerade as complete. If a
+needed layer is disabled or errors, the read falls back to
+SQLite instead of serving empty/partial storage results; so
+does a routed segment that comes back empty while SQLite still
+has rows for that segment (fresh/empty storage must not mask
+SQLite history). An empty routed result with no SQLite rows
+behind it is served as empty. Heatmap SQLite fallbacks carry
+`fallback_reason` (`storage_reads_off`, `questdb_disabled`,
+`cold_disabled`, `questdb_error`, `cold_error`,
+`empty_segment_sqlite_has_rows`, …) and the Layers note spells
+it out — "Source: SQLite history" therefore says whether
+`STORAGE_READS` is off, a layer is down/disabled (check
+`/api/storage`), or an empty routed segment sent it to SQLite.
 
 **Graceful degradation and the SQLite fallback.** Each layer has
 an enable flag (`QUESTDB_ENABLE`, `POSTGRES_ENABLE`,
@@ -884,9 +911,9 @@ PostGIS is down, geofences/events/registry are unavailable and the
 rest works; cold reads just cover less history. History reads
 stay on SQLite while `STORAGE_READS=false` (the default) while
 the new layers fill and soak; flip it to `true` to route
-history/playback, heatmap, per-aircraft track and CSV export
-reads across hot + cold, and back to `false` any time to fall
-back. If a needed storage layer is down or
+history/playback, per-aircraft track and CSV export reads
+across hot + cold (heatmap hot-only unless its cold toggle is
+on), and back to `false` any time to fall back. If a needed storage layer is down or
 disabled, routed history falls back to SQLite instead of
 serving empty results.
 Note the enable flags tell globalmap not to use a layer; the

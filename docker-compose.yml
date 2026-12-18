@@ -226,7 +226,8 @@ services:
       # or unreachable. STORAGE_READS=false keeps history reads
       # (playback/heatmap/per-aircraft/CSV) on SQLite (the
       # fallback) while the new layers fill; true routes them
-      # across QuestDB + Parquet with SQLite fallback.
+      # across QuestDB + Parquet (heatmap hot-only unless its
+      # cold toggle is on) with SQLite fallback.
       HOT_RETENTION_DAYS: ${HOT_RETENTION_DAYS:-14}
       QUESTDB_ENABLE: ${QUESTDB_ENABLE:-true}
       QUESTDB_ILP_ADDR: ${QUESTDB_ILP_ADDR:-questdb:9009}

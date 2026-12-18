@@ -4789,18 +4789,34 @@ def _heatmap_points(data):
 
 
 def _routed_heatmap(bbox, frm, to, cell, kind="all",
-                    cap=HEATMAP_DEFAULT_CAP, include_cold=False):
+                    cap=HEATMAP_DEFAULT_CAP, include_cold=False,
+                    reason_out=None):
     """Aggregated heatmap cells from routed storage, or None
     for SQLite fallback (STORAGE_READS off, or a needed layer
     down). Hot-only by default: cold Parquet is civil-
     downsampled on compaction, which skews heat intensity, so
     it is only merged when include_cold is set; the window is
     then clipped to the hot-retention cutoff and the payload
-    says so (`clipped`, effective_from)."""
+    says so (`clipped`, effective_from). `scope` names the
+    segments that actually ran (hot / cold / hot+cold), not
+    merely the toggle state. On fallback, reason_out (a dict)
+    gets `fallback_reason` (+ `fallback_segment` when an empty
+    segment triggered it) so the UI can say WHY SQLite is
+    showing instead of implying STORAGE_READS is off."""
     cap = _heatmap_cap(cap)
-    cfg = storage_cfg
-    if not cfg or not cfg.storage_reads or _storage is None:
+
+    def fallback(reason, segment=None):
+        if reason_out is not None:
+            reason_out["fallback_reason"] = reason
+            if segment:
+                reason_out["fallback_segment"] = segment
         return None
+
+    cfg = storage_cfg
+    if not cfg or not cfg.storage_reads:
+        return fallback("storage_reads_off")
+    if _storage is None:
+        return fallback("storage_unavailable")
     try:
         route = _storage.route_sources(
             frm, to, hot_retention_days=cfg.hot_retention_days)
@@ -4810,12 +4826,14 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all",
         cells = {}
         truncated = False
         empty_segments = []    # (name, seg_frm, seg_to) with 0 cells
+        segments_run = []
         if include_cold and route["cold"] \
                 and frm <= min(to, cutoff):
             if not cfg.cold_enable:
                 print("routed heatmap unavailable (cold disabled);"
                       " SQLite fallback", flush=True)
-                return None
+                return fallback("cold_disabled")
+            segments_run.append("cold")
             result = _storage.cold_heatmap_result(
                 cfg.cold_dir, frm, min(to, cutoff), cell_deg=cell,
                 bbox=bbox, kind=kind, limit_cells=cap)
@@ -4823,7 +4841,7 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all",
                 print("routed heatmap unavailable (%s);"
                       " SQLite fallback" % result["error"],
                       flush=True)
-                return None
+                return fallback("cold_error")
             truncated = truncated or result["truncated"]
             if not result["cells"]:
                 empty_segments.append(("cold", frm, min(to, cutoff)))
@@ -4836,7 +4854,8 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all",
                 print("routed heatmap unavailable"
                       " (questdb disabled); SQLite fallback",
                       flush=True)
-                return None
+                return fallback("questdb_disabled")
+            segments_run.append("hot")
             cell_f = float(cell)
             q = ("SELECT floor(lat / %r) * %r AS lat,"
                  " floor(lon / %r) * %r AS lon, count(*) AS count"
@@ -4853,7 +4872,7 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all",
             if err:
                 print("routed heatmap unavailable (%s);"
                       " SQLite fallback" % err, flush=True)
-                return None
+                return fallback("questdb_error")
             truncated = truncated or len(rows) > cap
             if not rows:
                 empty_segments.append(("hot", max(frm, cutoff), to))
@@ -4867,8 +4886,15 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all",
                     continue
         merged = [{"lat": la, "lon": lo, "count": n}
                   for (la, lo), n in cells.items()]
-        if len(merged) > cap:
-            truncated = True
+        if truncated and len(merged) > cap:
+            # A layer already truncated, so this set is partial
+            # and the caller retries coarser; bound it here.
+            # A COMPLETE merged set over cap (each layer under
+            # its own fetch cap, distinct cells summing over)
+            # is returned whole with truncated=False so the
+            # caller merges it down exactly in memory instead
+            # of discarding it and re-querying both layers at
+            # a coarser cell for the identical result.
             merged.sort(key=lambda c: -c["count"])
             merged = merged[:cap]
         merged.sort(key=lambda c: (c["lat"], c["lon"]))
@@ -4882,10 +4908,14 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all",
                         "source": "storage", "scope": "hot",
                         "include_cold": False, "clipped": True,
                         "requested_from": frm, "requested_to": to,
+                        # Empty intersection, not an inverted
+                        # range: effective_from == effective_to
+                        # at the cutoff.
                         "effective_from": cutoff,
-                        "effective_to": to,
+                        "effective_to": cutoff,
+                        "fallback_reason": None,
                         "route": {"hot": False, "cold": False}}
-            return None  # no segment actually ran
+            return fallback("no_routed_segment")
         if history is not None and history.enabled:
             # Empty storage must not mask SQLite -- including one
             # empty layer beside a non-empty one (partial result).
@@ -4895,25 +4925,34 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all",
                     print("routed heatmap %s segment empty but "
                           "SQLite has rows; SQLite fallback"
                           % name, flush=True)
-                    return None
+                    return fallback("empty_segment_sqlite_has_rows",
+                                    segment=name)
         clipped = not include_cold and frm < cutoff
+        # Scope from segments that ran: include_cold with a
+        # hot-only window (or a cold-only window) used to claim
+        # "hot+cold" although one layer never queried -- and
+        # with COLD_ENABLE=false it claimed cold was included
+        # when the cold layer is disabled outright.
+        scope = "+".join(sorted(segments_run,
+                                 key=("hot", "cold").index)) \
+            or "hot"
         return {"cell": cell, "kind": kind, "cells": merged,
                 "truncated": truncated, "cap": cap,
                 "source": "storage",
-                "scope": "hot+cold" if include_cold else "hot",
+                "scope": scope,
                 "include_cold": bool(include_cold),
                 "clipped": clipped,
+                "fallback_reason": None,
                 "requested_from": frm, "requested_to": to,
                 "effective_from": max(frm, cutoff)
                 if clipped else frm,
                 "effective_to": to,
-                "route": {"hot": route["hot"],
-                          "cold": bool(include_cold
-                                       and route["cold"])}}
+                "route": {"hot": "hot" in segments_run,
+                          "cold": "cold" in segments_run}}
     except Exception as exc:
         print("routed heatmap failed, SQLite fallback: %s" % exc,
               flush=True)
-        return None
+        return fallback("routed_error")
 
 
 def _merge_heat_cells(cells, cell, cap):
@@ -4964,16 +5003,39 @@ def _heatmap_payload(bbox, frm, to, kind="all",
     whether the final cell is coarser than fine, so the UI can
     say so instead of silently showing blockier data.
     """
+    if not (_finite_number(frm) and _finite_number(to)) \
+            or to < frm:
+        # An inverted window used to fall through every routed
+        # segment and serve an empty SQLite heatmap labelled as
+        # a real result; it is a bad request (handler -> 400).
+        raise ValueError("time range")
     cap = _heatmap_cap(cap)
     fetch_cap = min(HEATMAP_MAX_CAP, max(cap * 8, 20000))
     cell = HEATMAP_FINE_CELL
+    routed_failed = False
+    fallback = {}
     while True:
-        routed = _routed_heatmap(bbox, frm, to, cell, kind,
-                                 fetch_cap,
-                                 include_cold=include_cold)
+        routed = None
+        if not routed_failed:
+            fallback = {}
+            routed = _routed_heatmap(
+                bbox, frm, to, cell, kind, fetch_cap,
+                include_cold=include_cold, reason_out=fallback)
+            if routed is None:
+                # Do not re-query routed storage on every
+                # adaptive coarsening retry: a down/hanging
+                # layer (60 s QuestDB timeout) was re-asked up
+                # to once per cell doubling before the SQLite
+                # result could be served. The fallback reason
+                # from the first attempt stands for the payload.
+                routed_failed = True
+                if not fallback:
+                    fallback = {
+                        "fallback_reason": "routed_unavailable"}
         if routed is not None:
             data = routed
         elif history is None or not history.enabled:
+            reason = fallback.get("fallback_reason")
             data = {"cell": cell, "kind": kind, "cells": [],
                     "truncated": False, "cap": cap,
                     "source": "sqlite", "scope": "sqlite",
@@ -4981,17 +5043,31 @@ def _heatmap_payload(bbox, frm, to, kind="all",
                     "clipped": False,
                     "requested_from": frm, "requested_to": to,
                     "effective_from": frm, "effective_to": to,
-                    "error": "history disabled"}
+                    "fallback_reason": reason,
+                    "fallback_segment":
+                        fallback.get("fallback_segment"),
+                    # Name both causes: "history disabled" alone
+                    # hid a routed-layer failure when
+                    # STORAGE_READS was on.
+                    "error": "history disabled"
+                    if reason == "storage_reads_off" else
+                    "history disabled and routed storage "
+                    "unavailable (%s)" % reason}
         else:
             data = history.heatmap(bbox, frm, to, cell, kind,
                                    fetch_cap)
-            # STORAGE_READS off (or routed layer down): SQLite
-            # sampled history is the only source, so the cold
-            # toggle has no effect -- scope says so honestly.
+            # SQLite sampled history is the source; WHY routed
+            # storage did not serve (reads off vs layer
+            # down/disabled vs an empty segment SQLite still
+            # covers) rides along so the note cannot mislead.
             data["source"] = "sqlite"
             data["scope"] = "sqlite"
             data["include_cold"] = bool(include_cold)
             data["clipped"] = False
+            data["fallback_reason"] = \
+                fallback.get("fallback_reason")
+            data["fallback_segment"] = \
+                fallback.get("fallback_segment")
             data["requested_from"] = frm
             data["requested_to"] = to
             data["effective_from"] = frm
@@ -8323,7 +8399,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("kind")
             cap = _heatmap_cap(qs.get(
                 "cap", [str(HEATMAP_DEFAULT_CAP)])[0])
-            cold_raw = qs.get("cold", ["0"])[0].lower()
+            cold_raw = qs.get("cold", ["0"])[0].strip().lower()
             if cold_raw not in ("0", "1", "true", "false",
                                 "yes", "no", "on", "off"):
                 raise ValueError("cold")
