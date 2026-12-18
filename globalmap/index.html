@@ -135,8 +135,8 @@
       <label><input type="checkbox" id="lWatchlistRing" checked> Watchlist ring + star badge</label>
       <label><input type="checkbox" id="lInterestingMarkers"> Interesting markers</label>
       <label><input type="checkbox" id="lRareMarkers"> Rare / first-seen markers</label>
-      <label><input type="checkbox" id="lStaleFade" checked> Fade stale aircraft by data age
-        <span class="muted">(also caps extrapolation; emergencies never fade)</span></label>
+      <label><input type="checkbox" id="lStaleFade" checked> Desaturate stale aircraft by data age
+        <span class="muted">(opacity stays 100%; also caps extrapolation; emergencies never desaturate)</span></label>
       <label><input type="checkbox" id="lLabelDeclutter" checked> Declutter overlapping labels
         <span class="muted">(emergency/military/selected labels win)</span></label>
       <label><input type="checkbox" id="lCluster" checked> Cluster aircraft at low zoom (≤ 6)
@@ -1655,9 +1655,9 @@ function renderLegend() {
     html += '<div class="legend-row"><span class="legend-swatch" style="background:' +
       c + '"></span><span>' + esc(label) + "</span></div>";
   html += '<div class="muted">Ring around an icon = heard by your own ' +
-    "receiver. Icons rotate to track. Faded/desaturated icons are " +
+    "receiver. Icons rotate to track. Desaturated icons are " +
     "stale data (aging &gt;35 s, stale &gt;90 s, very stale &gt;5 min; " +
-    "emergencies never fade). Selected-trail colour is altitude " +
+    "emergencies never desaturate; opacity always 100%). Selected-trail colour is altitude " +
     "(green low, red high), dashed = adsb.lol backfill.</div>";
   box.innerHTML = html;
 }
@@ -1678,11 +1678,12 @@ function staleFadeOn() {
   return !el || el.checked;
 }
 function iconStaleBucket(ac, opts) {
-  /* Emergencies never fade: a stale 7700 must stay unmissable.
-     Its age is still shown in the detail panel and its
-     extrapolation is still capped. opts.ageS is the live age
-     (poll age + time since poll) so fading progresses between
-     polls and if the merger stalls. */
+  /* Emergencies never desaturate: a stale 7700 must stay
+     unmissable. Its age is still shown in the detail panel and
+     its extrapolation is still capped. opts.ageS is the live age
+     (poll age + time since poll) so desaturation progresses
+     between polls and if the merger stalls. Aircraft opacity
+     is never reduced (always 100%). */
   if (!staleFadeOn() || isEmergency(ac)) return 0;
   const age = (opts && typeof opts.ageS === "number")
     ? opts.ageS : ac.age_s;
@@ -1752,8 +1753,8 @@ function refreshIcons() {
 }
 /* Age buckets cross thresholds between polls (and if the merger
    goes unreachable no poll lands at all): re-check icons on a
-   slow tick so fading stays honest. Key comparison makes this
-   a no-op for unchanged markers. */
+   slow tick so desaturation stays honest. Key comparison makes
+   this a no-op for unchanged markers. */
 setInterval(() => { if (!playback.active) refreshIcons(); }, 15000);
 
 /* ---------- label declutter + low-zoom clustering ----------

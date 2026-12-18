@@ -196,15 +196,16 @@ The global map (`:8081`) includes:
   nearest-aircraft readout, range rings around your antenna, a
   day/night terminator overlay, an OurAirports airport layer,
   and a METAR weather overlay.
-- **Staleness honesty:** markers fade and desaturate as their data
-  ages (aging >35 s — one adsb.fi snapshot cycle — stale >90 s,
-  very stale >5 min; emergencies never fade), the detail panel
+- **Staleness honesty:** markers desaturate as their data ages
+  (aging >35 s — one adsb.fi snapshot cycle — stale >90 s, very
+  stale >5 min; emergencies never desaturate; aircraft opacity
+  always stays 100%), the detail panel
   shows live data age with a fresh/aging/stale label, and position
   extrapolation is confidence-capped by age (full rate to 12 s,
   then diminishing to a 25 s asymptote, so stale tracks creep to a
-  stop instead of sailing on). Layers → "Fade stale aircraft by
-  data age" (on by default, persisted) turns off both the fade and
-  the extrapolation cap.
+  stop instead of sailing on). Layers → "Desaturate stale
+  aircraft by data age" (on by default, persisted) turns off both
+  the desaturation and the extrapolation cap.
 - **Label declutter + clustering:** overlapping labels are placed
   collision-aware (emergency/selected/followed labels always show,
   then military, watchlist, Plane-Alert, local, faster traffic;

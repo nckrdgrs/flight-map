@@ -165,7 +165,16 @@ class WiringTest(unittest.TestCase):
 
     def test_staleness_wiring(self):
         self.assertIn("stale-\" + bucket", HTML)
-        self.assertIn("isEmergency(ac)) return 0", HTML)  # never fade
+        self.assertIn("isEmergency(ac)) return 0", HTML)  # never desaturate
+        # aircraft icons always 100% opacity: stale classes only
+        # desaturate, and no plane-wrap rule reduces opacity
+        css = re.sub(r"/\*.*?\*/", "",
+                     (ROOT / "globalmap" / "style.css").read_text(),
+                     flags=re.S)
+        for rule in css.split("}"):
+            if ".plane-wrap" in rule and "opacity" in rule:
+                self.assertIn("opacity: 1", rule, rule)
+        self.assertIn("opacity: 0.4", HTML)  # airports stay 40%
         self.assertIn('data-live="age"', HTML)
         self.assertIn("liveAgeS", HTML)
         self.assertIn("extrapolateSeconds((nowMs - e.baseTime)",
@@ -215,7 +224,7 @@ class WiringTest(unittest.TestCase):
             self.assertIn(anchor, HTML, anchor)
 
     def test_readme(self):
-        for phrase in ("Fade stale aircraft", "hover", "scrub",
+        for phrase in ("Desaturate stale aircraft", "hover", "scrub",
                        "declutter", "cluster", "never cluster-hidden",
                        "dragging or zooming"):
             self.assertIn(phrase.lower(),
