@@ -128,6 +128,7 @@ class FeedHealthTest(unittest.TestCase):
 
 class SearchTest(unittest.TestCase):
     def setUp(self):
+        app._quest_breaker_reset()
         self.rows = [
             rec("abc123", NOW, flight="UAL123", r="N123UA"),
             rec("def456", NOW - 10, flight="UAL999", r="N999UA",
@@ -170,6 +171,7 @@ class SearchTest(unittest.TestCase):
 
 class SqliteSamplingTest(unittest.TestCase):
     def setUp(self):
+        app._quest_breaker_reset()
         self.tmp = tempfile.TemporaryDirectory()
         self.hist = app.History(os.path.join(self.tmp.name, "h.db"))
         self.old_history = app.history
@@ -232,6 +234,7 @@ class SqliteSamplingTest(unittest.TestCase):
 
 class RoutedHistoryTest(unittest.TestCase):
     def setUp(self):
+        app._quest_breaker_reset()
         self.old_cfg = app.storage_cfg
         self.old_history = app.history
         app.storage_cfg = storage.StorageConfig(
@@ -369,6 +372,7 @@ class ColdResultTest(unittest.TestCase):
 
 class HandlerTest(unittest.TestCase):
     def setUp(self):
+        app._quest_breaker_reset()
         self.old_history = app.history
         self.old_cfg = app.storage_cfg
         self.old_aircraft = dict(app.aircraft)

@@ -3834,6 +3834,19 @@ def _storage_init_retry():
                           flush=True)
                     quest_done = True   # don't retry-loop forever
                 else:
+                    # Trail/history hex lookups scan the whole
+                    # partition without an index on the hex
+                    # SYMBOL. ADD INDEX is atomic/non-blocking;
+                    # error when it already exists is expected
+                    # on every restart after the first.
+                    _r, ierr = _storage.questdb_query_result(
+                        cfg.questdb_http_addr,
+                        "ALTER TABLE positions ALTER COLUMN hex "
+                        "ADD INDEX", timeout=10)
+                    if ierr and "already" not in ierr.lower():
+                        print("questdb hex index not added (%s); "
+                              "hex history queries will scan"
+                              % ierr, flush=True)
                     quest_done = True
                     if quest_writer is not None:
                         quest_writer.start()
@@ -4392,6 +4405,90 @@ def _allocate_limit(limit, counts):
     return alloc
 
 
+_log_throttle = {}
+_log_throttle_lock = threading.Lock()
+
+
+def _log_throttled(key, msg, interval=300.0):
+    """Print msg at most once per interval per key, with a
+    suppressed-count suffix. Routed-storage fallback used to
+    log on every browser refresh (trail 15 s, heatmap on pan),
+    burying the actual cause under identical lines."""
+    now = time.time()
+    with _log_throttle_lock:
+        last, suppressed = _log_throttle.get(key, (0.0, 0))
+        if now - last < interval:
+            _log_throttle[key] = (last, suppressed + 1)
+            return
+        _log_throttle[key] = (now, 0)
+    if suppressed:
+        msg = "%s (+%d suppressed in last %ds)" % (
+            msg, suppressed, int(interval))
+    print(msg, flush=True)
+
+
+# Routed QuestDB queries are heavy full-partition scans at
+# global full-rate scale (24 h window, no lat/lon index).
+# Running several concurrently (heatmap + trail + history
+# refreshes) thrashes QuestDB's mmap page cache inside its
+# 2G container and every query times out together -- the
+# 2026-12-18 logs. Serialize them, and after a timeout/
+# connection failure open a circuit breaker so refreshes
+# fail fast to the SQLite fallback instead of each launching
+# another hanging scan. Breaker backoff: 60 s doubling to
+# 300 s; a success resets it.
+_quest_query_lock = threading.Lock()
+_quest_breaker = {"until": 0.0, "failures": 0, "last_error": ""}
+
+
+def _quest_breaker_reset():
+    _quest_breaker.update(until=0.0, failures=0, last_error="")
+
+
+def _quest_breaker_open(now=None):
+    now = time.time() if now is None else now
+    return now < _quest_breaker["until"]
+
+
+def _quest_query(cfg, query, timeout=12.0):
+    """Serialized, circuit-broken QuestDB query for routed
+    reads. Returns (rows, error) like questdb_query_result;
+    error starts with 'circuit open' when the breaker is
+    open and no query was sent."""
+    if _quest_breaker_open():
+        return [], ("circuit open after QuestDB failure (%s); "
+                    "retry in %ds" % (
+                        _quest_breaker["last_error"],
+                        max(1, int(_quest_breaker["until"]
+                                   - time.time()))))
+    with _quest_query_lock:
+        if _quest_breaker_open():
+            return [], ("circuit open after QuestDB failure "
+                        "(%s); retry in %ds" % (
+                            _quest_breaker["last_error"],
+                            max(1, int(_quest_breaker["until"]
+                                       - time.time()))))
+        rows, err = _storage.questdb_query_result(
+            cfg.questdb_http_addr, query, timeout=timeout)
+        if err and any(k in err for k in (
+                "timed out", "TimeoutError", "Connection",
+                "URLError", "refused", "reset", "Broken pipe",
+                "EOF")):
+            _quest_breaker["failures"] += 1
+            backoff = min(300.0, 60.0 * 2 ** min(
+                3, _quest_breaker["failures"] - 1))
+            _quest_breaker["until"] = time.time() + backoff
+            _quest_breaker["last_error"] = err
+            _log_throttled(
+                "quest-breaker",
+                "questdb routed queries circuit-broken for %ds "
+                "after: %s" % (int(backoff), err), interval=60)
+        elif not err:
+            _quest_breaker.update(until=0.0, failures=0,
+                                  last_error="")
+        return rows, err
+
+
 def _quest_ts(ts):
     import datetime as _dt
     return _dt.datetime.fromtimestamp(
@@ -4427,10 +4524,9 @@ def _quest_where(bbox, frm, to, hex_id=None, kind=None):
 def _hot_count(cfg, bbox, frm, to, hex_id=None, kind=None):
     if not cfg.questdb_enable:
         return 0, "questdb disabled"
-    rows, err = _storage.questdb_query_result(
-        cfg.questdb_http_addr,
-        "SELECT count(*) AS n FROM positions WHERE "
-        + _quest_where(bbox, frm, to, hex_id, kind), timeout=30)
+    rows, err = _quest_query(
+        cfg, "SELECT count(*) AS n FROM positions WHERE "
+        + _quest_where(bbox, frm, to, hex_id, kind), timeout=12)
     if err:
         return 0, err
     try:
@@ -4466,8 +4562,7 @@ def _hot_bucket_fallback(cfg, bbox, frm, to, limit, hex_id, kind,
         q = ("SELECT * FROM positions WHERE "
              + _quest_where(bbox, lo, hi, hex_id, kind)
              + " ORDER BY ts LIMIT %d" % (per_bucket * 4))
-        seg, err = _storage.questdb_query_result(
-            cfg.questdb_http_addr, q, timeout=30)
+        seg, err = _quest_query(cfg, q, timeout=10)
         if err:
             return [], err
         seen_hex = set()
@@ -4507,8 +4602,7 @@ def _hot_fetch(cfg, bbox, frm, to, limit, hex_id=None, kind=None,
              " FROM positions WHERE " + where + ")"
              " WHERE (rn - 1) %% %d = 0 OR rn = total"
              " ORDER BY ts LIMIT %d" % (stride, limit + 1))
-        rows, err = _storage.questdb_query_result(
-            cfg.questdb_http_addr, q, timeout=60)
+        rows, err = _quest_query(cfg, q, timeout=15)
         if not err:
             out["sampled"] = True
             rows = _storage.normalize_records(rows)
@@ -4540,8 +4634,7 @@ def _hot_fetch(cfg, bbox, frm, to, limit, hex_id=None, kind=None,
              % (_quest_ts(plan["bucket_origin"]), float(width),
                 plan["bucket_count"] - 1, where,
                 plan["per_bucket"], limit))
-        rows, err = _storage.questdb_query_result(
-            cfg.questdb_http_addr, q, timeout=60)
+        rows, err = _quest_query(cfg, q, timeout=15)
         if not err:
             out["sampled"] = True
             out["rows"] = _storage.normalize_records(rows)
@@ -4556,8 +4649,7 @@ def _hot_fetch(cfg, bbox, frm, to, limit, hex_id=None, kind=None,
         return out
     q = ("SELECT * FROM positions WHERE " + where
          + " ORDER BY ts LIMIT %d" % int(limit))
-    rows, err = _storage.questdb_query_result(
-        cfg.questdb_http_addr, q, timeout=30)
+    rows, err = _quest_query(cfg, q, timeout=12)
     if err:
         out["error"] = err
         return out
@@ -4647,8 +4739,9 @@ def _routed_history(bbox, frm, to, limit, hex_id=None, kind=None,
             if err:
                 errors.append("%s: %s" % (name, err))
         if errors:
-            print("routed history unavailable (%s); SQLite fallback"
-                  % "; ".join(errors), flush=True)
+            _log_throttled("routed-history",
+                           "routed history unavailable (%s); "
+                           "SQLite fallback" % "; ".join(errors))
             return None
         total = sum(counts)
         if history is not None and history.enabled:
@@ -4662,9 +4755,10 @@ def _routed_history(bbox, frm, to, limit, hex_id=None, kind=None,
                                                       counts):
                 if count == 0 and history.count(
                         bbox, seg_frm, seg_to, hex_id, kind) > 0:
-                    print("routed history %s segment empty but "
-                          "SQLite has rows; SQLite fallback"
-                          % name, flush=True)
+                    _log_throttled(
+                        "routed-history-empty",
+                        "routed history %s segment empty but "
+                        "SQLite has rows; SQLite fallback" % name)
                     return None
         plan = _sample_plan(frm, to, limit, hex_id) if sampled \
             else None
@@ -4700,9 +4794,10 @@ def _routed_history(bbox, frm, to, limit, hex_id=None, kind=None,
                            sampled=sampled, plan=seg_plan,
                            known_count=count)
             if result["error"]:
-                print("routed history unavailable (%s: %s);"
-                      " SQLite fallback"
-                      % (name, result["error"]), flush=True)
+                _log_throttled(
+                    "routed-history-fetch",
+                    "routed history unavailable (%s: %s); "
+                    "SQLite fallback" % (name, result["error"]))
                 return None
             sampled_any = sampled_any or result["sampled"]
             rows.extend(result["rows"])
@@ -4729,8 +4824,9 @@ def _routed_history(bbox, frm, to, limit, hex_id=None, kind=None,
                 "route": {"hot": route["hot"],
                           "cold": route["cold"]}}
     except Exception as exc:
-        print("routed history failed, SQLite fallback: %s" % exc,
-              flush=True)
+        _log_throttled("routed-history-failed",
+                       "routed history failed, SQLite "
+                       "fallback: %s" % exc)
         return None
 
 
@@ -4830,17 +4926,19 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all",
         if include_cold and route["cold"] \
                 and frm <= min(to, cutoff):
             if not cfg.cold_enable:
-                print("routed heatmap unavailable (cold disabled);"
-                      " SQLite fallback", flush=True)
+                _log_throttled("routed-heatmap-cold-off",
+                               "routed heatmap unavailable "
+                               "(cold disabled); SQLite fallback")
                 return fallback("cold_disabled")
             segments_run.append("cold")
             result = _storage.cold_heatmap_result(
                 cfg.cold_dir, frm, min(to, cutoff), cell_deg=cell,
                 bbox=bbox, kind=kind, limit_cells=cap)
             if result["error"]:
-                print("routed heatmap unavailable (%s);"
-                      " SQLite fallback" % result["error"],
-                      flush=True)
+                _log_throttled(
+                    "routed-heatmap-cold",
+                    "routed heatmap unavailable (%s); "
+                    "SQLite fallback" % result["error"])
                 return fallback("cold_error")
             truncated = truncated or result["truncated"]
             if not result["cells"]:
@@ -4851,9 +4949,10 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all",
                 cells[key] = cells.get(key, 0) + int(c["count"])
         if route["hot"] and max(frm, cutoff) <= to:
             if not cfg.questdb_enable:
-                print("routed heatmap unavailable"
-                      " (questdb disabled); SQLite fallback",
-                      flush=True)
+                _log_throttled("routed-heatmap-quest-off",
+                               "routed heatmap unavailable "
+                               "(questdb disabled); SQLite "
+                               "fallback")
                 return fallback("questdb_disabled")
             segments_run.append("hot")
             cell_f = float(cell)
@@ -4867,12 +4966,16 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all",
                     _quest_where(bbox, max(frm, cutoff), to,
                                  kind=kind),
                     cell_f, cell_f, cell_f, cell_f, cap + 1))
-            rows, err = _storage.questdb_query_result(
-                cfg.questdb_http_addr, q, timeout=60)
+            rows, err = _quest_query(cfg, q, timeout=12)
             if err:
-                print("routed heatmap unavailable (%s);"
-                      " SQLite fallback" % err, flush=True)
-                return fallback("questdb_error")
+                _log_throttled(
+                    "routed-heatmap-quest",
+                    "routed heatmap unavailable (%s);"
+                    " SQLite fallback" % err)
+                return fallback(
+                    "questdb_circuit_open"
+                    if err.startswith("circuit open")
+                    else "questdb_error")
             truncated = truncated or len(rows) > cap
             if not rows:
                 empty_segments.append(("hot", max(frm, cutoff), to))
@@ -4922,9 +5025,10 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all",
             for name, seg_frm, seg_to in empty_segments:
                 if history.count(bbox, seg_frm, seg_to,
                                  kind=kind) > 0:
-                    print("routed heatmap %s segment empty but "
-                          "SQLite has rows; SQLite fallback"
-                          % name, flush=True)
+                    _log_throttled(
+                        "routed-heatmap-empty",
+                        "routed heatmap %s segment empty but "
+                        "SQLite has rows; SQLite fallback" % name)
                     return fallback("empty_segment_sqlite_has_rows",
                                     segment=name)
         clipped = not include_cold and frm < cutoff
@@ -4950,8 +5054,9 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all",
                 "route": {"hot": "hot" in segments_run,
                           "cold": "cold" in segments_run}}
     except Exception as exc:
-        print("routed heatmap failed, SQLite fallback: %s" % exc,
-              flush=True)
+        _log_throttled("routed-heatmap-failed",
+                       "routed heatmap failed, SQLite "
+                       "fallback: %s" % exc)
         return fallback("routed_error")
 
 
@@ -4988,6 +5093,34 @@ def _merge_heat_cells(cells, cell, cap):
     return out, cell, truncated
 
 
+def _heatmap_initial_cell(bbox, fetch_cap):
+    """Starting aggregation cell for a view.
+
+    Fine 0.01 deg cells over a wide view make QuestDB build
+    (and ORDER BY) a group set orders of magnitude larger
+    than the point cap -- at global view ~648M possible
+    cells for a 250k cap -- which is what timed out at
+    full-rate scale, before the adaptive retry ever ran.
+    Pre-coarsen by doublings so the possible cell count in
+    the bbox is within ~2x the fetch cap; regional views
+    keep the fine cell. `adapted` in the payload reports
+    the coarsening honestly, same as cap merging."""
+    if bbox:
+        min_lat, min_lon, max_lat, max_lon = bbox
+        lat_span = max(0.0, float(max_lat) - float(min_lat))
+        lon_span = float(max_lon) - float(min_lon)
+        if lon_span < 0:
+            lon_span += 360.0
+    else:
+        lat_span, lon_span = 180.0, 360.0
+    cell = HEATMAP_FINE_CELL
+    target = max(20000, int(fetch_cap) * 2)
+    while cell < HEATMAP_MAX_CELL and \
+            (lat_span / cell) * (lon_span / cell) > target:
+        cell = min(HEATMAP_MAX_CELL, cell * 2)
+    return cell
+
+
 def _heatmap_payload(bbox, frm, to, kind="all",
                      cap=HEATMAP_DEFAULT_CAP, include_cold=False):
     """Adaptive fine-grained heatmap payload (points added).
@@ -5011,7 +5144,7 @@ def _heatmap_payload(bbox, frm, to, kind="all",
         raise ValueError("time range")
     cap = _heatmap_cap(cap)
     fetch_cap = min(HEATMAP_MAX_CAP, max(cap * 8, 20000))
-    cell = HEATMAP_FINE_CELL
+    cell = _heatmap_initial_cell(bbox, fetch_cap)
     routed_failed = False
     fallback = {}
     while True:
@@ -8233,17 +8366,35 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def handle_error(self, request, client_address):
+        # socketserver's default prints a full traceback;
+        # client disconnects are routine (see send_body).
+        import sys as _sys
+        if isinstance(_sys.exc_info()[1],
+                      (BrokenPipeError, ConnectionResetError,
+                       ConnectionAbortedError)):
+            return
+        super().handle_error(request, client_address)
+
     def send_body(self, body, content_type, code=200, headers=None):
         if isinstance(body, str):
             body = body.encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        for key, value in (headers or {}).items():
-            self.send_header(key, value)
-        self.end_headers()
-        if body:
-            self.wfile.write(body)
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            for key, value in (headers or {}).items():
+                self.send_header(key, value)
+            self.end_headers()
+            if body:
+                self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError,
+                ConnectionAbortedError):
+            # Client gave up (browser 20 s abort on a slow
+            # query, tab closed): normal, not a server error.
+            # Swallow instead of a traceback + a doomed 502
+            # attempt on the dead socket.
+            self.close_connection = True
 
     def send_json(self, obj, code=200):
         self.send_body(json.dumps(obj), "application/json", code)
@@ -8254,6 +8405,9 @@ class Handler(BaseHTTPRequestHandler):
         qs = parse_qs(parsed.query)
         try:
             self.route(path, qs)
+        except (BrokenPipeError, ConnectionResetError,
+                ConnectionAbortedError):
+            self.close_connection = True
         except ValueError:
             self.send_json({"error": "bad query parameters"}, 400)
         except Exception as exc:

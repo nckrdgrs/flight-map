@@ -4083,6 +4083,9 @@ async function refreshHeatmap() {
           " (COLD_ENABLE) — check /api/storage",
         questdb_error: "QuestDB query failed" +
           " — check /api/storage and the globalmap logs",
+        questdb_circuit_open: "QuestDB queries are paused" +
+          " after a timeout (circuit breaker; SQLite served" +
+          " meanwhile, hot retries automatically)",
         cold_error: "cold Parquet query failed" +
           " — check /api/storage and the globalmap logs",
         empty_segment_sqlite_has_rows:

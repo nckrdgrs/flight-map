@@ -299,12 +299,12 @@ class HistoryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             app._heatmap_cap("bogus")
 
-    def _payload(self, cap=20000):
+    def _payload(self, cap=20000, bbox=None):
         old_hist, old_routed = app.history, app._routed_heatmap
         app.history = self.hist
         app._routed_heatmap = lambda *a, **k: None
         try:
-            return app._heatmap_payload(None, 0, 2000, "all", cap)
+            return app._heatmap_payload(bbox, 0, 2000, "all", cap)
         finally:
             app.history, app._routed_heatmap = old_hist, old_routed
 
@@ -324,7 +324,9 @@ class HistoryTest(unittest.TestCase):
         self._insert_positions([(40.001, -74.001),
                                 (40.009, -74.009),
                                 (40.011, -74.001)])
-        data = self._payload()
+        # Regional view: fine cell kept. (Wide/global views
+        # pre-coarsen -- see test_questdb_timeout.)
+        data = self._payload(bbox=(39.0, -75.0, 41.0, -73.0))
         self.assertEqual(data["cell"], app.HEATMAP_FINE_CELL)
         self.assertEqual(data["fine_cell"], 0.01)
         self.assertFalse(data["adapted"])

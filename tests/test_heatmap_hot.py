@@ -4,6 +4,7 @@ import app, storage
 
 class HeatmapHotOnlyTest(unittest.TestCase):
     def setUp(self):
+        app._quest_breaker_reset()
         self.saved = (app.storage_cfg, app.history,
                       storage.cold_heatmap_result,
                       storage.questdb_query_result)
@@ -69,6 +70,7 @@ class HeatmapScopeAndFallbackReasonTest(unittest.TestCase):
     a SQLite fallback must say why (reads off vs layer
     down/disabled vs empty segment), not imply reads are off."""
     def setUp(self):
+        app._quest_breaker_reset()
         self.saved = (app.storage_cfg, app.history,
                       storage.cold_heatmap_result,
                       storage.questdb_query_result)
@@ -206,7 +208,10 @@ class HeatmapScopeAndFallbackReasonTest(unittest.TestCase):
             calls.append(1) or ([], "down"))
         self._sqlite_history(count=0, truncated_below=0.08)
         now = time.time()
-        out = app._heatmap_payload(None, now - 3600, now,
+        # Regional bbox: initial cell is fine, so the
+        # adaptive retry path is what coarsens to 0.08.
+        out = app._heatmap_payload((39.0, -75.0, 41.0, -73.0),
+                                   now - 3600, now,
                                    "all", 1000)
         self.assertEqual(len(calls), 1)
         self.assertEqual(out["cell"], 0.08)

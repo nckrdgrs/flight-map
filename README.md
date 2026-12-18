@@ -895,8 +895,8 @@ has rows for that segment (fresh/empty storage must not mask
 SQLite history). An empty routed result with no SQLite rows
 behind it is served as empty. Heatmap SQLite fallbacks carry
 `fallback_reason` (`storage_reads_off`, `questdb_disabled`,
-`cold_disabled`, `questdb_error`, `cold_error`,
-`empty_segment_sqlite_has_rows`, …) and the Layers note spells
+`cold_disabled`, `questdb_error`, `questdb_circuit_open`,
+`cold_error`, `empty_segment_sqlite_has_rows`, …) and the Layers note spells
 it out — "Source: SQLite history" therefore says whether
 `STORAGE_READS` is off, a layer is down/disabled (check
 `/api/storage`), or an empty routed segment sent it to SQLite.
@@ -922,10 +922,29 @@ QuestDB's RAM), `docker compose stop questdb` — it comes back on
 the next full `docker compose up -d`, since globalmap depends on
 it (without a health condition).
 
+**Routed-query load.** Routed QuestDB reads (heatmap,
+history, trail) are serialized in globalmap and circuit-broken:
+after a timeout/connection failure they pause (60 s, doubling to
+300 s) and serve the SQLite fallback with
+`fallback_reason=questdb_circuit_open` instead of every refresh
+launching another hanging full-partition scan. The heatmap also
+pre-coarsens its aggregation cell for wide views so the group
+set QuestDB builds stays within ~2× the fetch cap (regional
+views keep the fine 0.01° cell; `adapted` reports coarsening),
+and `positions.hex` carries a bitmap index (added to existing
+tables at startup) so per-aircraft lookups don't scan whole
+partitions. Fallback log lines are throttled to one per 5 min
+per cause with a suppressed count.
+
 **Resources.** QuestDB is a JVM service: ~1–2 GB RAM comfortable
-(2G container limit in compose), plus disk for 14 days of
+(2G container limit in compose, `QUESTDB_MEMORY` in `.env`),
+plus disk for 14 days of
 full-rate global traffic — measure on your server and adjust
-`HOT_RETENTION_DAYS`/the limit. Full-rate global ingest is the
+`HOT_RETENTION_DAYS`/the limit. At full-rate global scale with
+routed reads on, 2G proved tight (mmap reader ~0.9 GB,
+accounted 1.64G of the 1.93G limit, scans timing out under
+page-cache thrash); set `QUESTDB_MEMORY=4G` if the host has
+the RAM. Full-rate global ingest is the
 big unknown here: watch `data/questdb` growth over the first
 days. Compaction exports one day at a time in hex shards with a
 1M-row-per-shard safety cap; if a shard ever exceeds it,

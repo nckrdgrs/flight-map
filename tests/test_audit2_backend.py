@@ -74,6 +74,7 @@ class ColdGlobTest(unittest.TestCase):
 
 class RoutingGapTest(unittest.TestCase):
     def setUp(self):
+        app._quest_breaker_reset()
         self.now = BASE + 20 * 86400
         cutoff = self.now - 14 * 86400
         self.floor = cutoff - (cutoff % 86400)
@@ -109,6 +110,7 @@ class RoutingGapTest(unittest.TestCase):
 
 class RoutedPartialEmptyTest(unittest.TestCase):
     def setUp(self):
+        app._quest_breaker_reset()
         self.tmp = tempfile.TemporaryDirectory()
         self.saved = {k: getattr(app, k) for k in (
             "storage_cfg", "history", "_hot_count", "_cold_count",
@@ -256,6 +258,7 @@ class GeofenceRulesTest(unittest.TestCase):
 
 class Isolation(unittest.TestCase):
     def setUp(self):
+        app._quest_breaker_reset()
         self.tmp = tempfile.TemporaryDirectory()
         self.saved = {k: getattr(app, k) for k in (
             "ALERT_TUNING_FILE", "_alert_tuning",

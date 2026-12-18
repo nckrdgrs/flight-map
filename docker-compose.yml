@@ -320,9 +320,12 @@ services:
     deploy:
       resources:
         limits:
-          # JVM service; ~1-2 GB is comfortable. Measure on your
-          # server and adjust (see README resource expectations).
-          memory: 2G
+          # JVM service. At full-rate global scale the mmap
+          # reader alone approached this 2G limit (accounted
+          # 1.64G of 1.93G, 2026-12-18) and routed scans timed
+          # out under page-cache thrash; raise QUESTDB_MEMORY
+          # in .env (e.g. 4G) if the host has the RAM.
+          memory: ${QUESTDB_MEMORY:-2G}
 
   # Reference/spatial layer: aircraft registry, airports,
   # geofences, detected events. Raw positions never go here.

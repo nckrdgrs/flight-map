@@ -331,12 +331,14 @@ def format_ilp(records, measurement="positions"):
 def questdb_table_ddl(table="positions"):
     """Idempotent CREATE TABLE for the hot layer: designated timestamp,
     daily partitions, WAL + dedup on (ts, hex) so re-sent batches and
-    multi-source duplicates collapse instead of double-counting."""
+    multi-source duplicates collapse instead of double-counting.
+    hex carries a bitmap INDEX: trail/history lookups filter by hex
+    and otherwise scan whole day partitions at global scale."""
     if not _IDENT_RE.match(str(table)):
         raise ValueError("invalid table name: %r" % (table,))
     return (
         'CREATE TABLE IF NOT EXISTS %s ('
-        'ts TIMESTAMP, hex SYMBOL CAPACITY 8192 CACHE, '
+        'ts TIMESTAMP, hex SYMBOL INDEX, '
         'lat DOUBLE, lon DOUBLE, alt DOUBLE, gs DOUBLE, track DOUBLE, '
         'baro_rate DOUBLE, squawk STRING, flight STRING, '
         'type SYMBOL CAPACITY 512 CACHE, '
