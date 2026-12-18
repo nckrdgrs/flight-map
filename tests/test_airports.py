@@ -69,6 +69,31 @@ class ParseTests(unittest.TestCase):
         self.assertLess(dockerfile.index("RUN chmod -R a+rX /app"),
                         dockerfile.index("USER nobody"))
 
+    def test_heliport_icon_svg_and_fallback(self):
+        path = ROOT / "globalmap" / "assets" / "heliport.svg"
+        text = path.read_text()
+        root = ET.fromstring(text)
+        self.assertTrue(root.tag.endswith("svg"))
+        self.assertEqual(root.get("viewBox"), "0 0 64 64")
+        self.assertIn("currentColor", text)
+        self.assertIn("<rect", text)  # H marking, square geometry
+        self.assertNotIn("round", text)
+        self.assertNotIn("stroke", text)
+        self.assertNotIn("<script", text.lower())
+        self.assertEqual(oct(path.stat().st_mode & 0o777), "0o644")
+        dockerfile = (ROOT / "globalmap" / "Dockerfile").read_text()
+        self.assertIn("COPY --chmod=0644 assets/heliport.svg",
+                      dockerfile)
+        self.assertEqual(app.HELIPORT_ICON_FALLBACK.decode().strip(),
+                         text.strip())
+        orig = app.HELIPORT_ICON
+        try:
+            app.HELIPORT_ICON = ROOT / "globalmap" / "assets" / "nope.svg"
+            self.assertEqual(app.heliport_icon_bytes(),
+                             app.HELIPORT_ICON_FALLBACK)
+        finally:
+            app.HELIPORT_ICON = orig
+
     def test_icon_fallback_when_file_unreadable(self):
         # Embedded fallback matches the bundled file and is
         # served instead of raising when the file cannot be read.
@@ -99,6 +124,13 @@ class DBTests(unittest.TestCase):
         with open(self.cache, encoding="utf-8") as fh:
             data = json.load(fh)
         self.assertEqual(data["count"], 1001)
+        # Cache is grouped by type (v2); entries omit type.
+        self.assertEqual(data["version"], 2)
+        self.assertNotIn("airports", data)
+        self.assertEqual(set(data["types"]), set(app.AIRPORT_TYPES))
+        self.assertEqual(data["counts"]["small_airport"], 1001)
+        self.assertEqual(len(data["types"]["small_airport"]), 1001)
+        self.assertNotIn("type", data["types"]["small_airport"][0])
         self.assertEqual(data["attribution"],
                          "OurAirports (public domain)")
         self.assertEqual(oct(os.stat(self.cache).st_mode & 0o777),
@@ -118,6 +150,50 @@ class DBTests(unittest.TestCase):
         # Truncated download parsing far fewer rows is refused.
         self.assertFalse(self.db.refresh(fetcher=lambda url: CSV))
         self.assertEqual(self.db.status()["count"], 1001)
+
+    def test_legacy_flat_cache_migrates_to_grouped(self):
+        entries = app.parse_airports_csv(CSV)
+        with open(self.cache, "w", encoding="utf-8") as fh:
+            json.dump({"version": 1, "updated_at": 456.0,
+                       "count": len(entries),
+                       "airports": entries}, fh)
+        db = app.AirportDB(cache_file=self.cache, enabled=True)
+        self.assertEqual(db.status()["count"], 5)
+        self.assertEqual(db.updated_at, 456.0)
+        self.assertEqual(db.status()["type_counts"],
+                         {"large_airport": 2, "medium_airport": 1,
+                          "small_airport": 1, "heliport": 1,
+                          "seaplane_base": 0})
+        # Rewritten grouped on load, freshness preserved.
+        with open(self.cache, encoding="utf-8") as fh:
+            data = json.load(fh)
+        self.assertEqual(data["version"], 2)
+        self.assertEqual(data["updated_at"], 456.0)
+        self.assertEqual(
+            [e["ident"] for e in data["types"]["large_airport"]],
+            ["KJFK", "NZAA"])
+        again = app.AirportDB(cache_file=self.cache, enabled=True)
+        self.assertEqual(again.status()["count"], 5)
+        got = again.query([39, -75, 41, -73], types=["heliport"])
+        self.assertEqual([e["ident"] for e in got["airports"]],
+                         ["HEL1"])
+        self.assertEqual(got["airports"][0]["type"], "heliport")
+
+    def test_query_type_counts(self):
+        self.db._apply(app.parse_airports_csv(CSV), 123.0)
+        got = self.db.query([39, -75, 41, -73],
+                            types=["large_airport"])
+        self.assertEqual(got["type_counts"]["large_airport"], 2)
+        self.assertEqual(got["type_counts"]["heliport"], 1)
+        # bbox counts ignore the type filter.
+        self.assertEqual(got["bbox_type_counts"],
+                         {"large_airport": 1, "medium_airport": 0,
+                          "small_airport": 1, "heliport": 1,
+                          "seaplane_base": 0})
+        none = self.db.query([39, -75, 41, -73], types=[])
+        self.assertEqual(none["airports"], [])
+        self.assertEqual(none["total"], 0)
+        self.assertEqual(none["bbox_type_counts"]["small_airport"], 1)
 
     def test_corrupt_cache_refetches_not_fresh(self):
         with open(self.cache, "w", encoding="utf-8") as fh:
@@ -168,6 +244,29 @@ class FrontendTests(unittest.TestCase):
         self.assertIn("refreshAirports(); refreshMetar();", html)
         self.assertIn("OurAirports (public domain)", html)
         self.assertIn('mask: url("/airport.svg")', self.css)
+        self.assertIn('url("/heliport.svg")', self.css)
+        self.assertIn(".airport-heliport .airport-glyph", self.css)
+
+    def test_airport_type_checkboxes(self):
+        html = self.html
+        for box, typ in [("lAirportLarge", "large_airport"),
+                         ("lAirportMedium", "medium_airport"),
+                         ("lAirportSmall", "small_airport"),
+                         ("lAirportHeliport", "heliport"),
+                         ("lAirportSeaplane", "seaplane_base")]:
+            self.assertIn('id="%s" data-airport-type="%s" checked'
+                          % (box, typ), html)
+            self.assertIn('"%s"' % box, html)  # CONTROL_IDS
+            self.assertIn('id="airportCount-%s"' % typ, html)
+        self.assertIn("function selectedAirportTypes()", html)
+        self.assertIn("zoomTypes.includes(t)", html)
+        self.assertIn("updateAirportTypeCounts(data.type_counts)",
+                      html)
+        self.assertIn('p.set("aptypes", selectedAirportTypes()', html)
+        self.assertIn('p.has("aptypes")', html)
+        self.assertIn('id="airportTypesAll"', html)
+        self.assertIn('id="airportTypesNone"', html)
+        self.assertIn("zoom declutter still applies", html)
 
 
 if __name__ == "__main__":

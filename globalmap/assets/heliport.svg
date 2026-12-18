@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="currentColor" role="img" aria-label="Heliport">
+  <title>Heliport</title>
+  <!-- Square helipad outline with square corners, matching the
+       airport icon's rectangular geometry. -->
+  <path fill-rule="evenodd" d="M6 6h52v52H6zM13 13v38h38V13z"/>
+  <!-- Helipad H marking as filled rectangles. -->
+  <rect x="20" y="19" width="7" height="26"/>
+  <rect x="37" y="19" width="7" height="26"/>
+  <rect x="20" y="28.5" width="24" height="7"/>
+</svg>

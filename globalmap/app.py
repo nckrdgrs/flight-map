@@ -671,8 +671,10 @@ def in_bbox(lat, lon, bbox):
 # OurAirports (ourairports.com/data): all data released to the
 # public domain, nightly CSV dump mirrored on GitHub Pages. We keep
 # only fields the map shows, in a server-side JSON cache
-# (/data/airports.json, atomic replace), and index them on a
-# 2-degree grid so /api/airports?bbox= touches only nearby cells.
+# (/data/airports.json, atomic replace) grouped by type
+# ({"types": {"large_airport": [...], ...}}, entries omit the
+# redundant type field), and index them on a 2-degree grid so
+# /api/airports?bbox= touches only nearby cells.
 AIRPORT_TYPES = ("large_airport", "medium_airport", "small_airport",
                  "heliport", "seaplane_base")
 _AIRPORT_RANK = {t: i for i, t in enumerate(AIRPORT_TYPES)}
@@ -744,6 +746,8 @@ class AirportDB:
         self.url = url or AIRPORTS_URL
         self._lock = threading.Lock()
         self.entries = []
+        self.by_type = {t: [] for t in AIRPORT_TYPES}
+        self.type_counts = {t: 0 for t in AIRPORT_TYPES}
         self._grid = {}
         self.updated_at = None
         self.error = None if enabled else "disabled"
@@ -752,23 +756,69 @@ class AirportDB:
 
     def _apply(self, entries, updated_at):
         grid = {}
+        by_type = {t: [] for t in AIRPORT_TYPES}
         for i, e in enumerate(entries):
+            by_type[e["type"]].append(e)
             key = (int(math.floor(e["lat"] / self.CELL)),
                    int(math.floor(e["lon"] / self.CELL)))
             grid.setdefault(key, []).append(i)
         with self._lock:
             self.entries = entries
+            self.by_type = by_type
+            self.type_counts = {t: len(v) for t, v in by_type.items()}
             self._grid = grid
             self.updated_at = updated_at
         return len(entries)
+
+    def _cache_payload(self, entries, updated_at):
+        grouped = {t: [] for t in AIRPORT_TYPES}
+        for e in entries:
+            grouped[e["type"]].append(
+                {k: v for k, v in e.items() if k != "type"})
+        return {"version": 2, "source": self.url,
+                "attribution": "OurAirports (public domain)",
+                "updated_at": updated_at, "count": len(entries),
+                "counts": {t: len(v) for t, v in grouped.items()},
+                "types": grouped}
+
+    def _write_cache(self, entries, updated_at):
+        """Atomically rewrite airports.json grouped by type."""
+        parent = os.path.dirname(os.path.abspath(self.cache_file))
+        os.makedirs(parent, exist_ok=True)
+        tmp = "%s.tmp-%d" % (self.cache_file, threading.get_ident())
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(self._cache_payload(entries, updated_at), fh,
+                      separators=(",", ":"), ensure_ascii=False)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, self.cache_file)
 
     def load_cache(self):
         try:
             with open(self.cache_file, encoding="utf-8") as fh:
                 data = json.load(fh)
-            rows = data.get("airports") if isinstance(data, dict) else data
-            entries = [e for e in (_airport_entry(r) for r in rows or [])
-                       if e]
+            grouped = (data.get("types")
+                       if isinstance(data, dict) else None)
+            legacy = not isinstance(grouped, dict)
+            if legacy:
+                # v1 flat cache ({"airports": [...]}) or a bare
+                # list: read it, regrouped below.
+                rows = (data.get("airports")
+                        if isinstance(data, dict) else data)
+                entries = [e for e in
+                           (_airport_entry(r) for r in rows or []) if e]
+            else:
+                entries = []
+                for typ in AIRPORT_TYPES:
+                    for r in grouped.get(typ) or []:
+                        if isinstance(r, dict):
+                            # Group key is authoritative; entries
+                            # omit the redundant type field.
+                            r = dict(r, type=typ)
+                        e = _airport_entry(r)
+                        if e:
+                            entries.append(e)
             entries.sort(key=lambda e: (_AIRPORT_RANK[e["type"]],
                                         e.get("ident", ""),
                                         e.get("name", "")))
@@ -779,6 +829,17 @@ class AirportDB:
                 updated = os.path.getmtime(self.cache_file)
             self._apply(entries, float(updated))
             self.error = None
+            if legacy:
+                # Migrate his existing flat cache to the grouped
+                # format now, preserving updated_at so freshness
+                # (and the daily refresh schedule) is unchanged.
+                # A write failure just leaves the flat file for
+                # the next refresh to rewrite.
+                try:
+                    self._write_cache(entries, float(updated))
+                except OSError as exc:
+                    print("airports cache regroup failed: %s" % exc,
+                          flush=True)
             return True
         except FileNotFoundError:
             return False
@@ -812,21 +873,8 @@ class AirportDB:
             self.error = str(exc)
             return False
         now = time.time()
-        payload = {"version": 1, "source": self.url,
-                   "attribution": "OurAirports (public domain)",
-                   "updated_at": now, "count": len(entries),
-                   "airports": entries}
         try:
-            parent = os.path.dirname(os.path.abspath(self.cache_file))
-            os.makedirs(parent, exist_ok=True)
-            tmp = "%s.tmp-%d" % (self.cache_file, threading.get_ident())
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(payload, fh, separators=(",", ":"),
-                          ensure_ascii=False)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.chmod(tmp, 0o644)
-            os.replace(tmp, self.cache_file)
+            self._write_cache(entries, now)
         except OSError as exc:
             # Cache write failure (e.g. /data ownership) must not
             # discard freshly fetched data.
@@ -841,13 +889,15 @@ class AirportDB:
         """Airports in bbox (antimeridian-aware), largest first,
         capped with honest total/truncated."""
         limit = min(5000, max(1, int(limit)))
-        wanted = (set(types) & set(AIRPORT_TYPES)) if types else None
-        if types and not wanted:
-            wanted = set()
+        # types=None means all types; types=[] means none
+        # (every type checkbox unchecked) -- still returns counts.
+        wanted = (None if types is None
+                  else set(types) & set(AIRPORT_TYPES))
         south, west, north, east = bbox or (-90.0, -180.0, 90.0, 180.0)
         with self._lock:
             entries, grid = self.entries, self._grid
             updated, error = self.updated_at, self.error
+            type_counts = dict(self.type_counts)
         lat_cells = range(int(math.floor(south / self.CELL)),
                           int(math.floor(north / self.CELL)) + 1)
         if west <= east:
@@ -855,6 +905,7 @@ class AirportDB:
         else:
             lon_ranges = [(west, 180.0), (-180.0, east)]
         found = []
+        bbox_counts = {t: 0 for t in AIRPORT_TYPES}
         for lo, hi in lon_ranges:
             for la in lat_cells:
                 for lo_cell in range(
@@ -862,10 +913,10 @@ class AirportDB:
                         int(math.floor(hi / self.CELL)) + 1):
                     for i in grid.get((la, lo_cell), ()):
                         e = entries[i]
-                        if wanted is not None and e["type"] not in wanted:
-                            continue
                         if south <= e["lat"] <= north and lo <= e["lon"] <= hi:
-                            found.append(e)
+                            bbox_counts[e["type"]] += 1
+                            if wanted is None or e["type"] in wanted:
+                                found.append(e)
         # Entries are stored largest-first, but grid order is
         # geographic; restore size priority so truncation drops
         # small fields before large airports.
@@ -874,13 +925,17 @@ class AirportDB:
         return {"airports": found[:limit], "count": min(len(found), limit),
                 "total": len(found), "truncated": len(found) > limit,
                 "limit": limit, "updated_at": updated, "error": error,
+                "type_counts": type_counts,
+                "bbox_type_counts": bbox_counts,
                 "attribution": "OurAirports (public domain)"}
 
     def status(self):
         with self._lock:
             count, updated, error = (len(self.entries),
                                      self.updated_at, self.error)
+            type_counts = dict(self.type_counts)
         return {"enabled": self.enabled, "count": count,
+                "type_counts": type_counts,
                 "updated_at": updated, "source": self.url,
                 "cache_file": self.cache_file, "error": error,
                 "attribution": "OurAirports (public domain)"}
@@ -8188,19 +8243,38 @@ AIRPORT_ICON_FALLBACK = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 
   <path d="M19.6 13h3.8l1.1 13h-6z"/>
   <path d="M15.5 26h12v4h-12z"/>
 </svg>""".encode()
-_airport_icon_warned = False
+HELIPORT_ICON = Path(__file__).with_name("assets") / "heliport.svg"
+# Embedded copy of assets/heliport.svg, same fallback rationale.
+HELIPORT_ICON_FALLBACK = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="currentColor" role="img" aria-label="Heliport">
+  <title>Heliport</title>
+  <!-- Square helipad outline with square corners, matching the
+       airport icon's rectangular geometry. -->
+  <path fill-rule="evenodd" d="M6 6h52v52H6zM13 13v38h38V13z"/>
+  <!-- Helipad H marking as filled rectangles. -->
+  <rect x="20" y="19" width="7" height="26"/>
+  <rect x="37" y="19" width="7" height="26"/>
+  <rect x="20" y="28.5" width="24" height="7"/>
+</svg>""".encode()
+_icon_warned = set()
+
+
+def _icon_bytes(path, fallback):
+    try:
+        return path.read_bytes()
+    except OSError as exc:
+        if path.name not in _icon_warned:
+            _icon_warned.add(path.name)
+            print("%s unreadable (%s); serving embedded "
+                  "fallback" % (path.name, exc), flush=True)
+        return fallback
 
 
 def airport_icon_bytes():
-    global _airport_icon_warned
-    try:
-        return AIRPORT_ICON.read_bytes()
-    except OSError as exc:
-        if not _airport_icon_warned:
-            _airport_icon_warned = True
-            print("airport.svg unreadable (%s); serving embedded "
-                  "fallback" % exc, flush=True)
-        return AIRPORT_ICON_FALLBACK
+    return _icon_bytes(AIRPORT_ICON, AIRPORT_ICON_FALLBACK)
+
+
+def heliport_icon_bytes():
+    return _icon_bytes(HELIPORT_ICON, HELIPORT_ICON_FALLBACK)
 
 
 def parse_bbox(qs):
@@ -8395,8 +8469,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "bad hex"}, 400)
             else:
                 self.send_json(trail_backfill(hex_id.lower()))
-        elif path == "/airport.svg":
-            self.send_body(airport_icon_bytes(),
+        elif path in ("/airport.svg", "/heliport.svg"):
+            self.send_body(airport_icon_bytes()
+                           if path == "/airport.svg"
+                           else heliport_icon_bytes(),
                            "image/svg+xml", 200,
                            {"Cache-Control": "public, max-age=3600",
                             "Content-Security-Policy":
@@ -9063,6 +9139,9 @@ class Handler(BaseHTTPRequestHandler):
         if not AIRPORTS_ENABLE or airports_db is None:
             self.send_json({"airports": [], "count": 0, "total": 0,
                             "truncated": False,
+                            "type_counts": {t: 0 for t in AIRPORT_TYPES},
+                            "bbox_type_counts":
+                                {t: 0 for t in AIRPORT_TYPES},
                             "error": "airports disabled"})
             return
         types = None

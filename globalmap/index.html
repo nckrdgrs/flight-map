@@ -115,7 +115,16 @@
       <label><input type="checkbox" id="lReceiverMarkers" checked> Receiver markers</label>
       <label><input type="checkbox" id="lTerminator"> Day/night terminator</label>
       <label><input type="checkbox" id="lAirports" checked> Airports
-        <span class="muted">(OurAirports; more types as you zoom in)</span></label>
+        <span class="muted">(OurAirports)</span></label>
+      <div class="airport-type-filters" id="airportTypeFilters">
+        <label><input type="checkbox" id="lAirportLarge" data-airport-type="large_airport" checked> Large airports <span class="muted" id="airportCount-large_airport"></span></label>
+        <label><input type="checkbox" id="lAirportMedium" data-airport-type="medium_airport" checked> Medium airports <span class="muted" id="airportCount-medium_airport"></span></label>
+        <label><input type="checkbox" id="lAirportSmall" data-airport-type="small_airport" checked> Small airports <span class="muted" id="airportCount-small_airport"></span></label>
+        <label><input type="checkbox" id="lAirportHeliport" data-airport-type="heliport" checked> Heliports <span class="muted" id="airportCount-heliport"></span></label>
+        <label><input type="checkbox" id="lAirportSeaplane" data-airport-type="seaplane_base" checked> Seaplane bases <span class="muted" id="airportCount-seaplane_base"></span></label>
+        <div class="btn-row"><button id="airportTypesAll" type="button">All types</button><button id="airportTypesNone" type="button">No types</button></div>
+        <div class="muted">Checked types render; zoom declutter still applies (large only zoomed out, everything by zoom 9), so a checked type may appear only as you zoom in. Counts are cached totals.</div>
+      </div>
       <label><input type="checkbox" id="lMetar"> METAR weather
         <span class="muted">(stations may overlap airport markers)</span></label>
       <label><input type="checkbox" id="lCorridors"> Corridors (7-day routes)</label>
@@ -3969,14 +3978,35 @@ function airportTypesForZoom(zoom) {
   return ["large_airport", "medium_airport", "small_airport",
           "heliport", "seaplane_base"];
 }
+const AIRPORT_TYPE_BOXES = ["lAirportLarge", "lAirportMedium",
+  "lAirportSmall", "lAirportHeliport", "lAirportSeaplane"];
+function selectedAirportTypes() {
+  return AIRPORT_TYPE_BOXES.filter(id => $(id) && $(id).checked)
+    .map(id => $(id).dataset.airportType);
+}
+function updateAirportTypeCounts(counts) {
+  if (!counts || typeof counts !== "object") return;
+  for (const type of Object.keys(AIRPORT_TYPE_LABELS)) {
+    const el = $("airportCount-" + type);
+    if (el && typeof counts[type] === "number")
+      el.textContent = "(" + counts[type].toLocaleString() + ")";
+  }
+}
 async function refreshAirports() {
   if (!$("lAirports").checked || !config.features.airports) return;
   const seq = ++airportsSeq;
   try {
-    const types = airportTypesForZoom(map.getZoom()).join(",");
+    /* Checkbox selection intersected with zoom declutter: the
+       boxes choose which types may render, zoom still caps
+       density. Empty intersection still queries (types=) so
+       the per-type counts stay current, rendering nothing. */
+    const zoomTypes = airportTypesForZoom(map.getZoom());
+    const types = selectedAirportTypes()
+      .filter(t => zoomTypes.includes(t)).join(",");
     const data = await getJSON("/api/airports?bbox=" + bboxParam() +
       "&types=" + encodeURIComponent(types) + "&limit=1000");
     if (seq !== airportsSeq || !$("lAirports").checked) return;
+    updateAirportTypeCounts(data.type_counts);
     airportLayer.clearLayers();
     for (const ap of data.airports || []) {
       if (typeof ap.lat !== "number" || typeof ap.lon !== "number") continue;
@@ -4004,6 +4034,19 @@ async function refreshAirports() {
 $("lAirports").addEventListener("change", () => {
   if ($("lAirports").checked) refreshAirports();
   else { airportsSeq++; airportLayer.clearLayers(); }
+});
+for (const id of AIRPORT_TYPE_BOXES)
+  $(id).addEventListener("change", () => {
+    if ($("lAirports").checked) refreshAirports();
+    else { airportsSeq++; airportLayer.clearLayers(); }
+  });
+$("airportTypesAll").addEventListener("click", () => {
+  for (const id of AIRPORT_TYPE_BOXES) $(id).checked = true;
+  saveState(); refreshAirports();
+});
+$("airportTypesNone").addEventListener("click", () => {
+  for (const id of AIRPORT_TYPE_BOXES) $(id).checked = false;
+  saveState(); refreshAirports();
 });
 
 /* ---------- METAR ---------- */
@@ -4662,7 +4705,8 @@ const VIEWS_KEY = "flightmap-views-v1";
 const CONTROL_IDS = ["fWatchlist","fWatchlistList","fInteresting","fRare","fType","fCallsign","fReg","fHex",
   "fSquawk","fEmitter","fGround","fAltMin","fAltMax","fGsMin","fGsMax",
   "fVertical","fDistMax","fAgeMax",
-  "lTrails","lLabels","lRings","lReceiverMarkers","lTerminator","lAirports","lMetar",
+  "lTrails","lLabels","lRings","lReceiverMarkers","lTerminator","lAirports",
+  "lAirportLarge","lAirportMedium","lAirportSmall","lAirportHeliport","lAirportSeaplane","lMetar",
   "lCorridors","lPrediction","lGeofences",
   "lPlaneAlertBadges","lWatchlistRing","lInterestingMarkers","lRareMarkers",
   "lColorMode","lLabelMode","lLabelZoom","lTrailLength","lTrailFade",
@@ -6217,6 +6261,7 @@ function updateUrl() {
       p.set(key, $(id).value);
     flag("lTrails", "trails"); flag("lTerminator", "term");
     flag("lAirports", "airports");
+    p.set("aptypes", selectedAirportTypes().join(","));
     flag("lMetar", "metar");
     flag("lCorridors", "corr"); flag("lPrediction", "pred");
     flag("lGeofences", "geo");
@@ -6262,6 +6307,15 @@ function parseUrlState() {
     if (p.has(key)) controls[id] = String(p.get(key)).slice(0, 80);
   flag("trails", "lTrails"); flag("term", "lTerminator");
   flag("airports", "lAirports");
+  if (p.has("aptypes")) {
+    const wanted = new Set(String(p.get("aptypes")).split(",")
+      .filter(t => Object.prototype.hasOwnProperty.call(
+        AIRPORT_TYPE_LABELS, t)));
+    for (const id of AIRPORT_TYPE_BOXES) {
+      const el = $(id);
+      if (el) controls[id] = wanted.has(el.dataset.airportType);
+    }
+  }
   flag("metar", "lMetar");
   flag("corr", "lCorridors"); flag("pred", "lPrediction");
   flag("geo", "lGeofences");
@@ -7593,6 +7647,7 @@ function applyReceiversFromConfig(cfg) {
 function applyFeatures() {
   const f = config.features;
   $("lAirports").disabled = !f.airports;
+  for (const id of AIRPORT_TYPE_BOXES) if ($(id)) $(id).disabled = !f.airports;
   if (!f.airports) airportLayer.clearLayers();
   $("lMetar").disabled = !f.metar;
   /* A restored-on layer whose feature is off must not draw (its checkbox

@@ -421,15 +421,30 @@ history DB and degrades gracefully if history is disabled.
   (`AIRPORTS_REFRESH_H`, `AIRPORTS_ENABLE=false` disables),
   parses large/medium/small airports, heliports and seaplane
   bases (closed/balloonport dropped), and caches the compact
-  result atomically in `data/globalmap/airports.json` — map pans
-  are bbox queries against an in-memory 2° grid, never a CSV
-  download in the browser. A failed refresh keeps serving the
-  stale cache; responses report `total`/`truncated` when the
-  limit (default 1000, max 5000, largest first) cuts results.
-  The Layers → Airports toggle (on by default, persisted) shows
-  large airports zoomed out and more types as you zoom in
-  (everything by zoom 9) with the crossed-runways + tower icon
-  (`/airport.svg`); click for ident/name/type/elevation. METAR
+  result atomically in `data/globalmap/airports.json`, grouped
+  by type (`{"version": 2, "counts": {...}, "types":
+  {"large_airport": [...], "medium_airport": [...],
+  "small_airport": [...], "heliport": [...],
+  "seaplane_base": [...]}}`; entries omit the redundant type
+  field). An older flat-format cache is read and rewritten
+  grouped on load, preserving its freshness timestamp. Map
+  pans are bbox queries against an in-memory 2° grid, never a
+  CSV download in the browser. A failed refresh keeps serving
+  the stale cache; responses report `total`/`truncated` when
+  the limit (default 1000, max 5000, largest first) cuts
+  results, plus global `type_counts` and in-view
+  `bbox_type_counts`. `types=` takes a comma list of the five
+  type names; empty means none.
+  The Layers → Airports toggle (on by default, persisted) has
+  a checkbox per type with cached counts (all checked by
+  default, persisted/saved-view/share-link state, All/No types
+  buttons). Checked types render, but zoom declutter still
+  applies within the selection — large only zoomed out, more
+  types as you zoom in, everything by zoom 9 — so a checked
+  type may appear only as you zoom in. Airports use the
+  crossed-runways + tower icon (`/airport.svg`), heliports a
+  square helipad + H icon (`/heliport.svg`); click for
+  ident/name/type/elevation. METAR
   weather stations are a separate layer and may overlap airport
   markers where both exist.
 - **Plane-Alert** (`/api/plane-alert`) — the

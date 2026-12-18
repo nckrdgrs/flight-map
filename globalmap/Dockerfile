@@ -37,6 +37,7 @@ COPY --chmod=0644 app.py index.html style.css storage.py ./
 # and win over these; see README "Custom plane icons").
 COPY --chmod=0644 assets/iconpack/ ./assets/iconpack/
 COPY --chmod=0644 assets/airport.svg ./assets/airport.svg
+COPY --chmod=0644 assets/heliport.svg ./assets/heliport.svg
 # COPY --chmod fixes file modes but NOT directory modes: the
 # build context's assets/ dir can be 2770 (setgid, no other-x),
 # and copied as root:root that makes /app/assets untraversable

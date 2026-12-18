@@ -165,6 +165,11 @@ details.cat-dragging { opacity: .45; }
   background: currentColor;
   -webkit-mask: url("/airport.svg") center / contain no-repeat;
   mask: url("/airport.svg") center / contain no-repeat; }
+.airport-heliport .airport-glyph {
+  -webkit-mask-image: url("/heliport.svg");
+  mask-image: url("/heliport.svg"); }
+.airport-type-filters { margin: 2px 0 4px 22px; }
+.airport-type-filters label { display: block; }
 /* Prediction-cone horizon times: bare text on the cone, rotated
    along its centreline by inline transform; no label box. */
 .cone-time-icon { background: transparent; border: 0; pointer-events: none; }
