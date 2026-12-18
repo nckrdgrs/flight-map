@@ -965,7 +965,7 @@ def cold_heatmap_result(cold_dir, start, end, cell_deg=0.1, bbox=None,
         # Same clamp as the API point cap: a negative limit used
         # to slice cells[:-n] and report truncated, a non-numeric
         # one raised out of the routed-read fallback path.
-        limit_cells = max(1, min(100000, int(limit_cells)))
+        limit_cells = max(1, min(500000, int(limit_cells)))
     except (TypeError, ValueError, OverflowError):
         out["error"] = "bad limit"
         return out

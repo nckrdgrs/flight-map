@@ -714,20 +714,17 @@ dropdown: aggregation always starts at a fine 0.01° cell (~1.1 km)
 at every zoom, so Leaflet.heat's radius/blur set the appearance
 instead of cell blocks. The cell only coarsens (doubling, counts
 preserved exactly) when the fine cells cannot fit the point cap
-(default 20,000, adjustable 1,000–100,000 with the Heatmap point
+(default 250,000, adjustable 1,000–500,000 with the Heatmap point
 cap slider in Layers, persisted in the browser; the server clamps
-any request to a hard maximum of 100,000), and the Layers note
+any request to a hard maximum of 500,000), and the Layers note
 says when that happened (`adapted`, with the cell size used) or
 when even the coarsest cell truncates to the hottest cells
 (`truncated`) — zoom in or raise the cap for finer/full
 coverage. Points are weighted Leaflet.heat points, intensity
-log-normalised against the hottest cell. The payload carries
-both `cells` and the derived `points` by default; `cells=0`
-omits the duplicate `cells` array (the frontend uses it --
-at the 100,000 cap that is ~4.4 MB of a ~7 MB payload). Legacy `cell`/`detail`
-query parameters on `/api/heatmap` are accepted (validated) but
-ignored, and old saved views/share links carrying a heatmap
-detail value load fine with it ignored. The Leaflet.heat + simpleheat
+log-normalised against the hottest cell. Note the payload size
+at high caps: ~2.2 MB at 100,000 points, ~11 MB at the 500,000
+maximum, with matching browser rendering cost -- the default
+250,000 is already heavy on modest hardware. The Leaflet.heat + simpleheat
 plugin is vendored as `globalmap/leaflet-heat.js` (BSD-2-Clause,
 © Volodymyr Agafonkin; license in the file header), not loaded
 from a CDN. The database runs in WAL mode with SQL-side heatmap

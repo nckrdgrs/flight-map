@@ -135,8 +135,8 @@
       <label>Heatmap intensity <span class="muted" id="heatIntensityVal">100%</span>
         <input type="range" id="heatIntensity" min="25" max="300" step="5" value="100">
       </label>
-      <label>Heatmap point cap <span class="muted" id="heatCapVal">50,000</span>
-        <input type="range" id="heatCap" min="1000" max="400000" step="5000" value="50000">
+      <label>Heatmap point cap <span class="muted" id="heatCapVal">250,000</span>
+        <input type="range" id="heatCap" min="1000" max="500000" step="5000" value="250000">
       </label>
       <div class="muted" id="heatNote"></div>
       <div class="menu-subhead">Aircraft markers</div>
@@ -4035,8 +4035,8 @@ async function refreshHeatmap() {
        Radius/blur/intensity sliders control rendering. */
     const kind = $("heatKind") ? $("heatKind").value : "all";
     const cap = $("heatCap")
-      ? Math.max(1000, Math.min(100000,
-          Number($("heatCap").value) || 20000)) : 20000;
+      ? Math.max(1000, Math.min(500000,
+          Number($("heatCap").value) || 250000)) : 250000;
     const data = await getJSON("/api/heatmap?bbox=" + bboxParam() +
       "&from=" + from + "&to=" + to +
       "&kind=" + encodeURIComponent(kind) + "&cap=" + cap);

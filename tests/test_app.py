@@ -277,13 +277,13 @@ class HistoryTest(unittest.TestCase):
                 "INSERT INTO positions (ts,hex,lat,lon,alt,flight,source,military,squawk)"
                 " VALUES (?,?,?,?,?,?,?,?,?)", rows)
             self.hist._conn.commit()
-        heat = self.hist.heatmap(frm=0, to=2000, cell=1.0)
+        heat = self.hist.heatmap(frm=0, to=2000, cell=1.0, cap=20000)
         self.assertTrue(heat["truncated"])
         self.assertEqual(len(heat["cells"]), 20000)
         coarse = self.hist.heatmap(frm=0, to=2000, cell=100000.0)
         self.assertFalse(coarse["truncated"])
         # Adjustable point cap: lower cap truncates earlier,
-        # higher cap (clamped to the 100,000 hard maximum)
+        # higher cap (clamped to the 500,000 hard maximum)
         # returns everything; payload reports the cap used.
         low = self.hist.heatmap(frm=0, to=2000, cell=1.0, cap=5000)
         self.assertTrue(low["truncated"])

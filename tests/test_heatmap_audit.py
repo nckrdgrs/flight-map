@@ -123,9 +123,9 @@ class HeatmapHttpTest(unittest.TestCase):
     def test_cap_params(self):
         for path, cap in (("/api/heatmap?cap=0", 1),
                           ("/api/heatmap?cap=-5", 1),
-                          ("/api/heatmap?cap=999999999", 100000),
+                          ("/api/heatmap?cap=999999999", 500000),
                           ("/api/heatmap?cap=5000&cap=7", 5000),
-                          ("/api/heatmap?cap=", 20000)):
+                          ("/api/heatmap?cap=", 250000)):
             status, _, body = self._get(path)
             self.assertEqual(status, 200, path)
             self.assertEqual(json.loads(body)["cap"], cap, path)

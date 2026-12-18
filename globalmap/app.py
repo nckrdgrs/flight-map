@@ -193,7 +193,7 @@ def _extra_receivers():
 EXTRA_RECEIVERS = _extra_receivers()
 EXTRA_RECEIVER_POLL_S = _env_float("EXTRA_RECEIVER_POLL_S", 2)
 
-HEATMAP_DEFAULT_CAP = 20000
+HEATMAP_DEFAULT_CAP = 250000
 HEATMAP_MAX_CAP = 500000  # hard server maximum, whatever UI asks
 # Aggregation always starts at this fine cell (~1.1 km) at every
 # zoom, so Leaflet.heat's radius/blur -- not cell blocks -- set
@@ -4748,7 +4748,7 @@ def _heatmap_points(data):
     """Add Leaflet.heat points to a heatmap payload in place.
 
     Server-side cell aggregation stays (kind filter, routed
-    storage, point cap default 20,000, hard max 100,000); each
+    storage, point cap default 250,000, hard max 500,000); each
     cell becomes one weighted
     point [lat, lon, intensity] at the cell centre, intensity
     log-normalised 0..1 against the hottest returned cell so a
@@ -4927,7 +4927,7 @@ def _heatmap_payload(bbox, frm, to, kind="all",
     """Adaptive fine-grained heatmap payload (points added).
 
     Aggregation starts at HEATMAP_FINE_CELL at every zoom. The
-    fetch cap is larger than the point cap (up to the 100,000
+    fetch cap is larger than the point cap (up to the 500,000
     hard maximum) so a complete fine cell set that merely
     exceeds the point cap can be merged down exactly in memory.
     Only when even the fetch cap truncates -- a huge/dense
