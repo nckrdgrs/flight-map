@@ -299,14 +299,6 @@ class MobilePersistTest(unittest.TestCase):
                       body)
 
 
-class PlaneAlertPendingTest(unittest.TestCase):
-    def test_pending_category_kept_until_categories_load(self):  # 25
-        body = extract_function("refreshPlaneAlertStatus")
-        guard = body.index("Object.keys(paCategories).length")
-        clear = body.index('pendingPaOnlyCategory = "";')
-        self.assertLess(guard, clear)
-
-
 class ProfileShrinkTest(unittest.TestCase):
     def test_trail_shrink_clears_profile(self):  # 26
         run_node(ASSERT + r"""

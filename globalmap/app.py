@@ -132,19 +132,14 @@ HISTORY_ENABLE = _env_bool("HISTORY_ENABLE", True)
 HISTORY_DB = os.environ.get("HISTORY_DB", "/data/history.db")
 # Military and all other aircraft are recorded/retained separately:
 # military at full rate for longer, everything else sparser/shorter.
-# Legacy HISTORY_INTERVAL_S / HISTORY_RETENTION_DAYS still work as the
-# "other" defaults when the specific flags are not set.
 HISTORY_MILITARY_ENABLE = _env_bool("HISTORY_MILITARY_ENABLE", True)
 HISTORY_MILITARY_INTERVAL_S = _env_float("HISTORY_MILITARY_INTERVAL_S", 10)
 HISTORY_MILITARY_RETENTION_DAYS = _env_float(
     "HISTORY_MILITARY_RETENTION_DAYS", 90)
 HISTORY_OTHER_ENABLE = _env_bool("HISTORY_OTHER_ENABLE", True)
-HISTORY_OTHER_INTERVAL_S = _env_float(
-    "HISTORY_OTHER_INTERVAL_S", _env_float("HISTORY_INTERVAL_S", 60))
+HISTORY_OTHER_INTERVAL_S = _env_float("HISTORY_OTHER_INTERVAL_S", 60)
 HISTORY_OTHER_RETENTION_DAYS = _env_float(
-    "HISTORY_OTHER_RETENTION_DAYS", _env_float("HISTORY_RETENTION_DAYS", 7))
-HISTORY_INTERVAL_S = HISTORY_OTHER_INTERVAL_S
-HISTORY_RETENTION_DAYS = HISTORY_OTHER_RETENTION_DAYS
+    "HISTORY_OTHER_RETENTION_DAYS", 7)
 
 METAR_ENABLE = _env_bool("METAR_ENABLE", True)
 
@@ -1150,21 +1145,6 @@ def _watchlist_by_id(state, list_id):
     return None
 
 
-def watchlist_lists():
-    """Deep-enough copy of the user lists (entries as sets)."""
-    with _watchlist_lock:
-        state = _load_watchlists()
-        return [{"id": l["id"], "name": l["name"],
-                 "enabled": l["enabled"],
-                 "entries": set(l["entries"])}
-                for l in state["lists"]]
-
-
-def watchlist_default_id():
-    with _watchlist_lock:
-        return _load_watchlists()["default_list_id"]
-
-
 def watchlist_enabled_entries():
     with _watchlist_lock:
         out = set()
@@ -1172,12 +1152,6 @@ def watchlist_enabled_entries():
             if lst["enabled"]:
                 out |= lst["entries"]
         return out
-
-
-def watchlist_ui():
-    """Compat: union of enabled user-list entries (the old single
-    UI watchlist)."""
-    return watchlist_enabled_entries()
 
 
 def _hex_alias(entry):
@@ -1208,9 +1182,6 @@ def watchlist_payload():
                   "entries": sorted(l["entries"])}
                  for l in state["lists"]]
         return {
-            # Legacy fields: effective (enabled) user entries + env.
-            "watchlist": sorted(watchlist_enabled_entries()),
-            "env_watchlist": sorted(ALERT_WATCHLIST),
             "lists": lists,
             "default_list_id": state["default_list_id"],
             "env_list": {"id": "env", "name": "Server env",
@@ -1925,13 +1896,17 @@ def icon_coverage_export(data, fmt, days):
     download. Sightings are the ledger's lifetime visit count
     for types last seen inside the window (see icon_coverage),
     and the TXT header says so; CSV stays machine-clean."""
-    rows = (data or {}).get("missing") or []
+    data = data or {}
+    rows = sorted((data.get("family_only") or [])
+                  + (data.get("fallback") or []),
+                  key=lambda m: (-(m.get("count") or 0),
+                                 str(m.get("t") or "")))
     if fmt == "txt":
         lines = ["# typecodes last seen in the last %g days "
                  "without an exact icon" % days,
                  "# sightings = lifetime visits in the seen_types "
                  "ledger (source: %s)"
-                 % _export_cell((data or {}).get("source")
+                 % _export_cell(data.get("source")
                                 or "live-only"),
                  "# typecode\tsightings\tlast_seen\t"
                  "resolution\tcurrent_icon"]
@@ -3387,9 +3362,7 @@ class History:
         exact file (user or bundled) or an explicit icons.json
         mapping = covered; family/make alias only (cessna.svg for
         C172) = family_only; neither = missing (falls back to the
-        ? icon). `missing` keeps its old meaning of "no exact
-        icon" for older clients -- it is family_only + fallback
-        merged, each entry tagged with `resolution` and the
+        ? icon). Each entry is tagged with `resolution` and the
         `icon` it currently resolves to. Known-type totals (the
         276 designators in TYPE_CATEGORY) ride along so the panel
         can say how much of the known fleet still lacks an exact
@@ -3510,7 +3483,6 @@ class History:
             entries, key=lambda e: (-e["count"], e["t"]))
         family_all = by_count(buckets["family"].values())
         fallback_all = by_count(buckets["fallback"].values())
-        missing_all = by_count(family_all + fallback_all)
         cap = None if limit is None else max(1, int(limit))
         known = {"total": len(TYPE_CATEGORY), "exact": 0,
                  "family_only": [], "fallback": []}
@@ -3522,15 +3494,12 @@ class History:
                 known["family_only"].append(typ)
             else:
                 known["fallback"].append(typ)
-        return {"missing": missing_all[:cap],
-                "missing_total": len(missing_all),
-                "family_only": family_all[:cap],
+        return {"family_only": family_all[:cap],
                 "family_total": len(family_all),
                 "fallback": fallback_all[:cap],
                 "fallback_total": len(fallback_all),
                 "truncated": cap is not None and (
-                    len(missing_all) > cap
-                    or len(family_all) > cap
+                    len(family_all) > cap
                     or len(fallback_all) > cap),
                 "covered_count": len(buckets["exact"]),
                 "known_types": known,
@@ -4783,9 +4752,10 @@ def _heatmap_points(data):
     cell becomes one weighted
     point [lat, lon, intensity] at the cell centre, intensity
     log-normalised 0..1 against the hottest returned cell so a
-    few very busy cells do not wash out the rest. `cells` is
-    kept for compatibility/diagnostics; `max_count` is the raw
-    hottest-cell count the intensities were scaled against."""
+    few very busy cells do not wash out the rest. `max_count`
+    is the raw hottest-cell count the intensities were scaled
+    against. The internal `cells` aggregation is not part of
+    the payload (it would duplicate `points`)."""
     cells = data.get("cells") or []
     cell = data.get("cell")
     cell = float(cell) if isinstance(cell, (int, float)) \
@@ -4953,7 +4923,7 @@ def _merge_heat_cells(cells, cell, cap):
 
 
 def _heatmap_payload(bbox, frm, to, kind="all",
-                     cap=HEATMAP_DEFAULT_CAP, include_cells=True):
+                     cap=HEATMAP_DEFAULT_CAP):
     """Adaptive fine-grained heatmap payload (points added).
 
     Aggregation starts at HEATMAP_FINE_CELL at every zoom. The
@@ -5007,12 +4977,8 @@ def _heatmap_payload(bbox, frm, to, kind="all",
     data["adapted"] = cell > HEATMAP_FINE_CELL
     data["cap"] = cap
     data = _heatmap_points(data)
-    if not include_cells:
-        # cells+points duplicate each other (~4.4 MB of a ~7 MB
-        # payload at the 100,000 cap); the frontend only reads
-        # points, so it asks for cells=0. Default keeps cells
-        # for API compatibility/diagnostics.
-        data.pop("cells", None)
+    # Internal aggregation only; points supersede it in payload.
+    data.pop("cells", None)
     return data
 
 
@@ -8320,29 +8286,13 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_history(qs)
         elif path == "/api/heatmap":
             frm, to = self.time_range(qs)
-            # Legacy cell/detail params are accepted (validated)
-            # for compatibility with old links/clients but
-            # ignored: aggregation is always fine-grained and
-            # adapts upward only to fit the point cap (see
-            # _heatmap_payload). There is no detail dropdown.
-            if "cell" in qs:
-                cell = float(qs["cell"][0])
-                if not math.isfinite(cell) or cell <= 0:
-                    raise ValueError("cell")
-            if qs.get("detail", ["auto"])[0] not in (
-                    "auto", "fine", "medium", "coarse"):
-                raise ValueError("detail")
             kind = qs.get("kind", ["all"])[0]
             if kind not in ("all", "military", "emergency"):
                 raise ValueError("kind")
             cap = _heatmap_cap(qs.get(
                 "cap", [str(HEATMAP_DEFAULT_CAP)])[0])
-            cells_param = qs.get("cells", ["1"])[0]
-            if cells_param not in ("0", "1"):
-                raise ValueError("cells")
             self.send_json(_heatmap_payload(
-                parse_bbox(qs), frm, to, kind, cap,
-                include_cells=cells_param == "1"))
+                parse_bbox(qs), frm, to, kind, cap))
         elif path.startswith("/api/history/"):
             frm, to = self.time_range(qs)
             hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1])
@@ -8436,7 +8386,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("days")
             days = min(90.0, max(1.0, days))
             self.send_json(history.icon_coverage(days) if history
-                           else {"missing": [], "family_only": [],
+                           else {"family_only": [],
                                  "fallback": [], "covered_count": 0,
                                  "days": days, "source": "live-only",
                                  "settings":
@@ -8452,7 +8402,8 @@ class Handler(BaseHTTPRequestHandler):
             # Export is the full tracked list, not the panel's
             # capped payload.
             data = history.icon_coverage(days, limit=None) \
-                if history else {"missing": [],
+                if history else {"family_only": [],
+                                 "fallback": [],
                                  "source": "live-only"}
             body, ctype, filename = icon_coverage_export(
                 data, fmt, days)
@@ -8472,7 +8423,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "not listed"}, 404)
             else:
                 self.send_json({"hex": _pa_key(hex_id), "pa": entry})
-        elif path in ("/api/watchlist", "/api/watchlists"):
+        elif path == "/api/watchlists":
             self.send_json(watchlist_payload())
         elif path == "/api/export/aircraft.json":
             self.send_body(json.dumps(snapshot(parse_bbox(qs), 20000)),
@@ -8566,9 +8517,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             self.send_json({"error": "bad JSON body"}, 400)
             return
-        if path == "/api/watchlist":
-            self.handle_watchlist_entry_add(body)
-        elif path == "/api/watchlists":
+        if path == "/api/watchlists":
             try:
                 watchlist_create(body.get("name"))
             except ValueError as exc:
@@ -8637,9 +8586,7 @@ class Handler(BaseHTTPRequestHandler):
     def handle_watchlist_entry_add(self, body, list_id=None):
         # No authentication, like geofences/alert tuning (README).
         try:
-            watchlist_add_entry(
-                body.get("entry"),
-                list_id or body.get("list_id") or None)
+            watchlist_add_entry(body.get("entry"), list_id)
         except KeyError:
             self.send_json({"error": "no such watchlist"}, 404)
             return
@@ -8845,11 +8792,7 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         qs = parse_qs(parsed.query)
-        if path == "/api/watchlist":
-            self.handle_watchlist_entry_remove(
-                qs.get("entry", [""])[0],
-                qs.get("list_id", [None])[0])
-        elif path.startswith("/api/watchlists/"):
+        if path.startswith("/api/watchlists/"):
             parts = path.split("/")
             if len(parts) == 4:
                 try:

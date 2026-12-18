@@ -129,13 +129,12 @@ class HeatmapHttpTest(unittest.TestCase):
             status, _, body = self._get(path)
             self.assertEqual(status, 200, path)
             self.assertEqual(json.loads(body)["cap"], cap, path)
-        for path in ("/api/heatmap?cap=1.5", "/api/heatmap?cap=abc",
-                     "/api/heatmap?cells=bogus"):
+        for path in ("/api/heatmap?cap=1.5", "/api/heatmap?cap=abc"):
             status, _, _ = self._get(path)
             self.assertEqual(status, 400, path)
 
-    def test_cells_opt_out_and_vendored_js(self):
-        status, _, body = self._get("/api/heatmap?cells=0")
+    def test_no_cells_in_payload_and_vendored_js(self):
+        status, _, body = self._get("/api/heatmap")
         self.assertEqual(status, 200)
         data = json.loads(body)
         self.assertNotIn("cells", data)
@@ -167,7 +166,7 @@ class FrontendHeatmapTest(unittest.TestCase):
                       ' refreshHeatmap();', HTML)
         self.assertIn("Heatmap unavailable: ", HTML)
         self.assertIn("showing previous heatmap", HTML)
-        self.assertIn('"&cells=0"', HTML)
+        self.assertNotIn("cells=0", HTML)
 
     def test_vendored_file_mode_and_docker_copy(self):
         heat = ROOT / "globalmap" / "leaflet-heat.js"

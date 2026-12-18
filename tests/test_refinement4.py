@@ -22,7 +22,6 @@ import app  # noqa: E402
 
 HTML = (ROOT / "globalmap" / "index.html").read_text()
 README = (ROOT / "README.md").read_text()
-CHECKLIST = (ROOT / "REFINEMENT_CHECKLIST.md").read_text()
 ENV_EXAMPLE = (ROOT / ".env.example").read_text()
 COMPOSE = (ROOT / "docker-compose.yml").read_text()
 BASE = 1700000000.0
@@ -332,7 +331,7 @@ class IconCoverageTest(Isolation):
         fallback = {m["t"]: m for m in cov["fallback"]}
         self.assertIn("QQQQ", fallback)
         self.assertEqual(fallback["QQQQ"]["resolution"], "fallback")
-        self.assertNotIn("C172", {m["t"] for m in cov["missing"]})
+        self.assertNotIn("C172", {m["t"] for m in cov["fallback"]})
         self.assertGreaterEqual(cov["covered_count"], 1)
 
 
@@ -435,7 +434,7 @@ class WiringTest(unittest.TestCase):
                                   capture_output=True, text=True)
             self.assertEqual(proc.returncode, 0, proc.stderr)
 
-    def test_docs_env_compose_checklist(self):
+    def test_docs_env_compose(self):
         flat = " ".join(README.lower().split())
         for phrase in ("week-over-week", "dead sectors",
                        "coverage_dead_sector_alert_enable",
@@ -455,10 +454,6 @@ class WiringTest(unittest.TestCase):
                     "INTERESTING_TUNING_FILE",
                     "INTERESTING_MIN_SCORE"):
             self.assertIn(var, COMPOSE, var)
-        for item in ("13. Coverage", "14. Interesting",
-                     "15. Icon", "16. Export"):
-            self.assertIn("- [x] " + item, CHECKLIST, item)
-        self.assertNotIn("- [ ]", CHECKLIST)
 
 
 if __name__ == "__main__":

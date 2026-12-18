@@ -23,7 +23,6 @@ import storage  # noqa: E402
 HTML = ((ROOT / "globalmap" / "index.html").read_text()
         + (ROOT / "globalmap" / "style.css").read_text())
 README = (ROOT / "README.md").read_text()
-CHECKLIST = (ROOT / "REFINEMENT_CHECKLIST.md").read_text()
 ENV_EXAMPLE = (ROOT / ".env.example").read_text()
 COMPOSE = (ROOT / "docker-compose.yml").read_text()
 BASE = 1700000000.0
@@ -683,7 +682,7 @@ class WiringTest(unittest.TestCase):
                        "refreshWatchlist", "trailSegmentStyle"):
             self.assertIn(anchor, HTML, anchor)
 
-    def test_readme_and_checklist(self):
+    def test_readme(self):
         flat = " ".join(README.lower().split())
         for phrase in ("detail panel depth", "alert tuning ui",
                        "persisted server-side", "test webhook",
@@ -691,11 +690,6 @@ class WiringTest(unittest.TestCase):
                        "bottom sheets, one at a time",
                        "safe-area", "no real device"):
             self.assertIn(phrase, flat, phrase)
-        for item in ("9. Detail", "10. Alert", "11. Geofence",
-                     "12. Mobile"):
-            self.assertIn("- [x] " + item, CHECKLIST, item)
-        # bundle 4 ticked 13-16; checklist complete
-        self.assertIn("- [x] 13. Coverage", CHECKLIST)
 
 
 if __name__ == "__main__":

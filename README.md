@@ -230,8 +230,7 @@ The global map (`:8081`) includes:
   steps, half-level +/− buttons, and 120 wheel pixels per zoom
   level by default (Settings slider, 60–240; higher = finer). The left
   panels open below that button row. Filters and
-  Layers are no longer categories inside the hamburger menu; their
-  controls persist in the browser, in saved views, and in share
+  Layers controls persist in the browser, in saved views, and in share
   URLs, and their open/closed state persists in the browser.
   On mobile they are bottom sheets. Analysis/stats/informational sections live
   in the **right Info window** (receiver/coverage/feed health/traffic
@@ -246,8 +245,7 @@ The global map (`:8081`) includes:
   the right window becomes a bottom sheet.
 - **Rearrangeable menu:** remaining left-menu categories are dragged
   by their ⠿ dots (mouse or touch); the order is saved in the
-  browser (old saved orders mentioning filters/layers migrate
-  harmlessly). Filters, layers, settings, panel/menu open-closed
+  browser. Filters, layers, settings, panel/menu open-closed
   state, category order, and map position/zoom are
   saved in the browser (`localStorage`) and restored on reload;
   "Reset saved settings" clears them.
@@ -295,7 +293,7 @@ The global map (`:8081`) includes:
 
 ## Receiver stats, analysis, and ease-of-life
 
-Added 2026-12-15 (see `FEATURE_CHECKLIST.md`). All of it runs on
+All of it runs on
 data the merger already collects; new recording (sightings, source
 samples, squawk/gs/type per position) auto-migrates the existing
 history DB and degrades gracefully if history is disabled.
@@ -476,9 +474,8 @@ history DB and degrades gracefully if history is disabled.
   operator names; B77L counts as cargo unless the callsign is a
   passenger airline) — the same airframe can do both, so treat it
   as a filter aid, not ground truth. Selections persist in the
-  browser, saved views, and share URLs (`classOff`/`paOff`/`only`); old
-  "Military/Emergencies/Plane-Alert only" saved state and share
-  links migrate to the equivalent isolate selection. `m`/`e`
+  browser, saved views, and share URLs (`classOff`/`paOff`/`only`).
+  `m`/`e`
   toggle the Military/Emergencies categories.
 - **Icon coverage report** (`/api/icon-coverage`) — typecodes
   last seen in the window (7 days in the panel) by icon
@@ -588,13 +585,11 @@ history DB and degrades gracefully if history is disabled.
   gold when the airframe is on any enabled list or the env list;
   clicking it toggles the airframe in the **default** list, and
   the checkboxes under the star add/remove it in specific lists.
-  API: `GET /api/watchlists` (also `GET /api/watchlist`),
+  API: `GET /api/watchlists`,
   `POST /api/watchlists` (create), `POST|PUT /api/watchlists/{id}`
   (`{name, enabled, default}`), `DELETE /api/watchlists/{id}`,
   `POST /api/watchlists/{id}/entries`,
-  `DELETE /api/watchlists/{id}/entries?entry=…`; the legacy
-  `POST|DELETE /api/watchlist` entry endpoints still work
-  (`list_id` optional, default list if omitted). Note: the UI
+  `DELETE /api/watchlists/{id}/entries?entry=…`. Note: the UI
   endpoints have no authentication, like the rest of this
   personal LAN map — do not expose globalmap to the internet.
 - **Mobile layout** — on narrow screens the left menu, Filters,
@@ -1183,7 +1178,6 @@ scripts/check-host.sh   read-only host sanity check
 scripts/setup-ubuntu.sh Ubuntu host prep (DVB blacklist, udev rule)
 scripts/install-icon-pack.sh  expand a family icon pack to typecodes
 scripts/generate-family-icons.py  regenerate the 36 exact icons
-FEATURE_CHECKLIST.md / REFINEMENT_CHECKLIST.md  feature checklists
 tests/                  unit tests (python3 -m unittest discover tests)
 data/                   globe_history + collectd volumes,
                         data/globalmap (SQLite history, photos/

@@ -737,7 +737,6 @@ function applyWheelZoomPx(v) {
   const label = $("sWheelZoomVal");
   if (label) label.textContent = settings.wheelZoomPx + " px/level";
 }
-let pendingPaOnlyCategory = "";  // legacy single-category restore
 /* Left-menu categories are rearrangeable; the order persists in the
    saved state. Unknown/missing ids fall back to the default (DOM)
    order -- a corrupt order must never break init. */
@@ -927,8 +926,7 @@ function saveState() {
     }
     const prevBool = (key, fallback) =>
       (prev && typeof prev[key] === "boolean") ? prev[key] : fallback;
-    const prevInfo = prevBool("infoCollapsed",
-                              prevBool("legendCollapsed", false));
+    const prevInfo = prevBool("infoCollapsed", false);
     const state = {
       basemap: settings.basemap,
       iconScale: settings.iconScale,
@@ -937,8 +935,6 @@ function saveState() {
       panelCollapsed: mobile ? prevBool("panelCollapsed", false)
         : $("panel").classList.contains("collapsed"),
       infoCollapsed: mobile ? prevInfo
-        : $("infoPanel").classList.contains("collapsed"),
-      legendCollapsed: mobile ? prevInfo
         : $("infoPanel").classList.contains("collapsed"),
       leftOrder: leftCategoryOrder(),
       classOff: [...classOff], paOff: [...paOff],
@@ -958,7 +954,7 @@ function saveState() {
       if (el) state.controls[id] =
         (el.type === "checkbox") ? el.checked : el.value;
     }
-    /* The selector has no real options until /api/watchlist
+    /* The selector has no real options until /api/watchlists
        lands; persisting its "" in that window (any pan/toggle)
        erased the restored selection on next load. */
     if (!state.controls.fWatchlistList && savedWatchlistFilter)
@@ -1019,7 +1015,7 @@ function restoreState() {
       savedSourceState[s] = !!checked;
       if (sourceBoxes[s]) sourceBoxes[s].checked = !!checked;
     }
-    applyClassState(state, controls);
+    applyClassState(state);
     if (typeof state.paCatsOpen === "boolean")
       $("paCatsDetails").open = state.paCatsOpen;
     if (state.analysisOpen && typeof state.analysisOpen === "object" &&
@@ -1031,21 +1027,11 @@ function restoreState() {
         window.innerWidth > 700)
       $("panel").classList.toggle("collapsed", state.panelCollapsed);
     syncPanelToggle();
-    /* infoCollapsed is new; older saved state only has legendCollapsed
-       (the old right-side legend menu) -- migrate it so the right
-       panel starts in the state the user left the legend in. */
     const infoCollapsed = (typeof state.infoCollapsed === "boolean")
-      ? state.infoCollapsed
-      : (typeof state.legendCollapsed === "boolean"
-         ? state.legendCollapsed : null);
+      ? state.infoCollapsed : null;
     if (infoCollapsed !== null && window.innerWidth > 700)
       $("infoPanel").classList.toggle("collapsed", infoCollapsed);
     syncRightDock();
-    /* statusMinimized in older saved state is ignored: the status
-       box is now a section in the left menu. */
-    /* Filters/Layers used to be left-menu categories: their ids in
-       an old leftOrder are ignored by applyLeftOrder, and the new
-       dedicated menus start closed unless explicitly saved open. */
     applyLeftOrder(state.leftOrder);
     /* Same mobile guard as panel/info above: a desktop-saved open
        filters/layers menu must not reopen as a bottom sheet (and
@@ -1121,7 +1107,7 @@ const eventLayer = L.layerGroup().addTo(map);
 const SOURCES = ["local", "adsbhub", "flyitaly", "adsblol", "airplanes", "adsbfi"];
 const EMERGENCY = new Set(["7500", "7600", "7700"]);
 let config = {receiver: {lat: null, lon: null}, receivers: [],
-              features: {history: true, alerts: true, metar: true, photo: true, route: true, airframes: true,
+              features: {heatmap: true, playback: true, alerts: true, metar: true, photo: true, route: true, airframes: true,
                         geofences: true, events: true, storage: true}};
 let receiver = null;                 // {lat, lon} or null
 const entries = new Map();           // hex -> {marker, ac, baseLat, baseLon, baseTime, iconKey, visible}
@@ -2096,10 +2082,7 @@ function validPaOff(list) {
   return new Set(list.filter(x => typeof x === "string" && x.length <= 80)
                      .slice(0, 200));
 }
-/* Old state had fMilitary/fEmergency/fPlaneAlert "only" checkboxes
-   and a single fPaCategory dropdown. Migrate to the equivalent
-   isolate selection so existing views survive the redesign. */
-function applyClassState(state, controls) {
+function applyClassState(state) {
   const off = validClassOff(state && state.classOff);
   const pa = validPaOff(state && state.paOff);
   const only = validOnlyFlags(state && state.onlyFlags);
@@ -2107,24 +2090,6 @@ function applyClassState(state, controls) {
     classOff = off || new Set();
     paOff = pa || new Set();
     onlyFlags = only || new Set();
-  } else if (controls && typeof controls === "object" &&
-             ("fMilitary" in controls || "fEmergency" in controls ||
-              "fPlaneAlert" in controls || "fPaCategory" in controls)) {
-    /* Legacy keys present (even all-false, as old share links
-       encode them): the legacy selection replaces whatever class
-       state the recipient had saved, it does not merge with it.
-       Old "only" checkboxes ANDed, so several set flags become
-       several onlyFlags requirements. */
-    const keep = [];
-    if (controls.fMilitary) keep.push("military");
-    if (controls.fEmergency) keep.push("emergency");
-    if (controls.fPlaneAlert || controls.fPaCategory)
-      keep.push("plane-alert");
-    classOff = new Set();
-    paOff = new Set();
-    onlyFlags = new Set(keep);
-    if (typeof controls.fPaCategory === "string" && controls.fPaCategory)
-      pendingPaOnlyCategory = controls.fPaCategory.slice(0, 80);
   }
   syncClassFilterUI();
 }
@@ -2250,7 +2215,6 @@ function clearFilters() {
   savedWatchlistFilter = "";
   for (const s of SOURCES) if (sourceBoxes[s]) sourceBoxes[s].checked = true;
   classOff = new Set(); paOff = new Set(); onlyFlags = new Set();
-  pendingPaOnlyCategory = "";
   syncClassFilterUI();
   applyFilters(); saveState();
 }
@@ -2960,7 +2924,7 @@ function openDetailPanel(title, html) {
 }
 /* ----- named watchlists + star (detail panel) ----- */
 /* watchState: {lists: [{id,name,enabled,entries:Set}], defaultId,
-   env: Set, mine: Set(enabled union, compat)} from /api/watchlist.
+   env: Set, mine: Set(enabled union)} from /api/watchlists.
    The env list is read-only and always enabled. The star toggles
    the default list; the checkboxes under it add/remove the
    airframe (by hex; removal clears hex/reg/callsign matches)
@@ -2985,8 +2949,9 @@ function watchKeys(ac) {
   return keys;
 }
 function parseWatchData(data) {
-  const env = new Set((Array.isArray(data && data.env_watchlist)
-    ? data.env_watchlist : []).map(x => String(x).toUpperCase()));
+  const env = new Set((Array.isArray(data && data.env_list &&
+      data.env_list.entries) ? data.env_list.entries : [])
+    .map(x => String(x).toUpperCase()));
   let lists = [];
   if (data && Array.isArray(data.lists)) {
     lists = data.lists.filter(l => l && typeof l.id === "string")
@@ -2996,11 +2961,9 @@ function parseWatchData(data) {
                     ? l.entries : [])
                     .map(x => String(x).toUpperCase()))}));
   }
-  if (!lists.length)  // legacy payload: one unnamed list
+  if (!lists.length)
     lists = [{id: "default", name: "Watchlist", enabled: true,
-              entries: new Set((Array.isArray(data && data.watchlist)
-                ? data.watchlist : [])
-                .map(x => String(x).toUpperCase()))}];
+              entries: new Set()}];
   let defaultId = data && data.default_list_id;
   if (!lists.some(l => l.id === defaultId)) defaultId = lists[0].id;
   const mine = new Set();
@@ -3299,7 +3262,7 @@ async function ensureWatchState(ac) {
   if (watchState) { paintStar(ac); return; }
   const seq = ++watchlistSeq;
   try {
-    const data = await getJSON("/api/watchlist");
+    const data = await getJSON("/api/watchlists");
     if (seq !== watchlistSeq) return;
     watchState = parseWatchData(data);
     renderWatchlistList();
@@ -4055,9 +4018,7 @@ $("lMetar").addEventListener("change", () => {
 /* ---------- heatmap (Leaflet.heat) ---------- */
 let heatSeq = 0, heatInFlight = false, heatQueued = false;
 async function refreshHeatmap() {
-  if (!$("lHeatmap").checked ||
-      !(config.features.heatmap !== undefined
-        ? config.features.heatmap : config.features.history)) return;
+  if (!$("lHeatmap").checked || !config.features.heatmap) return;
   /* In-flight guard: pan/zoom/filter changes during a slow
      fetch queue one rerun instead of stacking scans. */
   if (heatInFlight) { heatQueued = true; return; }
@@ -4078,8 +4039,7 @@ async function refreshHeatmap() {
           Number($("heatCap").value) || 20000)) : 20000;
     const data = await getJSON("/api/heatmap?bbox=" + bboxParam() +
       "&from=" + from + "&to=" + to +
-      "&kind=" + encodeURIComponent(kind) + "&cap=" + cap +
-      "&cells=0");  /* points only: cells duplicates them */
+      "&kind=" + encodeURIComponent(kind) + "&cap=" + cap);
     if (seq !== heatSeq || !$("lHeatmap").checked) return;
     $("heatNote").textContent = data.error
       ? "Heatmap unavailable: " + data.error
@@ -4096,18 +4056,7 @@ async function refreshHeatmap() {
         (data.source ? "Source: " + (data.source === "storage"
             ? "QuestDB/Parquet (routed)" : "SQLite history") + "."
           : "");
-    /* Weighted points [lat, lon, intensity] from the server;
-       fall back to deriving them from cells for older payloads. */
-    let points = Array.isArray(data.points) ? data.points : null;
-    if (!points) {
-      const cell = typeof data.cell === "number" ? data.cell : 0.5;
-      const cells = data.cells || [];
-      const max = cells.reduce((m, c) => Math.max(m, c.count || 0), 1);
-      points = cells.filter(c => typeof c.lat === "number" &&
-        typeof c.lon === "number").map(c => [
-          c.lat + cell / 2, c.lon + cell / 2,
-          Math.log1p(c.count || 0) / Math.log1p(max)]);
-    }
+    const points = Array.isArray(data.points) ? data.points : [];
     heatLayer.setOptions(heatOptions());
     heatLayer.setLatLngs(points);
   } catch (e) {
@@ -4853,12 +4802,6 @@ function showingRow(ul, shown, total) {
 /* Rebuilding a scroll-box list (60 s analysis refresh, 5 s
    nearest/plane-alert) must not yank a scrolled reader back to
    the top: capture scrollTop before the rebuild, restore after. */
-function keepScroll(ul, rebuild) {
-  const top = ul ? ul.scrollTop : 0;
-  rebuild();
-  if (ul && top) ul.scrollTop = top;
-}
-
 /* dynamic source filter boxes (extra receivers appear as sources) */
 const savedSourceState = Object.create(null);
 function ensureSourceBox(name) {
@@ -5573,20 +5516,6 @@ async function refreshPlaneAlertStatus() {
     if (seq !== paStatusSeq) return;
     paCategories = (data.categories && typeof data.categories === "object")
       ? Object.assign(Object.create(null), data.categories) : {};
-    if (pendingPaOnlyCategory &&
-        Object.keys(paCategories).length) {
-      /* Legacy single-category selection -> hide every other
-         category. Only consume it once a non-empty category list
-         has actually loaded: an early status response with no
-         categories yet (list not fetched / disabled) must keep
-         it pending for the refresh that does load them. A loaded
-         list without the category means it is gone: clear then. */
-      if (Object.prototype.hasOwnProperty.call(
-            paCategories, pendingPaOnlyCategory))
-        paOff = new Set(Object.keys(paCategories)
-          .filter(c => c !== pendingPaOnlyCategory));
-      pendingPaOnlyCategory = "";
-    }
     buildPaCatFilters();
     const note = !data.enabled ? "Plane-Alert disabled on server"
       : data.count
@@ -6046,7 +5975,7 @@ async function fillProfile(ac, root) {
 async function refreshWatchlist() {
   const seq = ++watchlistSeq;
   try {
-    const data = await getJSON("/api/watchlist");
+    const data = await getJSON("/api/watchlists");
     if (seq !== watchlistSeq) return;
     watchState = parseWatchData(data);
     renderWatchlistList();
@@ -6061,10 +5990,13 @@ async function addWatchlist() {
       "entry must be 1-16 letters, digits or hyphens (hex, registration or callsign; ~hex for non-ICAO)";
     return;
   }
-  const listId = $("watchListSelect") ? $("watchListSelect").value : "";
+  const listId = ($("watchListSelect") &&
+    $("watchListSelect").value) ||
+    (watchState && watchState.defaultId) || "default";
   try {
-    await watchApi("POST", "/api/watchlist",
-                   {entry: entry, list_id: listId || undefined});
+    await watchApi("POST", "/api/watchlists/" +
+                   encodeURIComponent(listId) + "/entries",
+                   {entry: entry});
     input.value = ""; $("watchMsg").textContent = "";
   } catch (e) { $("watchMsg").textContent = "add failed: " + e.message; }
 }
@@ -6146,7 +6078,7 @@ function applyStateObject(state, opts) {
       else if (typeof value === "string" && (value === "" || isFinite(parseFloat(value))))
         el.value = value;
     }
-    applyClassState(state, controls);
+    applyClassState(state);
     const sources = (state.sources && typeof state.sources === "object")
       ? state.sources : {};
     for (const [s, checked] of Object.entries(sources)) {
@@ -6310,11 +6242,6 @@ function parseUrlState() {
   if (![...p.keys()].length) { urlReady = true; return; }
   const controls = {};
   const flag = (key, id) => { if (p.has(key)) controls[id] = p.get(key) === "1"; };
-  /* legacy share links: mil/emg/pa/pacat migrate in applyClassState */
-  if (p.has("mil")) controls.fMilitary = p.get("mil") === "1";
-  if (p.has("emg")) controls.fEmergency = p.get("emg") === "1";
-  if (p.has("pa")) controls.fPlaneAlert = p.get("pa") === "1";
-  if (p.has("pacat")) controls.fPaCategory = p.get("pacat");
   flag("watch", "fWatchlist");
   if (p.has("watchlist"))
     controls.fWatchlistList = String(p.get("watchlist")).slice(0, 64);
@@ -6350,8 +6277,6 @@ function parseUrlState() {
   for (const key of ["heatRadius", "heatBlur", "heatIntensity",
                      "heatCap"])
     if (p.has(key)) controls[key] = String(p.get(key)).slice(0, 12);
-  /* legacy heatDetail in old share links is ignored:
-     aggregation is always fine-grained now. */
   const sources = {};
   if (p.has("srcOff")) {
     for (const s of SOURCES) sources[s] = true;
@@ -7666,16 +7591,13 @@ function applyReceiversFromConfig(cfg) {
 function applyFeatures() {
   const f = config.features;
   $("lMetar").disabled = !f.metar;
-  $("lHeatmap").disabled = !(f.heatmap !== undefined ? f.heatmap
-                                                      : f.history);
+  $("lHeatmap").disabled = !f.heatmap;
   /* A restored-on layer whose feature is off must not draw (its checkbox
      is disabled, so the user could not turn it off); the checked state
      is kept so the preference returns if the feature is re-enabled. */
   if (!f.metar) metarLayer.clearLayers();
-  if (!(f.heatmap !== undefined ? f.heatmap : f.history))
-    clearHeat();
-  $("pbToggle").disabled = !(f.playback !== undefined ? f.playback
-                                                     : f.history);
+  if (!f.heatmap) clearHeat();
+  $("pbToggle").disabled = !f.playback;
   if (!f.alerts) $("alertsSection").classList.add("is-hidden");
   if (!receiver && !receiversList.length) {
     $("lRings").disabled = true; $("lReceiverMarkers").disabled = true;

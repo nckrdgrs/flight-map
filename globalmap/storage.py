@@ -794,14 +794,6 @@ def _cold_query_result(cold_dir, sql_template, params, start, end,
         return [], "cold query failed: %s" % exc
 
 
-def _cold_query(cold_dir, sql_template, params, start, end):
-    """Run a parameterized DuckDB query over the cold glob.
-    [] when duckdb is missing, no files match, or anything fails."""
-    rows, _err = _cold_query_result(cold_dir, sql_template, params,
-                                    start, end)
-    return rows
-
-
 def _bbox_clause(bbox, params):
     """(min_lat, min_lon, max_lat, max_lon); min_lon > max_lon means
     the box crosses the antimeridian."""

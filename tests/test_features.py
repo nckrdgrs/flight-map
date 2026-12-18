@@ -99,7 +99,7 @@ class HistoryFeaturesTest(unittest.TestCase):
         self.assertTrue(corr["edges"])
         self.assertTrue(corr["cells"])
         cov = self.hist.icon_coverage(days=1)
-        self.assertIn("QQQQ", [m["t"] for m in cov["missing"]])
+        self.assertIn("QQQQ", [m["t"] for m in cov["fallback"]])
 
     def test_backup_and_samples(self):
         now = time.time()
@@ -268,7 +268,7 @@ class AuditFixesTest(unittest.TestCase):
             self.insert(now - 60, "abc123", 40.0, -74.0, typ=typ)
         app.aircraft["abc123"] = rec(ts=now, t="QQQQ")
         cov = self.hist.icon_coverage(days=1)
-        entry = [m for m in cov["missing"] if m["t"] == "QQQQ"][0]
+        entry = [m for m in cov["fallback"] if m["t"] == "QQQQ"][0]
         self.assertEqual(entry["count"], 3)
 
     def test_compact_whole_hours_distinct_aircraft(self):
@@ -409,7 +409,7 @@ class AuditFixesTest(unittest.TestCase):
         try:
             def post(body):
                 req = urllib.request.Request(
-                    "http://127.0.0.1:%d/api/watchlist" % port,
+                    "http://127.0.0.1:%d/api/watchlists/default/entries" % port,
                     data=body, method="POST",
                     headers={"Content-Type": "application/json"})
                 try:
@@ -420,7 +420,7 @@ class AuditFixesTest(unittest.TestCase):
             self.assertEqual(post(b'["ABC123"]'), 400)      # non-dict
             self.assertEqual(post(b'{"entry": "AB CD"}'), 400)
             self.assertEqual(post(b'{"entry": "N12345"}'), 200)
-            self.assertIn("N12345", app.watchlist_ui())
+            self.assertIn("N12345", app.watchlist_enabled_entries())
             saved = json_mod.loads(
                 pathlib.Path(app.WATCHLIST_FILE).read_text())
             self.assertEqual(saved["version"], 2)

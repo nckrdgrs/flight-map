@@ -13,7 +13,6 @@ import unittest
 ROOT = pathlib.Path(__file__).parent.parent
 HTML = (ROOT / "globalmap" / "index.html").read_text()
 README = (ROOT / "README.md").read_text()
-CHECKLIST = (ROOT / "REFINEMENT_CHECKLIST.md").read_text()
 
 
 def run_node(script):
@@ -215,16 +214,12 @@ class WiringTest(unittest.TestCase):
                        "classPasses", "applyFilters"):
             self.assertIn(anchor, HTML, anchor)
 
-    def test_readme_and_checklist(self):
+    def test_readme(self):
         for phrase in ("Fade stale aircraft", "hover", "scrub",
                        "declutter", "cluster", "never cluster-hidden",
                        "dragging or zooming"):
             self.assertIn(phrase.lower(),
                           " ".join(README.lower().split()), phrase)
-        for item in ("5. Staleness", "6. Trail", "7. Follow",
-                     "8. Label"):
-            self.assertIn("- [x] " + item, CHECKLIST, item)
-        self.assertIn("- [x] 9. Detail", CHECKLIST)  # bundle 3
 
 
 if __name__ == "__main__":

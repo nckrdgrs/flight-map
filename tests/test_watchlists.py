@@ -120,17 +120,18 @@ class CrudTest(WatchlistIsolation):
         app.watchlist_add_entry("def456", lid)
         app.watchlist_add_entry("def456", lid)       # idempotent
         payload = app.watchlist_payload()
-        self.assertEqual(payload["watchlist"], ["ABC123", "DEF456"])
-        self.assertEqual(payload["env_watchlist"], ["ENV123"])
+        self.assertNotIn("watchlist", payload)
+        self.assertEqual(payload["lists"][0]["entries"], ["ABC123"])
+        self.assertEqual(payload["lists"][1]["entries"], ["DEF456"])
+        self.assertNotIn("env_watchlist", payload)
         self.assertTrue(payload["env_list"]["builtin"])
         self.assertEqual(payload["env_list"]["entries"], ["ENV123"])
         self.assertIn("ENV123", app.watchlist_all())
         # Env entries are not persisted into the file.
         saved = pathlib.Path(app.WATCHLIST_FILE).read_text()
         self.assertNotIn("ENV123", saved)
-        # Remove from one list only; legacy remove (no list_id)
-        # removes from the default list only, per README -- it
-        # used to strip the entry from every list.
+        # Remove from one list only; remove with no list_id
+        # removes from the default list only.
         app.watchlist_add_entry("abc123", lid)
         app.watchlist_remove_entry("abc123", lid)
         self.assertIn("ABC123", app.watchlist_all())
@@ -218,16 +219,16 @@ class ApiTest(WatchlistIsolation):
             "POST", "/api/watchlists/%s/entries" % lid,
             {"entry": "ae1234"})
         self.assertEqual(status, 200)
-        self.assertIn("AE1234", data["watchlist"])
+        self.assertIn("AE1234", [e for l in data["lists"] if l["enabled"] for e in l["entries"]])
         status, data = self.req(
-            "POST", "/api/watchlist",
-            {"entry": "abc123", "list_id": lid})
+            "POST", "/api/watchlists/%s/entries" % lid,
+            {"entry": "abc123"})
         self.assertEqual(status, 200)
         status, data = self.req(
             "POST", "/api/watchlists/%s" % lid,
             {"enabled": False, "default": True})
         self.assertEqual(status, 200)
-        self.assertNotIn("AE1234", data["watchlist"])  # disabled
+        self.assertNotIn("AE1234", [e for l in data["lists"] if l["enabled"] for e in l["entries"]])  # disabled
         self.assertEqual(data["default_list_id"], lid)
         status, _ = self.req("POST", "/api/watchlists/%s" % lid,
                              {"enabled": "yes"})
@@ -241,15 +242,15 @@ class ApiTest(WatchlistIsolation):
         status, data = self.req("DELETE", "/api/watchlists/" + lid)
         self.assertEqual(status, 200)
         self.assertEqual(data["default_list_id"], "default")
-        # Legacy entry endpoints still work.
-        status, data = self.req("POST", "/api/watchlist",
-                                {"entry": "N12345"})
-        self.assertEqual(status, 200)
-        self.assertIn("N12345", data["watchlist"])
         status, data = self.req(
-            "DELETE", "/api/watchlist?entry=N12345&list_id=default")
+            "POST", "/api/watchlists/default/entries",
+            {"entry": "N12345"})
         self.assertEqual(status, 200)
-        self.assertNotIn("N12345", data["watchlist"])
+        self.assertIn("N12345", data["lists"][0]["entries"])
+        status, data = self.req(
+            "DELETE", "/api/watchlists/default/entries?entry=N12345")
+        self.assertEqual(status, 200)
+        self.assertNotIn("N12345", data["lists"][0]["entries"])
 
 
 class FrontendTest(unittest.TestCase):

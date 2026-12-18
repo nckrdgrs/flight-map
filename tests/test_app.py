@@ -330,7 +330,8 @@ class HistoryTest(unittest.TestCase):
         self.assertFalse(data["adapted"])
         self.assertFalse(data["truncated"])
         self.assertEqual(len(data["points"]), 2)
-        self.assertEqual(sum(c["count"] for c in data["cells"]), 3)
+        self.assertNotIn("cells", data)
+        self.assertEqual(data["max_count"], 2)
 
     def test_heatmap_payload_merges_down_exactly_to_cap(self):
         # Complete fine set over the point cap merges into
@@ -341,9 +342,8 @@ class HistoryTest(unittest.TestCase):
         self.assertTrue(data["adapted"])
         self.assertFalse(data["truncated"])
         self.assertGreater(data["cell"], app.HEATMAP_FINE_CELL)
-        self.assertLessEqual(len(data["cells"]), 10)
-        self.assertEqual(len(data["points"]), len(data["cells"]))
-        self.assertEqual(sum(c["count"] for c in data["cells"]), 100)
+        self.assertLessEqual(len(data["points"]), 10)
+        self.assertNotIn("cells", data)
         self.assertEqual(data["cap"], 10)
 
     def test_heatmap_payload_retries_coarser_when_fetch_truncates(self):
@@ -355,9 +355,8 @@ class HistoryTest(unittest.TestCase):
         data = self._payload(cap=10)
         self.assertTrue(data["adapted"])
         self.assertFalse(data["truncated"])
-        self.assertLessEqual(len(data["cells"]), 10)
-        self.assertEqual(sum(c["count"] for c in data["cells"]),
-                         25000)
+        self.assertLessEqual(len(data["points"]), 10)
+        self.assertNotIn("cells", data)
 
     def test_snapshot_limit_keeps_military_and_emergency(self):
         import time as _t
@@ -851,20 +850,10 @@ class PhotoImageHttpTest(unittest.TestCase):
     def test_bad_query_params_rejected(self):
         # nan/inf/zero used to slip through float() and produce
         # invalid JSON ({"cell": NaN}) or a 502 from the heatmap.
-        for path in ("/api/heatmap?cell=0", "/api/heatmap?cell=nan",
-                     "/api/heatmap?cell=-1",
-                     "/api/heatmap?detail=bogus",
-                     "/api/aircraft?bbox=nan,nan,nan,nan",
+        for path in ("/api/aircraft?bbox=nan,nan,nan,nan",
                      "/api/history?from=nan&to=inf"):
             status, _, _ = self._get(path)
             self.assertEqual(status, 400, path)
-        # Legacy cell/detail are accepted but ignored: aggregation
-        # is always fine-grained/adaptive now.
-        import json
-        status, _, body = self._get(
-            "/api/heatmap?cell=0.5&detail=coarse")
-        self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)["fine_cell"], 0.01)
 
     def test_route_callsign_is_url_quoted_upstream(self):
         seen = []
@@ -1099,8 +1088,7 @@ class FrontendPersistenceTest(unittest.TestCase):
         self.assertIn('entry.marker.on("click"', html)
         self.assertNotIn("openPopup", html)
         self.assertNotIn("bindAircraftPopup", html)
-        # old saved state migrates: legendCollapsed -> info panel
-        self.assertIn("state.legendCollapsed", html)
+        self.assertNotIn("legendCollapsed", html)
 
     def test_detail_watchlist_star(self):
         # Star toggle at top of detail panel: outline/filled,
@@ -1139,8 +1127,7 @@ class FrontendPersistenceTest(unittest.TestCase):
                       self.html)
         # Heatmap gates on its own feature flag now (routed
         # storage can serve it with SQLite history disabled).
-        self.assertIn('config.features.heatmap !== undefined',
-                      self.html)
+        self.assertIn('!config.features.heatmap', self.html)
 
 
 class StorageAuditRegressionTest(unittest.TestCase):

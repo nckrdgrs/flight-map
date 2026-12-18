@@ -44,10 +44,10 @@ class IconCoverageSeenTypesTest(unittest.TestCase):
         self.hist._conn.commit()
         cov = self.hist.icon_coverage(days=7)
         self.assertEqual(cov["source"], "seen_types")
-        entry = [m for m in cov["missing"] if m["t"] == "QQQQ"][0]
+        entry = [m for m in cov["fallback"] if m["t"] == "QQQQ"][0]
         self.assertEqual(entry["count"], 10)  # case variants summed
         self.assertAlmostEqual(entry["last_seen"], now - 30)
-        self.assertNotIn("OLD1", [m["t"] for m in cov["missing"]])
+        self.assertNotIn("OLD1", [m["t"] for m in cov["fallback"]])
         self.assertGreaterEqual(cov["covered_count"], 1)
         st = cov["settings"]
         self.assertTrue(st["available"])
@@ -193,7 +193,7 @@ class IconCoverageAuditTest(unittest.TestCase):
         self.hist._conn.commit()
         cov = self.hist.icon_coverage(days=7)
         self.assertEqual(cov["source"], "seen_types")
-        self.assertEqual(cov["missing"], [])
+        self.assertEqual(cov["fallback"], [])
 
     def test_export_defuses_formula_and_control_chars(self):
         now = time.time()
@@ -217,12 +217,12 @@ class IconCoverageAuditTest(unittest.TestCase):
         self.seed_types([("Z%04d" % i, now, now, 1)
                          for i in range(520)])
         cov = self.hist.icon_coverage(days=7)
-        self.assertEqual(len(cov["missing"]), 500)
-        self.assertEqual(cov["missing_total"], 520)
+        self.assertEqual(len(cov["fallback"]), 500)
+        self.assertNotIn("missing", cov)
         self.assertEqual(cov["fallback_total"], 520)
         self.assertTrue(cov["truncated"])
         full = self.hist.icon_coverage(days=7, limit=None)
-        self.assertEqual(len(full["missing"]), 520)
+        self.assertEqual(len(full["fallback"]), 520)
         self.assertFalse(full["truncated"])
 
     def test_icons_json_mapping_counts_exact_not_family(self):
@@ -239,14 +239,14 @@ class IconCoverageAuditTest(unittest.TestCase):
             cov = self.hist.icon_coverage(days=7)
         finally:
             app.CUSTOM_ICONS_DIR = old
-        self.assertNotIn("QQQQ", [m["t"] for m in cov["missing"]])
+        self.assertNotIn("QQQQ", [m["t"] for m in cov["fallback"]])
         self.assertGreaterEqual(cov["covered_count"], 1)
 
     def test_live_type_missing_or_nan_pos_time(self):
         app.aircraft["def456"] = {"hex": "def456", "t": "NEW1",
                                   "lat": 1, "lon": 2}
         cov = self.hist.icon_coverage(days=7)  # must not KeyError
-        entry = [m for m in cov["missing"] if m["t"] == "NEW1"][0]
+        entry = [m for m in cov["fallback"] if m["t"] == "NEW1"][0]
         self.assertIsNone(entry["last_seen"])
         app.aircraft["def456"]["_pos_time"] = float("nan")
         cov = self.hist.icon_coverage(days=7)

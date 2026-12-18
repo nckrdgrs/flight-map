@@ -2,7 +2,7 @@
 #
 # FLIGHT_MAP_STORE (.env) sets where data/ lives; default "." = here.
 # Split code/data layouts can point it elsewhere, e.g.
-#   FLIGHT_MAP_STORE=/home/nick/Docker/2.Store/osint/flight-map
+#   FLIGHT_MAP_STORE=/path/to/flight-map-store
 #
 #   ultrafeeder - decodes your RTL-SDR, serves the local tar1090 map,
 #                 feeds five community aggregators (adsb.lol, adsb.fi,
@@ -256,7 +256,7 @@ services:
       # live anywhere. Default keeps the old location
       # ($FLIGHT_MAP_STORE/data/globalmap/icons); set ICONS_DIR in
       # .env to relocate, e.g.
-      #   ICONS_DIR=/home/nick/planes/ADS-B_Radar_Free_Aircraft_SVG_Icons
+      #   ICONS_DIR=/path/to/icon-pack
       # Files only need to be readable (chmod 644).
       - ${ICONS_DIR:-${FLIGHT_MAP_STORE:-.}/data/globalmap/icons}:/data/icons:ro
       # Cold Parquet archive (DuckDB reads/writes it in-process).
