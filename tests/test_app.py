@@ -282,6 +282,22 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(len(heat["cells"]), 20000)
         coarse = self.hist.heatmap(frm=0, to=2000, cell=100000.0)
         self.assertFalse(coarse["truncated"])
+        # Adjustable point cap: lower cap truncates earlier,
+        # higher cap (clamped to the 100,000 hard maximum)
+        # returns everything; payload reports the cap used.
+        low = self.hist.heatmap(frm=0, to=2000, cell=1.0, cap=5000)
+        self.assertTrue(low["truncated"])
+        self.assertEqual(len(low["cells"]), 5000)
+        self.assertEqual(low["cap"], 5000)
+        high = self.hist.heatmap(frm=0, to=2000, cell=1.0,
+                                 cap=10 ** 9)
+        self.assertFalse(high["truncated"])
+        self.assertEqual(len(high["cells"]), 20001)
+        self.assertEqual(high["cap"], app.HEATMAP_MAX_CAP)
+        self.assertEqual(app._heatmap_cap("20000"), 20000)
+        self.assertEqual(app._heatmap_cap(0), 1)
+        with self.assertRaises(ValueError):
+            app._heatmap_cap("bogus")
 
     def test_snapshot_limit_keeps_military_and_emergency(self):
         import time as _t
@@ -952,7 +968,8 @@ class FrontendPersistenceTest(unittest.TestCase):
         self.assertIn('id="heatNote"', self.html)
         self.assertIn("data.truncated", self.html)
         self.assertNotIn("heatRenderer", self.html)
-        for slider in ("heatRadius", "heatBlur", "heatIntensity"):
+        for slider in ("heatRadius", "heatBlur", "heatIntensity",
+                       "heatCap"):
             self.assertIn('id="%s"' % slider, self.html)
 
     def test_heatmap_points_weighted_centres(self):

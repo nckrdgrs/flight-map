@@ -708,7 +708,7 @@ mostly civil traffic and that is what made the database grow.
 Each class can be disabled with `HISTORY_MILITARY_ENABLE=false` /
 `HISTORY_OTHER_ENABLE=false`. This powers playback and the
 heatmap (Leaflet.heat rendering; aggregation cell size adapts to
-zoom, or pick Fine/Medium/Coarse, with radius/blur/intensity
+zoom, or pick Fine/Medium/Coarse, with radius/blur/intensity/point-cap
 sliders in Layers; filterable to all / military / emergency
 aircraft — emergency
 uses the squawk recorded with each position, so it only covers
@@ -716,10 +716,13 @@ data recorded after that column was added; an aircraft that starts
 squawking an emergency code is recorded immediately and then at the
 faster military interval while it lasts, so short emergencies are
 not lost to the civil sampling interval). At fine detail over a
-wide view the heatmap shows the hottest 20,000 cells (as weighted
-Leaflet.heat points, intensity log-normalised against the hottest
-cell) and says so under the Layers controls — zoom in or pick a
-coarser detail for full coverage. The Leaflet.heat + simpleheat
+wide view the heatmap shows the hottest cells up to the point cap
+(default 20,000, adjustable 1,000–100,000 with the Heatmap point
+cap slider in Layers, persisted in the browser; the server clamps
+any request to a hard maximum of 100,000) as weighted Leaflet.heat
+points, intensity log-normalised against the hottest cell, and
+says so under the Layers controls when truncated — zoom in, pick
+a coarser detail, or raise the cap for full coverage. The Leaflet.heat + simpleheat
 plugin is vendored as `globalmap/leaflet-heat.js` (BSD-2-Clause,
 © Volodymyr Agafonkin; license in the file header), not loaded
 from a CDN. The database runs in WAL mode with SQL-side heatmap

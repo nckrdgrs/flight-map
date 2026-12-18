@@ -198,6 +198,19 @@ def _extra_receivers():
 EXTRA_RECEIVERS = _extra_receivers()
 EXTRA_RECEIVER_POLL_S = _env_float("EXTRA_RECEIVER_POLL_S", 2)
 
+HEATMAP_DEFAULT_CAP = 20000
+HEATMAP_MAX_CAP = 100000  # hard server maximum, whatever UI asks
+
+
+def _heatmap_cap(value):
+    """Validate/clamp a requested heatmap point cap."""
+    try:
+        cap = int(value)
+    except (TypeError, ValueError):
+        raise ValueError("cap")
+    return max(1, min(HEATMAP_MAX_CAP, cap))
+
+
 # Interesting-aircraft detector + overhead-pass pre-alerts. Detection
 # always runs for the panel; webhook delivery is opt-in.
 INTERESTING_ENABLE = _env_bool("INTERESTING_ENABLE", True)
@@ -2419,12 +2432,13 @@ class History:
         return out
 
     def heatmap(self, bbox=None, frm=None, to=None, cell=0.5,
-                kind="all"):
+                kind="all", cap=HEATMAP_DEFAULT_CAP):
         if kind not in ("all", "military", "emergency"):
             raise ValueError("kind")
+        cap = _heatmap_cap(cap)
         if not self.enabled:
             return {"cell": cell, "kind": kind, "cells": [],
-                    "truncated": False}
+                    "truncated": False, "cap": cap}
         clauses, args = ["lat IS NOT NULL", "lon IS NOT NULL"], []
         if kind == "military":
             clauses.append("military = 1")
@@ -2451,18 +2465,19 @@ class History:
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
         # One row past the cap so truncation is reported, not silent:
-        # at fine detail over a wide view the hottest 20,000 cells
-        # alone would look like the whole picture.
-        sql += " GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20001"
+        # at fine detail over a wide view the hottest cells alone
+        # would look like the whole picture.
+        sql += " GROUP BY 1, 2 ORDER BY 3 DESC LIMIT %d" % (cap + 1)
         rows = self._reader().execute(sql, sql_args).fetchall()
-        truncated = len(rows) > 20000
+        truncated = len(rows) > cap
         cells = []
-        for la, lo, count in rows[:20000]:
+        for la, lo, count in rows[:cap]:
             if la is None or lo is None:
                 continue
             cells.append({"lat": la * cell, "lon": lo * cell,
                           "count": count})
         return {"cell": cell, "kind": kind, "truncated": truncated,
+                "cap": cap,
                 "cells": sorted(cells,
                                 key=lambda c: (c["lat"], c["lon"]))}
 
@@ -4757,7 +4772,8 @@ def _heatmap_points(data):
     """Add Leaflet.heat points to a heatmap payload in place.
 
     Server-side cell aggregation stays (kind filter, routed
-    storage, 20,000-cell cap); each cell becomes one weighted
+    storage, point cap default 20,000, hard max 100,000); each
+    cell becomes one weighted
     point [lat, lon, intensity] at the cell centre, intensity
     log-normalised 0..1 against the hottest returned cell so a
     few very busy cells do not wash out the rest. `cells` is
@@ -4795,9 +4811,11 @@ def _heatmap_points(data):
     return data
 
 
-def _routed_heatmap(bbox, frm, to, cell, kind="all"):
+def _routed_heatmap(bbox, frm, to, cell, kind="all",
+                    cap=HEATMAP_DEFAULT_CAP):
     """Hot+cold aggregated heatmap cells, or None for SQLite
     fallback (STORAGE_READS off, or a needed layer down)."""
+    cap = _heatmap_cap(cap)
     cfg = storage_cfg
     if not cfg or not cfg.storage_reads or _storage is None:
         return None
@@ -4817,7 +4835,7 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all"):
                 return None
             result = _storage.cold_heatmap_result(
                 cfg.cold_dir, frm, min(to, cutoff), cell_deg=cell,
-                bbox=bbox, kind=kind, limit_cells=20000)
+                bbox=bbox, kind=kind, limit_cells=cap)
             if result["error"]:
                 print("routed heatmap unavailable (%s);"
                       " SQLite fallback" % result["error"],
@@ -4842,21 +4860,21 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all"):
                  " FROM positions WHERE %s"
                  " GROUP BY floor(lat / %r) * %r,"
                  " floor(lon / %r) * %r"
-                 " ORDER BY count DESC LIMIT 20001"
+                 " ORDER BY count DESC LIMIT %d"
                  % (cell_f, cell_f, cell_f, cell_f,
                     _quest_where(bbox, max(frm, cutoff), to,
                                  kind=kind),
-                    cell_f, cell_f, cell_f, cell_f))
+                    cell_f, cell_f, cell_f, cell_f, cap + 1))
             rows, err = _storage.questdb_query_result(
                 cfg.questdb_http_addr, q, timeout=60)
             if err:
                 print("routed heatmap unavailable (%s);"
                       " SQLite fallback" % err, flush=True)
                 return None
-            truncated = truncated or len(rows) > 20000
+            truncated = truncated or len(rows) > cap
             if not rows:
                 empty_segments.append(("hot", max(frm, cutoff), to))
-            for c in rows[:20000]:
+            for c in rows[:cap]:
                 try:
                     key = (round(float(c["lat"]), 10),
                            round(float(c["lon"]), 10))
@@ -4866,10 +4884,10 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all"):
                     continue
         merged = [{"lat": la, "lon": lo, "count": n}
                   for (la, lo), n in cells.items()]
-        if len(merged) > 20000:
+        if len(merged) > cap:
             truncated = True
             merged.sort(key=lambda c: -c["count"])
-            merged = merged[:20000]
+            merged = merged[:cap]
         merged.sort(key=lambda c: (c["lat"], c["lon"]))
         if not merged and not empty_segments:
             return None  # no segment actually ran
@@ -4884,7 +4902,8 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all"):
                           % name, flush=True)
                     return None
         return {"cell": cell, "kind": kind, "cells": merged,
-                "truncated": truncated, "source": "storage",
+                "truncated": truncated, "cap": cap,
+                "source": "storage",
                 "route": {"hot": route["hot"],
                           "cold": route["cold"]}}
     except Exception as exc:
@@ -8203,18 +8222,21 @@ class Handler(BaseHTTPRequestHandler):
             kind = qs.get("kind", ["all"])[0]
             if kind not in ("all", "military", "emergency"):
                 raise ValueError("kind")
+            cap = _heatmap_cap(qs.get(
+                "cap", [str(HEATMAP_DEFAULT_CAP)])[0])
             routed = _routed_heatmap(parse_bbox(qs), frm, to,
-                                     cell, kind)
+                                     cell, kind, cap)
             if routed is not None:
                 self.send_json(_heatmap_points(routed))
             elif history is None or not history.enabled:
                 self.send_json(_heatmap_points(
                     {"cell": cell, "kind": kind, "cells": [],
-                     "truncated": False, "source": "sqlite",
+                     "truncated": False, "cap": cap,
+                     "source": "sqlite",
                      "error": "history disabled"}))
             else:
                 data = history.heatmap(parse_bbox(qs), frm, to,
-                                       cell, kind)
+                                       cell, kind, cap)
                 data["source"] = "sqlite"
                 self.send_json(_heatmap_points(data))
         elif path.startswith("/api/history/"):
