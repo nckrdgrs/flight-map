@@ -157,6 +157,7 @@ details.cat-dragging { opacity: .45; }
 /* Airport markers: bundled crossed-runways + tower SVG used as a
    mask so marker colour follows airport size on any basemap. */
 .airport-icon { background: transparent; border: 0; color: #90caf9;
+  opacity: 0.6;
   filter: drop-shadow(0 0 2px rgba(0,0,0,.9)); }
 .airport-medium-airport { color: #a5d6a7; }
 .airport-small-airport { color: #ce93d8; }

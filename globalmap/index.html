@@ -1051,6 +1051,13 @@ function restoreState() {
   }
 }
 
+/* Airports get their own pane below Leaflet's overlay pane (400,
+   trails/vectors) and marker pane (600, aircraft/labels), so
+   airport/heliport icons always render under aircraft. Tooltip
+   (650) and popup (700) panes stay above, and marker icons keep
+   pointer events, so hover/click still work. */
+map.createPane("airports");
+map.getPane("airports").style.zIndex = 350;
 const terminatorLayer = L.layerGroup().addTo(map);
 const ringLayer = L.layerGroup().addTo(map);
 const trailLayer = L.layerGroup().addTo(map);
@@ -3978,6 +3985,15 @@ function airportTypesForZoom(zoom) {
   return ["large_airport", "medium_airport", "small_airport",
           "heliport", "seaplane_base"];
 }
+function airportIconScale(zoom) {
+  /* Icons shrink when zoomed out so they don't overpower aircraft:
+     40% of full size at zoom <=3, rising linearly to full size at
+     zoom 9 (large 26px, medium 22px, other 18px). Fractional zoom
+     interpolates smoothly; refreshAirports re-runs on moveend. */
+  if (!(zoom > 3)) return 0.4;
+  if (zoom >= 9) return 1;
+  return 0.4 + (zoom - 3) * 0.1;
+}
 const AIRPORT_TYPE_BOXES = ["lAirportLarge", "lAirportMedium",
   "lAirportSmall", "lAirportHeliport", "lAirportSeaplane"];
 function selectedAirportTypes() {
@@ -4000,7 +4016,8 @@ async function refreshAirports() {
        boxes choose which types may render, zoom still caps
        density. Empty intersection still queries (types=) so
        the per-type counts stay current, rendering nothing. */
-    const zoomTypes = airportTypesForZoom(map.getZoom());
+    const zoom = map.getZoom();
+    const zoomTypes = airportTypesForZoom(zoom);
     const types = selectedAirportTypes()
       .filter(t => zoomTypes.includes(t)).join(",");
     const data = await getJSON("/api/airports?bbox=" + bboxParam() +
@@ -4010,8 +4027,9 @@ async function refreshAirports() {
     airportLayer.clearLayers();
     for (const ap of data.airports || []) {
       if (typeof ap.lat !== "number" || typeof ap.lon !== "number") continue;
-      const size = ap.type === "large_airport" ? 26 :
-        ap.type === "medium_airport" ? 22 : 18;
+      const size = Math.round((ap.type === "large_airport" ? 26 :
+        ap.type === "medium_airport" ? 22 : 18) *
+        airportIconScale(zoom));
       const ident = ap.icao || ap.ident || ap.iata || "";
       const title = [ident, ap.name].filter(Boolean).join(" · ");
       const details = [AIRPORT_TYPE_LABELS[ap.type] || ap.type,
@@ -4021,7 +4039,8 @@ async function refreshAirports() {
       const html = "<b>" + esc(title) + "</b>" +
         (details ? "<br>" + esc(details) : "");
       L.marker([ap.lat, ap.lon], {
-        keyboard: false, title: title,
+        keyboard: false, title: title, pane: "airports",
+        opacity: 0.6, zIndexOffset: -1000,
         icon: L.divIcon({className: "airport-icon airport-" +
           String(ap.type || "").replace(/_/g, "-"),
           iconSize: [size, size], iconAnchor: [size / 2, size / 2],

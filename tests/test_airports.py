@@ -268,6 +268,21 @@ class FrontendTests(unittest.TestCase):
         self.assertIn('id="airportTypesNone"', html)
         self.assertIn("zoom declutter still applies", html)
 
+    def test_airport_icons_subordinate_to_aircraft(self):
+        html, css = self.html, self.css
+        # Own pane below overlay (400, trails) and marker (600,
+        # aircraft) panes; popups/tooltips keep their higher panes.
+        self.assertIn('map.createPane("airports")', html)
+        self.assertIn('map.getPane("airports").style.zIndex = 350',
+                      html)
+        self.assertIn('pane: "airports"', html)
+        self.assertIn("opacity: 0.6", html)
+        self.assertIn("opacity: 0.6;", css)
+        # Zoom-scaled size: 40% zoomed out, full size by zoom 9.
+        self.assertIn("function airportIconScale(zoom)", html)
+        self.assertIn("return 0.4 + (zoom - 3) * 0.1;", html)
+        self.assertIn("airportIconScale(zoom)", html)
+
 
 if __name__ == "__main__":
     unittest.main()
