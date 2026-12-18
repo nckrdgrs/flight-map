@@ -194,7 +194,7 @@ EXTRA_RECEIVERS = _extra_receivers()
 EXTRA_RECEIVER_POLL_S = _env_float("EXTRA_RECEIVER_POLL_S", 2)
 
 HEATMAP_DEFAULT_CAP = 20000
-HEATMAP_MAX_CAP = 100000  # hard server maximum, whatever UI asks
+HEATMAP_MAX_CAP = 500000  # hard server maximum, whatever UI asks
 # Aggregation always starts at this fine cell (~1.1 km) at every
 # zoom, so Leaflet.heat's radius/blur -- not cell blocks -- set
 # the appearance. The cell only coarsens (doubling) when the
