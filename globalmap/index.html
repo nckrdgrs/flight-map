@@ -4040,7 +4040,7 @@ async function refreshAirports() {
         (details ? "<br>" + esc(details) : "");
       L.marker([ap.lat, ap.lon], {
         keyboard: false, title: title, pane: "airports",
-        opacity: 0.6, zIndexOffset: -1000,
+        opacity: 0.4, zIndexOffset: -1000,
         icon: L.divIcon({className: "airport-icon airport-" +
           String(ap.type || "").replace(/_/g, "-"),
           iconSize: [size, size], iconAnchor: [size / 2, size / 2],

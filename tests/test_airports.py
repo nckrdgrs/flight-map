@@ -276,8 +276,8 @@ class FrontendTests(unittest.TestCase):
         self.assertIn('map.getPane("airports").style.zIndex = 350',
                       html)
         self.assertIn('pane: "airports"', html)
-        self.assertIn("opacity: 0.6", html)
-        self.assertIn("opacity: 0.6;", css)
+        self.assertIn("opacity: 0.4", html)
+        self.assertIn("opacity: 0.4;", css)
         # Zoom-scaled size: 40% zoomed out, full size by zoom 9.
         self.assertIn("function airportIconScale(zoom)", html)
         self.assertIn("return 0.4 + (zoom - 3) * 0.1;", html)

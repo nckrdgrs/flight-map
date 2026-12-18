@@ -444,7 +444,7 @@ history DB and degrades gracefully if history is disabled.
   type may appear only as you zoom in. Airports use the
   crossed-runways + tower icon (`/airport.svg`), heliports a
   square helipad + H icon (`/heliport.svg`); click for
-  ident/name/type/elevation. Icons render at 60% opacity in a
+  ident/name/type/elevation. Icons render at 40% opacity in a
   pane below trails and aircraft markers, scaled down when
   zoomed out (40% at zoom <=3, full size by zoom 9) so they
   don't overpower aircraft. METAR
