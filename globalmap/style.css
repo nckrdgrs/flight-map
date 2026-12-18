@@ -43,6 +43,8 @@ body.right-open #followbar { left: calc((100% - 344px) / 2); }
 }
 .side-panel button:disabled { background: #444; cursor: default; }
 .legend-row { display: flex; align-items: center; gap: 8px; margin: 3px 0; }
+.legend-row > span:last-child { min-width: 0;
+  overflow-wrap: anywhere; }
 .legend-icon { width: 28px; height: 28px; flex: 0 0 28px; color: #cfd8dc;
                display: flex; align-items: center; justify-content: center; }
 .legend-icon svg { width: 100%; height: 100%; }
@@ -241,6 +243,9 @@ details.cat-dragging { opacity: .45; }
    filter categories): capped height, scrolls in place instead
    of stretching its panel. */
 .scroll-box { max-height: 320px; overflow-y: auto;
+  /* No horizontal scrollbar from one long unbroken upstream
+     string (callsign/typecode/fence name) inside a list row. */
+  overflow-x: hidden;
   border: 1px solid #2a323d; border-radius: 6px; padding: 2px 4px; }
 .feed-row { display: flex; align-items: center; gap: 6px; margin: 3px 0; }
 .feed-name { flex: 0 0 86px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -255,10 +260,12 @@ details.cat-dragging { opacity: .45; }
 #searchResults li { cursor: pointer; margin: 2px 0; }
 .spark { flex: 0 0 72px; background: rgba(255,255,255,.04); border-radius: 3px; }
 .visitor-row { display: flex; align-items: center; gap: 8px; }
+.visitor-row .entry-row { flex: 1; min-width: 0; }
 .visitor-thumb { width: 56px; height: 38px; object-fit: cover; border-radius: 4px;
                  background: #232a33; flex: 0 0 56px; }
 .watch-row { display: flex; align-items: center; gap: 8px; cursor: default; }
-.watch-row span { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.watch-row span { flex: 1; min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
 .watch-row .view-name { cursor: pointer; }
 .watch-row button { padding: 2px 8px; }
 .btn-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }

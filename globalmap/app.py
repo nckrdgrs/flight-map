@@ -1531,6 +1531,80 @@ def icon_coverage_settings(hist=None):
     }
 
 
+def coverage_settings(hist=None):
+    """What the coverage polar needs, with current state, so the
+    panel can distinguish history-off from a timeout or simply no
+    recorded local data. The polar reads an hourly sector rollup
+    the recorder maintains from recorded positions, so unlike
+    icon coverage the per-class recording toggles DO matter here:
+    with both off, no positions are recorded and the polar stays
+    empty even though history itself is on."""
+    base = icon_coverage_settings(hist)
+    receiver_set = RECEIVER_LAT is not None and RECEIVER_LON is not None
+    base.update({
+        "available": bool(base["available"] and receiver_set),
+        "receiver_position_set": receiver_set,
+        "required": base["required"] + [
+            "READSB_LAT/READSB_LON set to the antenna position "
+            "(not 0,0) in .env",
+            "HISTORY_MILITARY_ENABLE and/or "
+            "HISTORY_OTHER_ENABLE=true so positions are recorded "
+            "(both default true)",
+        ],
+    })
+    return base
+
+
+def _export_cell(value):
+    """One export cell: upstream typecodes are untrusted strings
+    (a feed can send t="=2+5" or embed tabs/newlines), so strip
+    control characters and defuse spreadsheet formulas the same
+    way the aircraft/history CSV exports do (_csv_safe)."""
+    text = "".join(ch for ch in str(value if value is not None
+                                      else "")
+                   if ch >= " " and ch != "\x7f")
+    if text.lstrip(" \t\r")[:1] in ("=", "+", "-", "@"):
+        text = "'" + text
+    return text
+
+
+def icon_coverage_export(data, fmt, days):
+    """(body, content_type, filename) for the missing-icons
+    download. Sightings are the ledger's lifetime visit count
+    for types last seen inside the window (see icon_coverage),
+    and the TXT header says so; CSV stays machine-clean."""
+    rows = (data or {}).get("missing") or []
+    if fmt == "txt":
+        lines = ["# typecodes last seen in the last %g days "
+                 "without an exact icon" % days,
+                 "# sightings = lifetime visits in the seen_types "
+                 "ledger (source: %s)"
+                 % _export_cell((data or {}).get("source")
+                                or "live-only"),
+                 "# typecode\tsightings\tlast_seen\t"
+                 "resolution\tcurrent_icon"]
+        for m in rows:
+            lines.append("%s\t%s\t%s\t%s\t%s.svg" % (
+                _export_cell(m.get("t", "")),
+                _export_cell(m.get("count", "")),
+                _iso_ts(m.get("last_seen")),
+                _export_cell(m.get("resolution", "")),
+                _export_cell(m.get("icon", ""))))
+        return ("\n".join(lines) + "\n",
+                "text/plain; charset=utf-8", "missing-icons.txt")
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["typecode", "sightings", "last_seen",
+                     "resolution", "current_icon"])
+    for m in rows:
+        writer.writerow([_export_cell(m.get("t", "")),
+                         _export_cell(m.get("count", "")),
+                         _iso_ts(m.get("last_seen")),
+                         _export_cell(m.get("resolution", "")),
+                         _export_cell("%s.svg" % m.get("icon", ""))])
+    return buf.getvalue(), "text/csv", "missing-icons.csv"
+
+
 class History:
     def __init__(self, path, enabled=True):
         self.enabled = False
@@ -1542,6 +1616,8 @@ class History:
         self._rows_cache = (0, 0.0)
         self._conn = None
         self._read_local = threading.local()
+        self._coverage_build_lock = threading.Lock()
+        self._coverage_backfill_thread = None
         if not enabled:
             self.error = "disabled"
             return
@@ -1613,6 +1689,27 @@ class History:
                 " ON positions(source, ts)",
                 "CREATE INDEX IF NOT EXISTS idx_seen_last"
                 " ON seen_aircraft(last_ts)",
+                # Hourly coverage sector rollup: one row per
+                # (hour, origin, source, 10-degree sector) with
+                # max range + report count, built incrementally
+                # from positions by rowid watermark (see
+                # build_coverage_rollup). The polar used to scan
+                # positions directly -- COUNT + rowid-stride
+                # SELECT over up to 180 days (compare) plus a
+                # GROUP BY source over all sources, each row a
+                # table lookup for lat/lon -- which routinely
+                # blew the browser's 20 s fetch timeout at global
+                # recording scale, exactly like icon coverage did.
+                "CREATE TABLE IF NOT EXISTS coverage_rollup ("
+                " hour INTEGER, origin TEXT, source TEXT,"
+                " sector INTEGER, max_nm REAL, reports INTEGER,"
+                " PRIMARY KEY (hour, origin, source, sector))",
+                "CREATE TABLE IF NOT EXISTS coverage_rollup_meta ("
+                " origin TEXT PRIMARY KEY, lat REAL, lon REAL,"
+                " watermark INTEGER DEFAULT 0, updated_ts REAL)",
+                "CREATE INDEX IF NOT EXISTS idx_cov_rollup_origin"
+                " ON coverage_rollup(origin, hour, source, sector,"
+                " max_nm, reports)",
             ):
                 self._conn.execute(ddl)
             self._conn.execute(
@@ -1748,6 +1845,12 @@ class History:
                 self._conn.execute(
                     "DELETE FROM %s WHERE ts < ?" % table,
                     (now - days * 86400,))
+            # Sector rollup outlives raw retention (that is its
+            # point for previous-period polars); 400 days covers
+            # the UI's 90-day period + compare with headroom.
+            self._conn.execute(
+                "DELETE FROM coverage_rollup WHERE hour < ?",
+                (now - 400 * 86400,))
             self._conn.commit()
             self._conn.execute("PRAGMA optimize")
         return deleted
@@ -2260,50 +2363,195 @@ class History:
                 "days": agg[2] if agg and agg[0] is not None else None}
 
     # ---- coverage / rhythm / corridors / icon coverage ----
+    @staticmethod
+    def _coverage_origin_key(rlat, rlon):
+        return "%.5f,%.5f" % (rlat, rlon)
+
+    def _ensure_coverage_origin(self, rlat, rlon):
+        """Meta row for one polar origin (receiver position).
+        Keyed by coordinates: moving the antenna in .env starts a
+        fresh rollup for the new position instead of silently
+        mixing sectors computed from the old one."""
+        key = self._coverage_origin_key(rlat, rlon)
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO coverage_rollup_meta"
+                " VALUES (?,?,?,0,?)", (key, rlat, rlon, time.time()))
+            self._conn.commit()
+        return key
+
+    def _ensure_receiver_coverage_origins(self):
+        for rcv in receivers_list():
+            if _valid_lat_lon(rcv.get("lat"), rcv.get("lon")):
+                self._ensure_coverage_origin(rcv["lat"], rcv["lon"])
+
+    def _coverage_pending_rows(self, origin):
+        row = self._reader().execute(
+            "SELECT watermark FROM coverage_rollup_meta"
+            " WHERE origin=?", (origin,)).fetchone()
+        if row is None:
+            return 0
+        max_rowid = self._reader().execute(
+            "SELECT COALESCE(MAX(rowid),0) FROM positions"
+        ).fetchone()[0]
+        return max(0, max_rowid - (row[0] or 0))
+
+    def build_coverage_rollup(self, max_rows=200000, now=None):
+        """Fold recorded positions into the hourly sector rollup,
+        by rowid watermark per origin. Chunked and resumable:
+        legacy history backfills over successive calls, new rows
+        fold in as the recorder calls this, and the polar request
+        path never scans positions. Returns rows processed; 0
+        when another builder already holds the lock."""
+        if not self.enabled:
+            return 0
+        if not self._coverage_build_lock.acquire(blocking=False):
+            return 0
+        try:
+            self._ensure_receiver_coverage_origins()
+            origins = self._reader().execute(
+                "SELECT origin, lat, lon, watermark"
+                " FROM coverage_rollup_meta").fetchall()
+            budget = max(0, int(max_rows))
+            processed = 0
+            for origin, rlat, rlon, watermark in origins:
+                if budget <= 0:
+                    break
+                if not _valid_lat_lon(rlat, rlon):
+                    continue
+                while budget > 0:
+                    chunk = min(budget, 50000)
+                    rows = self._reader().execute(
+                        "SELECT rowid, ts, lat, lon, source"
+                        " FROM positions WHERE rowid>?"
+                        " ORDER BY rowid LIMIT ?",
+                        (watermark or 0, chunk)).fetchall()
+                    if not rows:
+                        # Tail rows pruned before folding: jump the
+                        # watermark so pending does not stick >0.
+                        max_rowid = self._reader().execute(
+                            "SELECT COALESCE(MAX(rowid),0)"
+                            " FROM positions").fetchone()[0]
+                        if max_rowid > (watermark or 0):
+                            with self._lock:
+                                self._conn.execute(
+                                    "UPDATE coverage_rollup_meta"
+                                    " SET watermark=?, updated_ts=?"
+                                    " WHERE origin=?",
+                                    (max_rowid, time.time(), origin))
+                                self._conn.commit()
+                        break
+                    agg = {}
+                    for _rowid, ts, lat, lon, source in rows:
+                        if not _finite_number(ts) or \
+                                not _valid_lat_lon(lat, lon):
+                            continue
+                        hour = int(ts // 3600) * 3600
+                        sector = int(bearing_deg(rlat, rlon, lat, lon)
+                                     / 10) % 36
+                        key = (hour, source or "", sector)
+                        d = haversine_nm(rlat, rlon, lat, lon)
+                        cur = agg.get(key)
+                        if cur is None:
+                            agg[key] = [d, 1]
+                        else:
+                            if d > cur[0]:
+                                cur[0] = d
+                            cur[1] += 1
+                    watermark = rows[-1][0]
+                    with self._lock:
+                        self._conn.executemany(
+                            "INSERT INTO coverage_rollup"
+                            " VALUES (?,?,?,?,?,?)"
+                            " ON CONFLICT(hour,origin,source,sector)"
+                            " DO UPDATE SET"
+                            " max_nm=MAX(max_nm,excluded.max_nm),"
+                            " reports=reports+excluded.reports",
+                            [(hour, origin, source, sector,
+                              round(max_nm, 1), reports)
+                             for (hour, source, sector),
+                             (max_nm, reports) in agg.items()])
+                        self._conn.execute(
+                            "UPDATE coverage_rollup_meta"
+                            " SET watermark=?, updated_ts=?"
+                            " WHERE origin=?",
+                            (watermark, time.time(), origin))
+                        self._conn.commit()
+                    processed += len(rows)
+                    budget -= len(rows)
+                    if len(rows) < chunk:
+                        break
+            return processed
+        finally:
+            self._coverage_build_lock.release()
+
+    def _ensure_coverage_rollup(self, rlat, rlon):
+        """Origin + freshness status for one polar read. A small
+        backlog folds synchronously (bounded, well under the
+        browser timeout); a large legacy backlog backfills in a
+        background thread and the polar serves what is folded so
+        far, flagged backfill_pending, instead of timing out."""
+        origin = self._ensure_coverage_origin(rlat, rlon)
+        pending = self._coverage_pending_rows(origin)
+        if 0 < pending <= 200000:
+            self.build_coverage_rollup(max_rows=pending)
+            pending = self._coverage_pending_rows(origin)
+        if pending > 0:
+            thread = self._coverage_backfill_thread
+            if thread is None or not thread.is_alive():
+                def _backfill():
+                    while self._coverage_pending_rows(origin) > 0:
+                        if not self.build_coverage_rollup(
+                                max_rows=200000):
+                            time.sleep(0.2)
+                        else:
+                            # Yield between chunks so recording
+                            # and map polls are not starved.
+                            time.sleep(0.05)
+                self._coverage_backfill_thread = threading.Thread(
+                    target=_backfill, name="coverage-backfill",
+                    daemon=True)
+                self._coverage_backfill_thread.start()
+        row = self._reader().execute(
+            "SELECT updated_ts FROM coverage_rollup_meta"
+            " WHERE origin=?", (origin,)).fetchone()
+        return {"origin": origin, "pending_rows": pending,
+                "backfill_pending": pending > 0,
+                "updated_ts": row[0] if row else None}
+
     def _coverage_window(self, rlat, rlon, source, frm, to,
-                         sectors=36):
-        """One polar window [frm, to). source=None means every
-        recorded source (positions attributed to aggregators are
-        plotted relative to the receiver -- that is where traffic
-        was seen from, not receiver coverage; the UI labels it)."""
+                         sectors=36, origin=None):
+        """One polar window [frm, to) from the hourly sector
+        rollup. source=None means every recorded source
+        (positions attributed to aggregators are plotted relative
+        to the receiver -- that is where traffic was seen from,
+        not receiver coverage; the UI labels it). Hourly buckets:
+        the partial hours at both window edges count whole, so
+        current/previous windows can share up to an hour at the
+        boundary -- exact max range and counts otherwise, no
+        sampling/truncation."""
         out = [{"bearing_deg": round(i * 360 / sectors, 1),
                 "max_nm": 0.0, "count": 0} for i in range(sectors)]
         points = 0
         max_nm = 0.0
-        truncated = False
-        if self.enabled and rlat is not None:
-            conn = self._reader()
-            where = "ts>=? AND ts<? AND lat IS NOT NULL" \
-                    " AND lon IS NOT NULL"
-            params = [frm, to]
+        if self.enabled and rlat is not None and origin:
+            where = "origin=? AND hour>=? AND hour<?"
+            params = [origin, int(frm // 3600) * 3600, to]
             if source is not None:
                 where += " AND source=?"
                 params.append(source)
-            total = conn.execute(
-                "SELECT COUNT(*) FROM positions WHERE " + where,
-                params).fetchone()[0]
-            # Stride-sample the whole window instead of silently
-            # keeping only the newest rows (which dropped the
-            # old/far coverage this plot exists to show). Cap is
-            # per window; a comparison reads two windows.
-            cap = 200000
-            stride = max(1, -(-total // cap))
-            truncated = stride > 1
-            rows = conn.execute(
-                "SELECT lat,lon FROM positions WHERE " + where
-                + " AND rowid % ? = 0 LIMIT ?",
-                params + [stride, cap]).fetchall()
-            for lat, lon in rows:
-                d = haversine_nm(rlat, rlon, lat, lon)
-                idx = int(bearing_deg(rlat, rlon, lat, lon)
-                          / (360 / sectors)) % sectors
-                out[idx]["count"] += 1
-                if d > out[idx]["max_nm"]:
-                    out[idx]["max_nm"] = round(d, 1)
-                max_nm = max(max_nm, d)
-                points += 1
+            for sector36, sec_max, reports in self._reader().execute(
+                    "SELECT sector, MAX(max_nm), SUM(reports)"
+                    " FROM coverage_rollup WHERE " + where
+                    + " GROUP BY sector", params):
+                idx = int(sector36 * sectors / 36) % sectors
+                out[idx]["count"] += reports or 0
+                if sec_max and sec_max > out[idx]["max_nm"]:
+                    out[idx]["max_nm"] = round(sec_max, 1)
+                max_nm = max(max_nm, sec_max or 0)
+                points += reports or 0
         return {"sectors": out, "max_nm": round(max_nm, 1),
-                "points": points, "truncated": truncated,
+                "points": points, "truncated": False,
                 "from": frm, "to": to}
 
     def coverage(self, rlat, rlon, source="local", days=30,
@@ -2319,8 +2567,14 @@ class History:
         neighbours) are listed in `dead_sectors`."""
         now = time.time() if now is None else now
         span = days * 86400
+        rollup = None
+        origin = None
+        if self.enabled and _valid_lat_lon(rlat, rlon):
+            rollup = self._ensure_coverage_rollup(rlat, rlon)
+            origin = rollup["origin"]
         cur = self._coverage_window(rlat, rlon, source,
-                                    now - span, now, sectors)
+                                    now - span, now, sectors,
+                                    origin=origin)
         result = {"sectors": cur["sectors"],
                   "max_nm": cur["max_nm"], "points": cur["points"],
                   "days": days, "source": source,
@@ -2331,7 +2585,7 @@ class History:
         if compare:
             previous = self._coverage_window(
                 rlat, rlon, source, now - 2 * span, now - span,
-                sectors)
+                sectors, origin=origin)
             for sec, prev in zip(result["sectors"],
                                  previous["sectors"]):
                 sec["prev_max_nm"] = prev["max_nm"]
@@ -2349,21 +2603,30 @@ class History:
         result["dead_sectors"] = dead_sectors(
             result["sectors"],
             previous["sectors"] if previous else None)
+        result["rollup"] = rollup
+        result["settings"] = coverage_settings(self)
         return result
 
     def coverage_sources(self, days=14, now=None):
         """Sources with recorded positions in the window, with
         counts -- drives the per-source polar selector. Only
         sources actually in history are offered; a source with no
-        rows is absent, never shown as a flat zero polar."""
-        if not self.enabled:
+        rows is absent, never shown as a flat zero polar. Read
+        from the sector rollup (primary receiver origin): the
+        old GROUP BY over positions scanned every recorded
+        report from every source in the window."""
+        if not self.enabled or not _valid_lat_lon(RECEIVER_LAT,
+                                                  RECEIVER_LON):
             return []
         now = time.time() if now is None else now
+        origin = self._ensure_coverage_rollup(
+            RECEIVER_LAT, RECEIVER_LON)["origin"]
         rows = self._reader().execute(
-            "SELECT source, COUNT(*) FROM positions WHERE ts>=?"
-            " AND lat IS NOT NULL AND lon IS NOT NULL"
-            " GROUP BY source ORDER BY 2 DESC",
-            (now - days * 86400,)).fetchall()
+            "SELECT source, SUM(reports) FROM coverage_rollup"
+            " WHERE origin=? AND hour>=? GROUP BY source"
+            " ORDER BY 2 DESC",
+            (origin, int((now - days * 86400) // 3600) * 3600)
+        ).fetchall()
         return [{"source": src or "", "points": n}
                 for src, n in rows if src]
 
@@ -2450,19 +2713,32 @@ class History:
         return {"edges": out_edges, "cells": cells,
                 "truncated": truncated}
 
-    def icon_coverage(self, days=7):
+    def icon_coverage(self, days=7, limit=500):
         """Typecodes seen recently by icon resolution (item 15):
-        exact file (user or bundled) = covered; family/make alias
-        only (cessna.svg for C172) = family_only; neither =
-        missing (falls back to the ? icon). `missing` keeps its
-        old meaning of "no exact icon" for older clients -- it is
-        family_only + fallback merged, each entry tagged with
-        `resolution` and the `icon` it currently resolves to.
-        Known-type totals (the 276 designators in TYPE_CATEGORY)
-        ride along so the panel can say how much of the known
-        fleet still lacks an exact icon."""
+        exact file (user or bundled) or an explicit icons.json
+        mapping = covered; family/make alias only (cessna.svg for
+        C172) = family_only; neither = missing (falls back to the
+        ? icon). `missing` keeps its old meaning of "no exact
+        icon" for older clients -- it is family_only + fallback
+        merged, each entry tagged with `resolution` and the
+        `icon` it currently resolves to. Known-type totals (the
+        276 designators in TYPE_CATEGORY) ride along so the panel
+        can say how much of the known fleet still lacks an exact
+        icon.
+
+        Window semantics: a type is listed when its ledger
+        last_ts is inside the window, but `count` is the ledger's
+        LIFETIME sightings (visits separated by >900 s), not a
+        windowed count -- the ledger keeps no per-day buckets, so
+        a true in-window count is not available from it. The
+        panel/export label it as such. Lists are capped at
+        `limit` entries (totals ride along) so a feed emitting
+        garbage typecodes cannot make the 60 s panel refresh
+        carry an unbounded payload; the export passes limit=None.
+        """
         manifest = icons_manifest()
         types_map = manifest["types"]
+        mapped = set(manifest.get("mapped_types") or [])
         buckets = {"exact": {}, "family": {}, "fallback": {}}
         unknown = 0
 
@@ -2474,18 +2750,25 @@ class History:
                 icon = "fallback"
             if icon == "fallback":
                 return "fallback", icon
-            if icon == typ.lower():
+            if icon == typ.lower() or typ in mapped:
+                # An icons.json mapping to a differently-named
+                # file is an exact, deliberate cover, not a
+                # family alias.
                 return "exact", icon
             return "family", icon
 
         def note(typ, n, last):
+            if not typ:
+                return
             bucket, icon = bucket_for(typ)
             entry = buckets[bucket].setdefault(
-                typ, {"t": typ, "count": 0, "last_seen": last,
+                typ, {"t": typ, "count": 0, "last_seen": None,
                       "resolution": bucket, "icon": icon})
-            entry["count"] += n
-            entry["last_seen"] = max(entry["last_seen"] or 0,
-                                     last or 0)
+            if _finite_number(n):
+                entry["count"] += n
+            if _finite_number(last):
+                entry["last_seen"] = max(entry["last_seen"] or 0,
+                                          last)
 
         source = "live-only"
         if self.enabled:
@@ -2498,12 +2781,20 @@ class History:
             # defeats the indexes) and routinely blew the browser's
             # 20 s fetch timeout -- the panel sat on "unavailable
             # ... signal is aborted" while history was fine.
-            rows = self._reader().execute(
-                "SELECT UPPER(type), SUM(sightings), MAX(last_ts)"
-                " FROM seen_types WHERE last_ts>=?"
-                " GROUP BY UPPER(type)", (since,)).fetchall()
-            if rows:
+            # The positions fallback is only for a ledger that has
+            # NEVER populated (legacy DB): keying it on "no ledger
+            # rows inside the window" resurrected the slow scan
+            # whenever nothing had been seen recently (feeder down
+            # for a week), which is exactly when the panel must
+            # still answer fast.
+            ledger_rows = self._reader().execute(
+                "SELECT COUNT(*) FROM seen_types").fetchone()[0]
+            if ledger_rows:
                 source = "seen_types"
+                rows = self._reader().execute(
+                    "SELECT UPPER(type), SUM(sightings), MAX(last_ts)"
+                    " FROM seen_types WHERE last_ts>=?"
+                    " GROUP BY UPPER(type)", (since,)).fetchall()
                 for typ, n, last in rows:
                     if typ:
                         note(typ, n or 0, last)
@@ -2514,7 +2805,8 @@ class History:
             else:
                 # Legacy DB: positions recorded before seen_types
                 # existed (or note_seen never ran). Slow path, but
-                # only until the ledger populates.
+                # only until the ledger populates. Counts here are
+                # recorded reports in the window, not visits.
                 rows = self._reader().execute(
                     "SELECT UPPER(type), COUNT(*), MAX(ts)"
                     " FROM positions WHERE ts>=?"
@@ -2534,17 +2826,23 @@ class History:
             seen.update(bucket)
         for rec in live:
             typ = rec.get("t")
+            if not isinstance(typ, str):
+                continue
+            typ = typ.strip().upper()
             # Only types history has not recorded: adding live
             # aircraft on top of their own recorded reports
             # double-counted every currently-visible type.
-            if isinstance(typ, str) and typ and \
-                    typ.upper() not in seen:
-                note(typ.upper(), 1, rec["_pos_time"])
-                seen.add(typ.upper())
+            # _pos_time is producer-guaranteed, but a missing/NaN
+            # one must not 502 the panel or emit invalid JSON.
+            if typ and typ not in seen:
+                note(typ, 1, rec.get("_pos_time"))
+                seen.add(typ)
         by_count = lambda entries: sorted(  # noqa: E731
             entries, key=lambda e: (-e["count"], e["t"]))
-        family_only = by_count(buckets["family"].values())
-        fallback = by_count(buckets["fallback"].values())
+        family_all = by_count(buckets["family"].values())
+        fallback_all = by_count(buckets["fallback"].values())
+        missing_all = by_count(family_all + fallback_all)
+        cap = None if limit is None else max(1, int(limit))
         known = {"total": len(TYPE_CATEGORY), "exact": 0,
                  "family_only": [], "fallback": []}
         for typ in sorted(TYPE_CATEGORY):
@@ -2555,9 +2853,16 @@ class History:
                 known["family_only"].append(typ)
             else:
                 known["fallback"].append(typ)
-        return {"missing": by_count(family_only + fallback),
-                "family_only": family_only,
-                "fallback": fallback,
+        return {"missing": missing_all[:cap],
+                "missing_total": len(missing_all),
+                "family_only": family_all[:cap],
+                "family_total": len(family_all),
+                "fallback": fallback_all[:cap],
+                "fallback_total": len(fallback_all),
+                "truncated": cap is not None and (
+                    len(missing_all) > cap
+                    or len(family_all) > cap
+                    or len(fallback_all) > cap),
                 "covered_count": len(buckets["exact"]),
                 "known_types": known,
                 "unknown_type_count": unknown, "days": days,
@@ -3979,6 +4284,14 @@ def recorder():
         if hist_on and now - last_sample >= 60:
             last_sample = now
             try:
+                # Keep the coverage sector rollup fresh (and a
+                # legacy backfill progressing) without a browser
+                # open; bounded per minute, resumable by watermark.
+                history.build_coverage_rollup(max_rows=100000)
+            except Exception as exc:
+                print("coverage rollup failed: %s" % exc,
+                      flush=True)
+            try:
                 st = stats()
                 history.sample(status, st["messages_rate"],
                                st["local_count"], st["tracked"],
@@ -5231,7 +5544,12 @@ def icons_manifest(custom_dir=None):
     custom_set = set(custom)
     bundled = _custom_icon_names(BUILTIN_ICONS_DIR)
     bundled_set = set(bundled)
-    typecodes = sorted(set(TYPE_CATEGORY) |
+    type_map = _custom_type_map(custom_dir)
+    # icons.json keys are designators too: a mapping for an
+    # unlisted type (QQQQ -> myplane) otherwise never entered
+    # `types`, so the map and coverage both showed fallback
+    # despite the user's explicit mapping.
+    typecodes = sorted(set(TYPE_CATEGORY) | set(type_map) |
                        {n.upper() for n in custom + bundled
                         if n not in ICON_CATEGORIES})
     # Resolution per the docstring above: every user source
@@ -5242,7 +5560,6 @@ def icons_manifest(custom_dir=None):
     for family, codes in ICON_PACK_ALIASES.items():
         for code in codes.split():
             alias_for.setdefault(code, family)
-    type_map = _custom_type_map(custom_dir)
     types = {}
     for t in typecodes:
         low = t.lower()
@@ -5274,6 +5591,12 @@ def icons_manifest(custom_dir=None):
             sizes[t.lower()] = ICON_SIZES.get(cat, 28)
     return {"categories": ICON_CATEGORIES, "sizes": sizes,
             "typecodes": typecodes, "types": types,
+            # Types an icons.json mapping deliberately covers
+            # (icon coverage counts these exact, not family).
+            "mapped_types": sorted(
+                t for t in typecodes
+                if type_map.get(t) and type_map[t] == types[t]
+                and types[t] != "fallback"),
             "classes": dict(TYPE_CATEGORY),
             "custom": custom,
             "bundled": bundled,
@@ -5792,6 +6115,16 @@ def overhead_passes(now=None):
             RECEIVER_LAT, RECEIVER_LON)
         if closest is None or eta > 3600:
             continue
+        # eta is measured from the position's own timestamp, not
+        # from now: a 60 s-old position with eta 30 s has already
+        # passed closest approach, and stamping eta_ts = now + eta
+        # showed it a minute late as still upcoming.
+        pos_ts = rec.get("_pos_time")
+        pos_ts = pos_ts if _finite_number(pos_ts) else now
+        eta_ts = pos_ts + eta
+        if eta_ts < now:
+            continue
+        eta = eta_ts - now
         entry = {"hex": rec["hex"], "flight": flight,
                  "t": rec.get("t", ""), "military": military,
                  "watchlist": watched,
@@ -5800,8 +6133,8 @@ def overhead_passes(now=None):
                  "closest_nm": round(closest, 1), "eta_s": round(eta),
                  "lat": rec["lat"], "lon": rec["lon"],
                  "alt_baro": rec.get("alt_baro"), "gs": rec.get("gs"),
-                 "ts": rec.get("_pos_time") or now,
-                 "eta_ts": now + eta}
+                 "ts": pos_ts,
+                 "eta_ts": eta_ts}
         out.append(entry)
         if PASS_ALERT_ENABLE and alert_rule_enabled("overhead-pass") \
                 and not alert_muted(rec["hex"], "overhead-pass",
@@ -6964,12 +7297,12 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             self.send_body(INDEX.read_bytes(), "text/html; charset=utf-8")
         elif path == "/style.css":
-            # Same caching as the icon assets: an hour is short
-            # enough that a rebuild's new CSS lands promptly, and
-            # hard-refresh bypasses it entirely.
+            # no-cache: index.html is served uncached, so a
+            # rebuild's new HTML must not pair with up to an
+            # hour of stale CSS from the same URL.
             self.send_body(STYLE.read_bytes(),
                            "text/css; charset=utf-8", 200,
-                           {"Cache-Control": "public, max-age=3600"})
+                           {"Cache-Control": "no-cache"})
         elif path == "/api/health":
             with lock:
                 body = {"ok": True, "tracked": len(aircraft),
@@ -7145,6 +7478,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"receiver": name, "sectors": [],
                                 "dead_sectors": [],
                                 "available_sources": [],
+                                "settings": coverage_settings(history),
                                 "error": "history disabled"})
             else:
                 data = history.coverage(
@@ -7212,40 +7546,16 @@ class Handler(BaseHTTPRequestHandler):
             fmt = qs.get("format", ["csv"])[0].lower()
             if fmt not in ("csv", "txt"):
                 raise ValueError("format")
-            data = history.icon_coverage(days) if history \
-                else {"missing": []}
-            rows = data.get("missing") or []
-            if fmt == "txt":
-                lines = ["# typecodes seen in the last %g days "
-                         "without an exact icon" % days,
-                         "# typecode\tsightings\tlast_seen\t"
-                         "resolution\tcurrent_icon"]
-                for m in rows:
-                    lines.append("%s\t%s\t%s\t%s\t%s.svg" % (
-                        m.get("t", ""), m.get("count", ""),
-                        _iso_ts(m.get("last_seen")),
-                        m.get("resolution", ""), m.get("icon", "")))
-                self.send_body("\n".join(lines) + "\n",
-                               "text/plain; charset=utf-8", 200,
-                               {"Content-Disposition":
-                                "attachment; "
-                                "filename=missing-icons.txt"})
-            else:
-                buf = io.StringIO()
-                writer = csv.writer(buf)
-                writer.writerow(["typecode", "sightings",
-                                 "last_seen", "resolution",
-                                 "current_icon"])
-                for m in rows:
-                    writer.writerow([m.get("t", ""),
-                                     m.get("count", ""),
-                                     _iso_ts(m.get("last_seen")),
-                                     m.get("resolution", ""),
-                                     "%s.svg" % m.get("icon", "")])
-                self.send_body(buf.getvalue(), "text/csv", 200,
-                               {"Content-Disposition":
-                                "attachment; "
-                                "filename=missing-icons.csv"})
+            # Export is the full tracked list, not the panel's
+            # capped payload.
+            data = history.icon_coverage(days, limit=None) \
+                if history else {"missing": [],
+                                 "source": "live-only"}
+            body, ctype, filename = icon_coverage_export(
+                data, fmt, days)
+            self.send_body(body, ctype, 200,
+                           {"Content-Disposition":
+                            "attachment; filename=" + filename})
         elif path == "/api/plane-alert":
             self.send_json(plane_alert.status() if plane_alert else
                            {"enabled": PLANE_ALERT_ENABLE, "count": 0,

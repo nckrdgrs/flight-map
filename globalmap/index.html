@@ -822,9 +822,8 @@ function setMenuOpen(which, open, persist) {
     $("rail" + (other === "filters" ? "Filters" : "Layers"))
       .setAttribute("aria-expanded", "false");
   }
-  if (which === "filters" && open &&
-      !Object.keys(paCategories).length)
-    refreshPlaneAlertStatus();  // server list may have landed since load
+  if (which === "filters" && open)
+    refreshPlaneAlertStatus();  // categories/counts may have landed since load
   panel.classList.toggle("open", !!open);
   panel.setAttribute("aria-hidden", open ? "false" : "true");
   if (btn) btn.setAttribute("aria-expanded", open ? "true" : "false");
@@ -1915,8 +1914,16 @@ function toggleClass(id) {
   if (classOff.has(id)) classOff.delete(id); else classOff.add(id);
   syncClassFilterUI(); applyFilters(); saveState();
 }
+let paCatSignature = null;
 function buildPaCatFilters() {
   const wrap = $("paCatFilters");
+  /* Status refreshes land every 60 s; rebuilding identical
+     category rows reset the scroll-box position and dropped
+     keyboard focus mid-interaction. */
+  const signature = JSON.stringify(paCategories);
+  if (signature === paCatSignature &&
+      Object.keys(paCatBoxes).length) { syncClassFilterUI(); return; }
+  paCatSignature = signature;
   wrap.innerHTML = "";
   for (const k of Object.keys(paCatBoxes)) delete paCatBoxes[k];
   const cats = Object.keys(paCategories).sort((a, b) => a.localeCompare(b));
@@ -2959,12 +2966,6 @@ async function toggleStar(ac) {
   }
 }
 let detailRoute = null;   // {hex, route, ac, sect} for progress/ETA
-function fmtDateTime(epoch) {
-  if (typeof epoch !== "number" || !isFinite(epoch)) return "—";
-  return new Date(epoch * 1000).toLocaleString([], {
-    month: "short", day: "numeric",
-    hour: "2-digit", minute: "2-digit"});
-}
 function renderRouteProgress() {
   const dr = detailRoute;
   if (!dr || !dr.sect || !dr.sect.isConnected ||
@@ -3390,10 +3391,11 @@ function localSearch(q) {
              kind: ["exact", "prefix", "contains"][x.kind]},
      local: true}));
 }
+const SEARCH_RENDER_CAP = 50;
 function renderSearchResults(results, note) {
   const ul = $("searchResults");
   ul.innerHTML = "";
-  for (const ac of results.slice(0, 20)) {
+  for (const ac of results.slice(0, SEARCH_RENDER_CAP)) {
     const bits = [labelFor(ac), String(ac.hex || "").toUpperCase()];
     if (ac.r) bits.push(ac.r);
     if (ac.t) bits.push(ac.t);
@@ -3455,7 +3457,9 @@ async function doSearch() {
     const total = typeof data.total === "number" ? data.total : merged.length;
     const note = total + " match" + (total === 1 ? "" : "es") +
       " among all tracked aircraft" +
-      (data.truncated ? " (showing first " + merged.length + ")" : "") +
+      ((data.truncated || merged.length > SEARCH_RENDER_CAP)
+        ? " (showing first " +
+          Math.min(SEARCH_RENDER_CAP, merged.length) + ")" : "") +
       (merged.length > 1 && !merged.some(ac => ac.match && ac.match.kind === "exact")
         ? " — click one to pan to it" : "");
     renderSearchResults(merged, note);
@@ -3480,11 +3484,13 @@ $("searchBox").addEventListener("keydown", ev => { if (ev.key === "Enter") doSea
 
 function updateNearest() {
   const ul = $("nearestList");
+  if (!sectionOpen("nearestSection")) return;
   if (!receiver) { ul.innerHTML = '<li class="muted">receiver position unknown</li>'; return; }
   const rows = [...entries.values()]
     .filter(e => e.passes)
     .map(e => ({ac: e.ac, nm: haversineNm(receiver.lat, receiver.lon, e.ac.lat, e.ac.lon)}))
     .sort((a, b) => a.nm - b.nm).slice(0, 10);
+  const top = ul.scrollTop;
   ul.innerHTML = rows.length ? "" : '<li class="muted">none in view</li>';
   for (const r of rows) {
     const li = document.createElement("li");
@@ -3495,6 +3501,7 @@ function updateNearest() {
     li.addEventListener("click", () => findAndFollow(r.ac));
     ul.appendChild(li);
   }
+  if (top) ul.scrollTop = top;
 }
 
 /* ---------- receiver & range rings ---------- */
@@ -3749,6 +3756,7 @@ async function refreshAlerts() {
     const data = await getJSON("/api/alerts");
     const ul = $("alertsList");
     const alerts = data.alerts || [];
+    const top = ul.scrollTop;
     ul.innerHTML = alerts.length ? "" : '<li class="muted">no alerts</li>';
     for (const a of alerts.slice(0, 30)) {
       const li = document.createElement("li");
@@ -3775,6 +3783,8 @@ async function refreshAlerts() {
       });
       ul.appendChild(li);
     }
+    showingRow(ul, Math.min(30, alerts.length), alerts.length);
+    if (top) ul.scrollTop = top;
   } catch (e) { $("alertsList").innerHTML = '<li class="muted">alerts unavailable</li>'; }
 }
 
@@ -4348,9 +4358,18 @@ function listItem(text, onClick, cls) {
 function fmtDateTime(epoch) {
   if (typeof epoch !== "number" || !isFinite(epoch) || epoch <= 0)
     return "";
-  return new Date(epoch * 1000).toLocaleString([], {
-    month: "short", day: "numeric", hour: "2-digit",
-    minute: "2-digit", second: "2-digit"});
+  const d = new Date(epoch * 1000);
+  // A finite-but-absurd epoch (corrupt DB row) is an Invalid
+  // Date: toLocaleString would print "Invalid Date" and the
+  // entryItem title's toISOString() would throw, killing the
+  // whole list refresh. Year only when it is not this year
+  // (visitor log keeps 365 days).
+  if (!isFinite(d.getTime())) return "";
+  const opts = {month: "short", day: "numeric", hour: "2-digit",
+    minute: "2-digit", second: "2-digit"};
+  if (d.getFullYear() !== new Date().getFullYear())
+    opts.year = "numeric";
+  return d.toLocaleString([], opts);
 }
 /* Analysis entry: bold primary line, muted detail line, and the
    entry's own timestamp on a third line (title = full ISO). */
@@ -4374,6 +4393,22 @@ function entryItem(main, sub, epoch, onClick, cls) {
   }
   if (onClick) li.addEventListener("click", onClick);
   return li;
+}
+
+/* "showing X of Y" row for capped lists: a silent slice made
+   counts in headers disagree with the rows actually shown. */
+function showingRow(ul, shown, total) {
+  if (typeof total === "number" && total > shown)
+    ul.appendChild(listItem(
+      "showing " + shown + " of " + total, null, "muted"));
+}
+/* Rebuilding a scroll-box list (60 s analysis refresh, 5 s
+   nearest/plane-alert) must not yank a scrolled reader back to
+   the top: capture scrollTop before the rebuild, restore after. */
+function keepScroll(ul, rebuild) {
+  const top = ul ? ul.scrollTop : 0;
+  rebuild();
+  if (ul && top) ul.scrollTop = top;
 }
 
 /* dynamic source filter boxes (extra receivers appear as sources) */
@@ -4462,7 +4497,13 @@ function drawCoverage(data) {
   ctx.fillStyle = "#ff7043"; ctx.fill();
 }
 let coverageSeq = 0;
+let coverageInFlight = false;
+let coverageQueued = false;
 async function refreshCoverage() {
+  // One request at a time: overlapping refreshes (60 s interval +
+  // selector changes) used to stack slow polar queries server-side.
+  if (coverageInFlight) { coverageQueued = true; return; }
+  coverageInFlight = true;
   const seq = ++coverageSeq;
   const sel = $("receiverSelect");
   const name = sel && sel.value ? sel.value : "";
@@ -4501,8 +4542,28 @@ async function refreshCoverage() {
         .some(o => o.value === keep) ? keep : "";
     }
     const prevPts = data.previous ? data.previous.points : null;
+    const covSettings = data.settings || {};
+    const rollup = data.rollup || {};
+    if (data.error || covSettings.available === false) {
+      drawCoverage(null);
+      $("coverageNote").textContent =
+        "Coverage polar unavailable: history is OFF or the " +
+        "receiver position is not set. Required: " +
+        ((covSettings.required || []).join("; ") ||
+         "HISTORY_ENABLE=true and READSB_LAT/READSB_LON set") +
+        ". Current: HISTORY_ENABLE=" +
+        (covSettings.history_enable ? "true" : "false") +
+        ", history.db " + (covSettings.history_open ? "open" : "not open") +
+        (covSettings.history_error
+          ? " (" + covSettings.history_error + ")" : "") +
+        ", receiver position " +
+        (covSettings.receiver_position_set ? "set" : "NOT set") + ".";
+      if ($("coverageDead")) $("coverageDead").textContent = "";
+      return;
+    }
     $("coverageNote").textContent =
-      "max range by bearing (SQLite history), last " + days + " days" +
+      "max range by bearing (hourly coverage rollup), last " +
+      days + " days" +
       (data.receiver ? " \u00b7 receiver " + data.receiver : "") +
       (data.source && data.source_is_receiver === false
         ? " \u00b7 source " + data.source +
@@ -4519,7 +4580,18 @@ async function refreshCoverage() {
           "pruned by history retention, not a dead antenna" : "")
         : "") +
       (data.max_nm != null ? " \u00b7 max " + fmtNum(data.max_nm, 0) + " nm" : "") +
-      (data.truncated ? " \u00b7 sampled (very large history)" : "");
+      (data.truncated ? " \u00b7 sampled (very large history)" : "") +
+      (rollup.backfill_pending
+        ? " \u00b7 backfilling recorded history into the rollup (" +
+          Number(rollup.pending_rows || 0).toLocaleString() +
+          " rows to go) \u2014 polar fills in as it progresses"
+        : "") +
+      (data.points === 0 && !rollup.backfill_pending
+        ? " \u00b7 no recorded positions for this source yet: " +
+          "history is on, so check feed health and that " +
+          "HISTORY_MILITARY_ENABLE/HISTORY_OTHER_ENABLE record " +
+          "positions (both default true)"
+        : "");
     const dead = Array.isArray(data.dead_sectors)
       ? data.dead_sectors : [];
     $("coverageDead").textContent = dead.length
@@ -4536,8 +4608,17 @@ async function refreshCoverage() {
   } catch (e) {
     if (seq !== coverageSeq) return;
     drawCoverage(null);
-    $("coverageNote").textContent = historyOffNote(e);
+    // A timeout is not "history disabled": name what failed and
+    // what the polar needs, without claiming which is wrong.
+    $("coverageNote").textContent =
+      "Coverage polar request failed: " + e.message +
+      ". It needs HISTORY_ENABLE=true (default), READSB_LAT/" +
+      "READSB_LON set, and a writable data/globalmap " +
+      "(uid 65534); check /api/coverage and the globalmap log.";
     if ($("coverageDead")) $("coverageDead").textContent = "";
+  } finally {
+    coverageInFlight = false;
+    if (coverageQueued) { coverageQueued = false; refreshCoverage(); }
   }
 }
 function sparkline(canvas, values, color) {
@@ -4702,11 +4783,15 @@ function refreshReceiverSection() {
 }
 
 /* ----- analysis section ----- */
+let interestingSeq = 0;
 async function refreshInteresting() {
   const ul = $("interestingList");
+  const seq = ++interestingSeq;
   try {
     const data = await getJSON("/api/interesting");
+    if (seq !== interestingSeq) return;  // newer refresh won
     const items = Array.isArray(data.items) ? data.items : [];
+    const top = ul.scrollTop;
     ul.innerHTML = items.length ? "" : '<li class="muted">nothing interesting right now</li>';
     for (const it of items.slice(0, 40)) {
       const kinds = Array.isArray(it.kinds) ? it.kinds.join(", ") : "";
@@ -4726,7 +4811,12 @@ async function refreshInteresting() {
         () => gotoAircraft(it.hex, it.lat, it.lon),
         it.military ? "mil-text" : ""));
     }
-  } catch (e) { mutedNote(ul, historyOffNote(e)); }
+    showingRow(ul, Math.min(40, items.length),
+               typeof data.total === "number" ? data.total
+                                              : items.length);
+    if (top) ul.scrollTop = top;
+  } catch (e) { if (seq === interestingSeq)
+    mutedNote(ul, historyOffNote(e)); }
 }
 const visitorPhotoCache = new Map();
 async function fillVisitorPhoto(hex, img) {
@@ -4747,11 +4837,15 @@ async function fillVisitorPhoto(hex, img) {
     if (thumb && img.isConnected) img.src = thumb; else img.remove();
   } catch (e) { img.remove(); }
 }
+let visitorsSeq = 0;
 async function refreshVisitors() {
   const ul = $("visitorsList");
+  const seq = ++visitorsSeq;
   try {
     const data = await getJSON("/api/visitors?limit=50");
+    if (seq !== visitorsSeq) return;
     const items = Array.isArray(data.visitors) ? data.visitors : [];
+    const top = ul.scrollTop;
     ul.innerHTML = items.length ? "" : '<li class="muted">no rare visitors recorded</li>';
     items.slice(0, 30).forEach((v, i) => {
       const li = document.createElement("li");
@@ -4784,13 +4878,20 @@ async function refreshVisitors() {
       ul.appendChild(li);
       if (i < 20) fillVisitorPhoto(v.hex, img); else img.remove();
     });
-  } catch (e) { mutedNote(ul, historyOffNote(e)); }
+    showingRow(ul, Math.min(30, items.length), items.length);
+    if (top) ul.scrollTop = top;
+  } catch (e) { if (seq === visitorsSeq)
+    mutedNote(ul, historyOffNote(e)); }
 }
+let passesSeq = 0;
 async function refreshPasses() {
   const ul = $("passesList");
+  const seq = ++passesSeq;
   try {
     const data = await getJSON("/api/passes");
+    if (seq !== passesSeq) return;
     const items = Array.isArray(data.passes) ? data.passes : [];
+    const top = ul.scrollTop;
     ul.innerHTML = items.length ? "" : '<li class="muted">no overhead passes predicted</li>';
     for (const p of items.slice(0, 30)) {
       const eta = (typeof p.eta_s === "number") ? Math.round(p.eta_s / 60) : null;
@@ -4812,13 +4913,20 @@ async function refreshPasses() {
         () => gotoAircraft(p.hex, p.lat, p.lon),
         p.military ? "mil-text" : ""));
     }
-  } catch (e) { mutedNote(ul, historyOffNote(e)); }
+    showingRow(ul, Math.min(30, items.length), items.length);
+    if (top) ul.scrollTop = top;
+  } catch (e) { if (seq === passesSeq)
+    mutedNote(ul, historyOffNote(e)); }
 }
+let deviationsSeq = 0;
 async function refreshDeviations() {
   const ul = $("deviationsList");
+  const seq = ++deviationsSeq;
   try {
     const data = await getJSON("/api/deviations");
+    if (seq !== deviationsSeq) return;
     const items = Array.isArray(data.items) ? data.items : [];
+    const top = ul.scrollTop;
     ul.innerHTML = items.length ? "" : '<li class="muted">no deviations detected</li>';
     for (const d of items.slice(0, 30)) {
       ul.appendChild(entryItem(
@@ -4830,7 +4938,10 @@ async function refreshDeviations() {
           .filter(Boolean).join(" · "),
         d.ts, () => gotoAircraft(d.hex, d.lat, d.lon)));
     }
-  } catch (e) { mutedNote(ul, historyOffNote(e)); }
+    showingRow(ul, Math.min(30, items.length), items.length);
+    if (top) ul.scrollTop = top;
+  } catch (e) { if (seq === deviationsSeq)
+    mutedNote(ul, historyOffNote(e)); }
 }
 let iconCoverageInFlight = false;
 async function refreshIconCoverage() {
@@ -4849,7 +4960,8 @@ async function refreshIconCoverage() {
         note.textContent =
           "History on (HISTORY_ENABLE=true, history.db open" +
           (data.source ? ", source: " + data.source : "") +
-          "). Counts are sightings (visits) in the last 7 days.";
+          "). Types last seen in the last 7 days; sightings " +
+          "are lifetime visits in the ledger, not 7-day counts.";
       } else {
         note.textContent =
           "History is OFF, so only currently-live typecodes are " +
@@ -4864,12 +4976,17 @@ async function refreshIconCoverage() {
           "gate position recording, not this report.";
       }
     }
+    const top = ul.scrollTop;
     ul.innerHTML = "";
     ul.appendChild(listItem(
       "seen with exact icon " +
       (data.covered_count != null ? data.covered_count : "—") +
-      " typecodes · family-icon only " + family.length +
-      " · fallback (?) " + fallback.length +
+      " typecodes · family-icon only " +
+      (data.family_total != null ? data.family_total
+                                 : family.length) +
+      " · fallback (?) " +
+      (data.fallback_total != null ? data.fallback_total
+                                   : fallback.length) +
       " · unknown-type aircraft " +
       (data.unknown_type_count != null ? data.unknown_type_count : "—"),
       null, "muted"));
@@ -4898,6 +5015,13 @@ async function refreshIconCoverage() {
         (m.count != null ? m.count : "?") +
           " sightings · family icon " + (m.icon || "?") + ".svg",
         m.last_seen, null, "muted"));
+    showingRow(ul, Math.min(40, fallback.length),
+               data.fallback_total != null ? data.fallback_total
+                                           : fallback.length);
+    showingRow(ul, Math.min(40, family.length),
+               data.family_total != null ? data.family_total
+                                         : family.length);
+    if (top) ul.scrollTop = top;
   } catch (e) {
     if (note) note.textContent =
       "Icon coverage request failed: " + e.message +
@@ -4909,7 +5033,12 @@ async function refreshIconCoverage() {
 }
 function updatePlaneAlertList() {
   const ul = $("planeAlertList");
-  if (!ul) return;
+  // Rebuilt on every aircraft poll via applyFilters: skip the
+  // DOM churn (and click/scroll disruption) while its
+  // collapsible is closed; opening it refreshes via
+  // refreshAnalysis.
+  if (!ul || !sectionOpen("analysisSection") ||
+      !sectionOpen("analysisPlaneAlert")) return;
   const rows = [...entries.values()]
     .filter(e => e.passes && e.ac.pa)
     .map(e => ({ac: e.ac,
@@ -4917,6 +5046,7 @@ function updatePlaneAlertList() {
                                            e.ac.lat, e.ac.lon) : null}))
     .sort((a, b) => (a.nm == null ? 1e9 : a.nm) -
                     (b.nm == null ? 1e9 : b.nm));
+  const top = ul.scrollTop;
   ul.innerHTML = rows.length ? ""
     : '<li class="muted">no Plane-Alert aircraft in view</li>';
   for (const r of rows.slice(0, 50)) {
@@ -4933,6 +5063,8 @@ function updatePlaneAlertList() {
       ts, () => gotoAircraft(r.ac.hex, r.ac.lat, r.ac.lon),
       "pa-text"));
   }
+  showingRow(ul, Math.min(50, rows.length), rows.length);
+  if (top) ul.scrollTop = top;
 }
 let paStatusSeq = 0;
 async function refreshPlaneAlertStatus() {
@@ -5116,9 +5248,21 @@ function wireInterestingTuning() {
   });
 }
 function refreshAnalysis() {
-  refreshInteresting(); refreshVisitors(); refreshPasses();
-  refreshDeviations(); refreshIconCoverage();
-  refreshPlaneAlertStatus(); updatePlaneAlertList();
+  /* Only the open sub-items: collapsible categories that are
+     closed must not fetch every 60 s (icon coverage especially)
+     or rebuild lists nobody is looking at. Opening one calls
+     this again via its toggle handler. Plane-Alert status also
+     feeds the Filters panel, so it refreshes while that is
+     open too. */
+  if (sectionOpen("analysisInteresting")) refreshInteresting();
+  if (sectionOpen("analysisVisitors")) refreshVisitors();
+  if (sectionOpen("analysisPasses")) refreshPasses();
+  if (sectionOpen("analysisDeviations")) refreshDeviations();
+  if (sectionOpen("analysisIconCoverage")) refreshIconCoverage();
+  if (sectionOpen("analysisPlaneAlert") ||
+      $("filtersPanel").classList.contains("open"))
+    refreshPlaneAlertStatus();
+  updatePlaneAlertList();
 }
 
 /* ----- corridors + prediction cone ----- */
@@ -6828,9 +6972,15 @@ document.addEventListener("keydown", ev => {
     closeAircraftDetail(); return; }
   if ($("palette").classList.contains("on")) {
     if (ev.key === "ArrowDown") { ev.preventDefault();
-      paletteIndex = Math.min(paletteIndex + 1, paletteFiltered.length - 1); renderPalette(); }
+      paletteIndex = Math.min(paletteIndex + 1, paletteFiltered.length - 1);
+      renderPalette();
+      const sel = $("paletteList").children[paletteIndex];
+      if (sel) sel.scrollIntoView({block: "nearest"}); }
     else if (ev.key === "ArrowUp") { ev.preventDefault();
-      paletteIndex = Math.max(paletteIndex - 1, 0); renderPalette(); }
+      paletteIndex = Math.max(paletteIndex - 1, 0);
+      renderPalette();
+      const sel = $("paletteList").children[paletteIndex];
+      if (sel) sel.scrollIntoView({block: "nearest"}); }
     else if (ev.key === "Enter") { ev.preventDefault(); runPalette(paletteIndex); }
     return;
   }
@@ -6900,6 +7050,10 @@ function wireNewSections() {
       if (el.open && sectionOpen("analysisSection")) refreshAnalysis();
     });
   }
+  const nearest = $("nearestSection");
+  if (nearest) nearest.addEventListener("toggle", () => {
+    if (nearest.open) updateNearest();
+  });
   for (const id of ["receiverSection", "analysisSection"]) {
     const el = $(id);
     if (el) el.addEventListener("toggle", () => {

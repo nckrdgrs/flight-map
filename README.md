@@ -224,8 +224,9 @@ The global map (`:8081`) includes:
   settings incl. basemap and icon size, and playback. The left
   panels open below that button column. Filters and
   Layers are no longer categories inside the hamburger menu; their
-  open/closed state and every control persist in the browser, in
-  saved views, and in share URLs. On mobile they are bottom sheets. Analysis/stats/informational sections live
+  controls persist in the browser, in saved views, and in share
+  URLs, and their open/closed state persists in the browser.
+  On mobile they are bottom sheets. Analysis/stats/informational sections live
   in the **right Info window** (receiver/coverage/feed health/traffic
   rhythm, analysis, nearest, stats, recent alerts, legend). It is a
   docked window, not an overlay: the map shrinks beside it, and its
@@ -295,8 +296,18 @@ history DB and degrades gracefully if history is disabled.
 **Receiver section** (right Info panel):
 
 - **Coverage polar plot** — max range heard per 10° bearing sector
-  from recorded SQLite history (`/api/coverage`; coverage is
-  not routed through QuestDB/Parquet and needs history on), with
+  from an hourly sector rollup the recorder maintains from
+  recorded SQLite positions (`/api/coverage`; not routed through
+  QuestDB/Parquet, needs history on — `HISTORY_ENABLE=true`,
+  `READSB_LAT`/`READSB_LON` set, and positions actually recorded,
+  i.e. `HISTORY_MILITARY_ENABLE`/`HISTORY_OTHER_ENABLE` not both
+  off; the panel states current settings when unavailable).
+  Existing history backfills into the rollup in bounded chunks
+  (the panel shows progress) instead of the polar scanning the
+  positions table per request, which timed out at global
+  recording scale; hourly buckets mean the partial hours at a
+  window edge count whole. The rollup is kept 400 days, so
+  previous-period polars outlive raw-position retention. With
   a receiver
   selector when extra receivers are configured. Period is
   selectable (7/14/30/90 days) and the previous equal-length
@@ -309,9 +320,10 @@ history DB and degrades gracefully if history is disabled.
   Dead sectors are flagged in red: *regressed* (previous period
   heard ≥50 nm repeatedly there, current period hears ≤35% of
   that range) or a deep *notch* between strong neighbours.
-  Caveat: the previous period is bounded by history retention
-  (civil raw rows default to `HISTORY_OTHER_RETENTION_DAYS`=7), so
-  a sparse previous polar may mean pruning, not a dead antenna —
+  Caveat: a previous period from before the rollup existed is
+  bounded by what raw history still held at backfill time (civil
+  raw rows default to `HISTORY_OTHER_RETENTION_DAYS`=7), so a
+  sparse previous polar may mean pruning, not a dead antenna —
   the panel shows both point counts. Opt-in webhook alert for
   regressed sectors: `COVERAGE_DEAD_SECTOR_ALERT_ENABLE=true`
   (default off; needs `ALERT_WEBHOOK_URL`), checked every
@@ -351,7 +363,8 @@ history DB and degrades gracefully if history is disabled.
   descent/orbiting 30, racetrack 25, low-and-slow/rare type 20 —
   plus a capped magnitude bonus), shown in the Analysis panel and
   used for ranking; it is a triage aid, not a probability.
-  **Detector tuning** (Analysis → Detector tuning,
+  **Detector tuning** (Analysis → Interesting aircraft →
+  Detector tuning,
   `/api/interesting-tuning`) adjusts sensitivity — low/descent/
   orbit/rare thresholds, per-kind toggles, minimum score, and
   the webhook repeat-suppression window — with low/default/high
@@ -448,13 +461,18 @@ history DB and degrades gracefully if history is disabled.
   "Military/Emergencies/Plane-Alert only" saved state and share
   links migrate to the equivalent isolate selection. `m`/`e`
   toggle the Military/Emergencies categories.
-- **Icon coverage report** (`/api/icon-coverage`) — typecodes seen
-  recently by icon resolution: exact file (user or bundled),
-  family/make alias only, or fallback `?`, ranked by sightings
-  (visits), plus known-designator totals (exact/family-only/
-  fallback over the 276 known types), so you know which
-  `<typecode>.svg` files to add next. It reads the `seen_types`
-  ledger the recorder maintains, so it needs `HISTORY_ENABLE=true`
+- **Icon coverage report** (`/api/icon-coverage`) — typecodes
+  last seen in the window (7 days in the panel) by icon
+  resolution: exact file (user or bundled) or an explicit
+  `icons.json` mapping, family/make alias only, or fallback
+  `?`, ranked by sightings. Sightings are the ledger's
+  lifetime visit count for those types, not a 7-day count
+  (the ledger keeps no per-day buckets). Known-designator
+  totals (exact/family-only/fallback over the 276 known
+  types) ride along, so you know which `<typecode>.svg`
+  files to add next. Panel lists are capped with totals
+  shown; the export is the full list. It reads the
+  `seen_types` ledger the recorder maintains, so it needs `HISTORY_ENABLE=true`
   (default) and a writable `data/globalmap` (uid 65534) for
   `history.db` to open; the panel shows the current state of
   those settings. `HISTORY_MILITARY_ENABLE` /

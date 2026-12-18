@@ -1,5 +1,8 @@
+import json
 import os
 import pathlib
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -141,6 +144,185 @@ class AnalysisUiStaticTest(unittest.TestCase):
         self.assertIn("entry-time", HTML)
         self.assertIn("fmtDateTime(v.ts)", HTML)
         self.assertIn("p.eta_ts", HTML)
+
+
+class IconCoverageAuditTest(unittest.TestCase):
+    """Audit round: ledger window semantics, export safety,
+    caps, mapped-exact, live-record robustness, pass ETA."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.hist = app.History(os.path.join(self.tmp.name, "h.db"))
+        app.history = self.hist
+        app.aircraft.clear()
+
+    def tearDown(self):
+        app.history = None
+        app.aircraft.clear()
+        self.tmp.cleanup()
+
+    def seed_types(self, rows):
+        self.hist._conn.executemany(
+            "INSERT INTO seen_types VALUES (?,?,?,?)", rows)
+        self.hist._conn.commit()
+
+    def test_old_ledger_does_not_resurrect_positions_scan(self):
+        now = time.time()
+        # Ledger populated but nothing seen inside the window:
+        # must answer from the ledger (empty), not fall back to
+        # the slow positions GROUP BY that timed out originally.
+        self.seed_types([("QQQQ", now - 100 * 86400,
+                          now - 20 * 86400, 99)])
+        self.hist._conn.execute(
+            "INSERT INTO positions VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (now - 3600, "abc123", 40, -74, 1000, "X", "local",
+             0, "", 80, "ZZZZ"))
+        self.hist._conn.commit()
+        cov = self.hist.icon_coverage(days=7)
+        self.assertEqual(cov["source"], "seen_types")
+        self.assertEqual(cov["missing"], [])
+
+    def test_export_defuses_formula_and_control_chars(self):
+        now = time.time()
+        self.seed_types([("=2+5", now, now, 3),
+                         ("EVIL\tX\nY", now, now, 2),
+                         ("@SUM(A1)", now, now, 1)])
+        cov = self.hist.icon_coverage(days=7, limit=None)
+        body, ctype, _ = app.icon_coverage_export(cov, "csv", 7)
+        self.assertIn("'=2+5", body)
+        self.assertIn("'@SUM(A1)", body)
+        self.assertNotIn("\t", body)
+        # header + 3 rows, no injected extra lines
+        self.assertEqual(len(body.strip().splitlines()), 4)
+        body, ctype, _ = app.icon_coverage_export(cov, "txt", 7)
+        self.assertIn("lifetime visits", body)
+        self.assertIn("'=2+5\t", body)
+        self.assertEqual(len(body.strip().splitlines()), 3 + 3)
+
+    def test_coverage_lists_capped_with_totals(self):
+        now = time.time()
+        self.seed_types([("Z%04d" % i, now, now, 1)
+                         for i in range(520)])
+        cov = self.hist.icon_coverage(days=7)
+        self.assertEqual(len(cov["missing"]), 500)
+        self.assertEqual(cov["missing_total"], 520)
+        self.assertEqual(cov["fallback_total"], 520)
+        self.assertTrue(cov["truncated"])
+        full = self.hist.icon_coverage(days=7, limit=None)
+        self.assertEqual(len(full["missing"]), 520)
+        self.assertFalse(full["truncated"])
+
+    def test_icons_json_mapping_counts_exact_not_family(self):
+        icons = Path(self.tmp.name) / "icons"
+        icons.mkdir()
+        (icons / "myplane.svg").write_text("<svg/>")
+        (icons / "icons.json").write_text(
+            json.dumps({"QQQQ": "myplane"}))
+        old = app.CUSTOM_ICONS_DIR
+        app.CUSTOM_ICONS_DIR = str(icons)
+        try:
+            now = time.time()
+            self.seed_types([("QQQQ", now, now, 5)])
+            cov = self.hist.icon_coverage(days=7)
+        finally:
+            app.CUSTOM_ICONS_DIR = old
+        self.assertNotIn("QQQQ", [m["t"] for m in cov["missing"]])
+        self.assertGreaterEqual(cov["covered_count"], 1)
+
+    def test_live_type_missing_or_nan_pos_time(self):
+        app.aircraft["def456"] = {"hex": "def456", "t": "NEW1",
+                                  "lat": 1, "lon": 2}
+        cov = self.hist.icon_coverage(days=7)  # must not KeyError
+        entry = [m for m in cov["missing"] if m["t"] == "NEW1"][0]
+        self.assertIsNone(entry["last_seen"])
+        app.aircraft["def456"]["_pos_time"] = float("nan")
+        cov = self.hist.icon_coverage(days=7)
+        json.dumps(cov, allow_nan=False)  # valid JSON for browser
+
+    def test_pass_eta_anchored_at_position_time(self):
+        now = time.time()
+        old_lat, old_lon = app.RECEIVER_LAT, app.RECEIVER_LON
+        app.RECEIVER_LAT, app.RECEIVER_LON = 40.0, -74.0
+        base = {"hex": "abc123", "lat": 40.1, "lon": -74.0,
+                "alt_baro": 1000, "gs": 80, "flight": "T1",
+                "t": "C172", "_source": "local", "dbFlags": 1,
+                "track": 180}
+        try:
+            # ETA from the position is ~270 s; a 600 s-old
+            # position has already passed closest approach.
+            app.aircraft["abc123"] = dict(base, _pos_time=now - 600)
+            self.assertEqual(
+                app.overhead_passes(now=now)["passes"], [])
+            app.aircraft["abc123"] = dict(base, _pos_time=now - 60)
+            passes = app.overhead_passes(now=now)["passes"]
+            self.assertTrue(passes)
+            self.assertAlmostEqual(passes[0]["eta_ts"] - now,
+                                   passes[0]["eta_s"], delta=1.5)
+            self.assertLess(passes[0]["eta_s"], 240)
+        finally:
+            app.RECEIVER_LAT, app.RECEIVER_LON = old_lat, old_lon
+
+
+class AnalysisFrontendBehaviourTest(unittest.TestCase):
+    def run_node(self, script):
+        node = shutil.which("node")
+        if not node:
+            raise unittest.SkipTest("node not available")
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "harness.js")
+            pathlib.Path(path).write_text(script)
+            proc = subprocess.run([node, path],
+                                  capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0,
+                             proc.stderr + proc.stdout)
+
+    def extract(self, name):
+        start = HTML.index("function " + name + "(")
+        i = HTML.index("{", start)
+        depth = 0
+        for j in range(i, len(HTML)):
+            if HTML[j] == "{":
+                depth += 1
+            elif HTML[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    return HTML[start:j + 1]
+        raise AssertionError(name)
+
+    def test_single_fmt_datetime_and_invalid_epoch(self):
+        self.assertEqual(HTML.count("function fmtDateTime("), 1)
+        self.run_node(
+            "const assert=(c,m)=>{if(!c){console.error(m);"
+            "process.exit(1);}};\n"
+            + self.extract("fmtDateTime") + "\n"
+            "assert(fmtDateTime(1e15)==='', 'absurd epoch');\n"
+            "assert(fmtDateTime(NaN)==='', 'NaN');\n"
+            "assert(fmtDateTime(0)==='', 'zero');\n"
+            "const old=fmtDateTime(Date.now()/1000-400*86400);\n"
+            "assert(/20\\d\\d/.test(old), 'year shown: '+old);\n"
+            "assert(fmtDateTime(Date.now()/1000).length>5,'now');\n")
+
+    def test_refresh_analysis_only_open_subs(self):
+        self.run_node(
+            "const assert=(c,m)=>{if(!c){console.error(m);"
+            "process.exit(1);}};\n"
+            "const open=new Set(['analysisInteresting']);\n"
+            "const called=[];\n"
+            "function sectionOpen(id){return open.has(id);}\n"
+            "function $(id){return {classList:"
+            "{contains:()=>false}};}\n"
+            + "".join(
+                "function %s(){called.push('%s');}\n" % (n, n)
+                for n in ("refreshInteresting", "refreshVisitors",
+                          "refreshPasses", "refreshDeviations",
+                          "refreshIconCoverage",
+                          "refreshPlaneAlertStatus",
+                          "updatePlaneAlertList"))
+            + self.extract("refreshAnalysis") + "\n"
+            "refreshAnalysis();\n"
+            "assert(called.join()===\n"
+            "  'refreshInteresting,updatePlaneAlertList',\n"
+            "  'closed subs fetched: '+called);\n")
 
 
 if __name__ == "__main__":

@@ -121,8 +121,11 @@ class FrontendRaceStaticTest(unittest.TestCase):
         self.assertIn("nearestIndexByTs(points, prevScrubTs)", HTML)
 
     def test_coverage_labelled_sqlite(self):
-        self.assertIn("SQLite history", HTML)
-        self.assertIn("coverage is\n  not routed", README)
+        # Polar reads the hourly sector rollup built from SQLite
+        # positions; it is not routed through QuestDB/Parquet.
+        self.assertIn("hourly coverage rollup", HTML)
+        self.assertIn("not routed through", README)
+        self.assertIn("hourly sector rollup", README)
 
 
 class DocsConfigTest(unittest.TestCase):
