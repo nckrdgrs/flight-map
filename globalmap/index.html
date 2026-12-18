@@ -2280,6 +2280,7 @@ setInterval(() => refreshMarkerSets(false), 60000);
   }));
 map.on("zoomend", () => {
   refreshMarkerLayout();
+  drawPrediction();   // cone-time text visibility is zoom-dependent
   if (playback.active) renderPlayback();
 });
 map.on("moveend", () => scheduleMarkerLayout());
@@ -5618,12 +5619,25 @@ function drawPrediction() {
   L.polyline([[origin.lat, origin.lng]].concat(pts.map(x => x.p)), {
     color: "#ff9100", weight: 2, dashArray: "5 5", interactive: false
   }).addTo(predictionLayer);
+  /* Horizon times are drawn as text on the cone itself (rotated
+     along its centreline), not boxed labels. Flip the text when the
+     heading would render it upside down. Hide labels when the cone
+     is too short on screen to carry them without clutter. */
+  let rot = ((ac.track - 90) % 360 + 360) % 360;
+  if (rot > 90 && rot < 270) rot -= 180;
+  const conePx = map.latLngToContainerPoint(origin)
+    .distanceTo(map.latLngToContainerPoint(pts[2].p));
   for (const {min, p} of pts) {
     L.circleMarker(p, {radius: 4, color: "#ff9100", weight: 2,
       fillColor: "#fff", fillOpacity: 0.9, interactive: false})
-      .bindTooltip("+" + min + " min", {permanent: true, direction: "top",
-        className: "muted", opacity: 0.85})
       .addTo(predictionLayer);
+    if (conePx < 90 || (conePx < 220 && min < 10)) continue;
+    L.marker(p, {interactive: false, keyboard: false, icon: L.divIcon({
+      className: "cone-time-icon", iconSize: [64, 16],
+      iconAnchor: [32, 8],
+      html: '<span class="cone-time" style="transform:rotate(' +
+        rot.toFixed(1) + 'deg)">+' + min + " min</span>"
+    })}).addTo(predictionLayer);
   }
 }
 

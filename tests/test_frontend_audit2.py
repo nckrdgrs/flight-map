@@ -11,6 +11,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).parent.parent
 HTML = (ROOT / "globalmap" / "index.html").read_text()
+CSS = (ROOT / "globalmap" / "style.css").read_text()
 
 
 def run_node(script):
@@ -354,6 +355,34 @@ zoom = 6; scheduleMarkerLayout();
 assert(timers.length === 3, "cluster zoom layout");
 """)
 
+
+
+class TestPredictionConeTimeText(unittest.TestCase):
+    """Horizon times render as text on the cone, not boxed labels."""
+
+    def test_no_tooltip_labels_on_cone(self):
+        cone = HTML[HTML.index("function drawPrediction()"):]
+        cone = cone[:cone.index("/* ----- altitude")]
+        self.assertNotIn("bindTooltip", cone)
+        self.assertIn('className: "cone-time-icon"', cone)
+        self.assertIn('" min</span>"', cone)
+
+    def test_text_rotated_and_flipped_readable(self):
+        self.assertIn("let rot = ((ac.track - 90) % 360 + 360) % 360", HTML)
+        self.assertIn("if (rot > 90 && rot < 270) rot -= 180", HTML)
+        self.assertIn("transform:rotate(", HTML)
+
+    def test_text_non_interactive_and_unboxed(self):
+        self.assertIn(".cone-time-icon { background: transparent; border: 0;"
+                      " pointer-events: none; }", CSS)
+        cone = HTML[HTML.index("function drawPrediction()"):]
+        self.assertIn("L.marker(p, {interactive: false, keyboard: false",
+                      cone)
+
+    def test_clutter_gating_and_zoom_redraw(self):
+        self.assertIn("conePx < 90", HTML)
+        self.assertIn("conePx < 220 && min < 10", HTML)
+        self.assertIn("drawPrediction();   // cone-time text", HTML)
 
 if __name__ == "__main__":
     unittest.main()
