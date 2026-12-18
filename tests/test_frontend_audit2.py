@@ -368,16 +368,20 @@ class TestPredictionConeTimeText(unittest.TestCase):
         self.assertIn('" min</span>"', cone)
 
     def test_text_rotated_and_flipped_readable(self):
-        self.assertIn("let rot = ((ac.track - 90) % 360 + 360) % 360", HTML)
-        self.assertIn("const flipped = rot > 90 && rot < 270", HTML)
-        self.assertIn("if (flipped) rot -= 180", HTML)
-        self.assertIn("transform:rotate(", HTML)
+        # Rotation from the on-screen origin->tick direction, not
+        # raw track-90 (projected centreline bends at high lat).
+        cone = HTML[HTML.index("function drawPrediction()"):]
+        cone = cone[:cone.index("/* ----- altitude")]
+        self.assertIn("let rot = Math.atan2(cPt.y - oPt.y, "
+                      "cPt.x - oPt.x)", cone)
+        self.assertIn("const flipped = rot > 90 || rot < -90", cone)
+        self.assertIn("transform:rotate(", cone)
 
     def test_text_non_interactive_and_unboxed(self):
         self.assertIn(".cone-time-icon { background: transparent; border: 0;"
                       " pointer-events: none; }", CSS)
         cone = HTML[HTML.index("function drawPrediction()"):]
-        self.assertIn("L.marker(p, {interactive: false, keyboard: false",
+        self.assertIn("L.marker(c, {interactive: false, keyboard: false",
                       cone)
 
     def test_horizon_tick_not_dot(self):
@@ -390,10 +394,10 @@ class TestPredictionConeTimeText(unittest.TestCase):
         cone = HTML[HTML.index("function drawPrediction()"):]
         cone = cone[:cone.index("/* ----- altitude")]
         self.assertNotIn("circleMarker", cone)
-        self.assertIn("pt.l = destinationPoint(origin.lat, origin.lng, "
-                      "ac.track - half, dist)", cone)
-        self.assertIn("pt.r = destinationPoint(origin.lat, origin.lng, "
-                      "ac.track + half, dist)", cone)
+        self.assertIn("pt.l = unwrap(destinationPoint(origin.lat, "
+                      "origin.lng,", cone)
+        self.assertIn("ac.track - half, dist))", cone)
+        self.assertIn("ac.track + half, dist))", cone)
         self.assertIn("L.polyline([l, r], {", cone)
         self.assertNotIn("Math.tan((4 + min * 1.2)", cone)
         self.assertNotIn("ac.track - 90, halfWidth", cone)
@@ -441,14 +445,161 @@ class TestPredictionConeTimeText(unittest.TestCase):
                                        axial_nm(origin, edge, track))
 
     def test_text_offset_clear_of_tick(self):
-        # Text sits beside the centreline and shifted along it clear
-        # of its tick: forward of +1/+5, back from +10 (inside cone),
-        # sign corrected when the text is flipped.
+        # Text anchored at the tick crossing c (axial dist*cos(half)),
+        # shifted 40 px along the centreline clear of its tick:
+        # forward of +1/+5, back from +10. Anchoring at the
+        # full-dist centreline point instead poked the centreline
+        # end past the cone end edge by conePx*(1-cos(16deg)) and
+        # the +10 glyph crossed its tick beyond ~440 px cone.
+        # Both translate signs flip with the text, so it stays on
+        # the same side of the centreline across the flip boundary.
         cone = HTML[HTML.index("function drawPrediction()"):]
         cone = cone[:cone.index("/* ----- altitude")]
-        self.assertIn("const shiftX = (min === 10 ? -40 : 40) * "
-                      "(flipped ? -1 : 1)", cone)
-        self.assertIn("'deg) translate(' + shiftX + 'px,-15px)\">+'", cone)
+        self.assertIn("dist * Math.cos(half * Math.PI / 180)", cone)
+        self.assertIn("pts.map(x => x.c)", cone)   # centreline ends at c
+        self.assertIn("const shift = min === 10 ? -40 : 40", cone)
+        self.assertIn("const shiftX = shift * (flipped ? -1 : 1)", cone)
+        self.assertIn("const shiftY = (flipped ? offset : -offset)", cone)
+        self.assertIn("L.marker(c, {interactive: false", cone)
+        # Perpendicular offset capped by cone half-width at the
+        # label (floor 10 px), not a flat 15 px outside the fill.
+        self.assertIn("Math.min(15, Math.max(10, halfWidthAt(axial) - 6))",
+                      cone)
+        # Antimeridian: longitudes unwrapped against the origin.
+        self.assertIn("360 * Math.round((origin.lng - pt[1]) / 360)", cone)
+
+    def test_cone_geometry_behavioural_node(self):
+        # Run the real drawPrediction under node with Leaflet/map
+        # stubs (Mercator container points) and assert geometry:
+        # centreline end on the +10 tick, +10 text a constant
+        # 40 px from its tick at any cone size, antimeridian cone
+        # drawn the short way, text side continuous across the
+        # north/south flip boundary, +1 offset floored inside the
+        # narrow cone, high-latitude rotation following the
+        # projected centreline.
+        harness = r"""
+let layers = [];
+const predictionLayer = {clearLayers() { layers = []; }};
+const L = {
+  polygon: (pts, o) => ({kind: "polygon", pts,
+    addTo() { layers.push(this); return this; }}),
+  polyline: (pts, o) => ({kind: "polyline", pts,
+    addTo() { layers.push(this); return this; }}),
+  marker: (p, o) => ({kind: "marker", p, html: o.icon.html,
+    addTo() { layers.push(this); return this; }}),
+  divIcon: o => o,
+};
+let zoom = 9, centre = {lat: 45, lon: 0};
+function proj(lat, lon) {
+  const scale = 256 * Math.pow(2, zoom) / (2 * Math.PI),
+        rad = Math.PI / 180;
+  const x = scale * lon * rad,
+        y = -scale * Math.log(Math.tan(Math.PI / 4 + lat * rad / 2));
+  const cx = scale * centre.lon * rad,
+        cy = -scale * Math.log(Math.tan(
+          Math.PI / 4 + centre.lat * rad / 2));
+  return {x: x - cx, y: y - cy,
+          distanceTo(q) { return Math.hypot(this.x - q.x,
+                                            this.y - q.y); }};
+}
+const map = {latLngToContainerPoint: ll =>
+  proj(ll.lat !== undefined ? ll.lat : ll[0],
+       ll.lng !== undefined ? ll.lng : ll[1])};
+const $ = id => ({checked: true});
+const playback = {active: false};
+let followHex = "abc", selectedHex = null;
+let entries = new Map();
+""" + extract_function("normLon") + "\n" \
+            + extract_function("destinationPoint") + "\n" \
+            + extract_function("drawPrediction") + r"""
+function assert(cond, msg) { if (!cond) throw new Error(msg); }
+function run(lat, lon, track, gs, z) {
+  zoom = z; centre = {lat: lat, lon: ((lon + 540) % 360) - 180};
+  entries.set("abc", {ac: {gs: gs, track: track, lat: lat, lon: lon},
+    marker: {getLatLng: () => ({lat: lat, lng: lon})}});
+  drawPrediction();
+  const lines = layers.filter(l => l.kind === "polyline");
+  const marks = layers.filter(l => l.kind === "marker").map(m => {
+    const mm = m.html.match(
+      /rotate\(([-\d.]+)deg\) translate\(([-\d.]+)px,([-\d.]+)px\)">\+(\d+)/);
+    const rot = +mm[1], sx = +mm[2], sy = +mm[3], r = rot * Math.PI / 180;
+    const a = proj(m.p[0], m.p[1]);
+    return {min: +mm[4], rot: rot, sx: sx, sy: sy, anchor: m.p,
+            tx: a.x + sx * Math.cos(r) - sy * Math.sin(r),
+            ty: a.y + sx * Math.sin(r) + sy * Math.cos(r)};
+  });
+  return {poly: layers.find(l => l.kind === "polygon"),
+          centre: lines[0], ticks: lines.slice(1), marks: marks,
+          conePx: proj(lat, lon).distanceTo(
+            proj(...lines[0].pts[lines[0].pts.length - 1]))};
+}
+function distToSeg(px, py, a, b) {
+  return Math.abs((b.y - a.y) * px - (b.x - a.x) * py +
+                  b.x * a.y - b.y * a.x) /
+         Math.hypot(b.x - a.x, b.y - a.y);
+}
+/* Centreline end on the +10 tick (not past the cone end), and
+   +10 text centre 40 px from its tick at every cone size: the
+   old full-dist anchor crossed the tick beyond ~440 px. */
+for (const z of [8, 9, 10, 11]) {
+  const r = run(45, 0, 90, 480, z);
+  const end = proj(...r.centre.pts[r.centre.pts.length - 1]);
+  const t10 = r.ticks[2].pts.map(p => proj(p[0], p[1]));
+  assert(distToSeg(end.x, end.y, t10[0], t10[1]) < 1,
+         "centreline end off tick at z" + z);
+  const m10 = r.marks.find(m => m.min === 10);
+  const d = distToSeg(m10.tx, m10.ty, t10[0], t10[1]);
+  assert(d > 38 && d < 42, "+10 text " + d + "px from tick z" + z);
+}
+/* Antimeridian: polygon spans ~2.6deg of longitude, not ~357. */
+const am = run(60, 179.9, 90, 480, 9);
+const lons = am.poly.pts.map(p => p[1]);
+assert(Math.max(...lons) - Math.min(...lons) < 10,
+       "antimeridian polygon stretched");
+assert(am.marks.every(m => m.anchor[1] > 180),
+       "antimeridian label not unwrapped");
+/* Text stays on the left of the heading across flip boundaries
+   (right-of-heading component negative for every track). */
+for (const track of [0, 1, 89, 90, 179, 180, 181, 269, 270, 359]) {
+  const r = run(45, 0, track, 480, 9);
+  const hx = Math.sin(track * Math.PI / 180),
+        hy = -Math.cos(track * Math.PI / 180);
+  for (const m of r.marks) {
+    const a = proj(m.anchor[0], m.anchor[1]);
+    const right = (m.tx - a.x) * -hy + (m.ty - a.y) * hx;
+    assert(right < -5, "track " + track + " +" + m.min +
+           " text on right side: " + right);
+  }
+}
+/* +1 offset floored to 10 px where the cone is narrow; +5 at 15. */
+const r9 = run(45, 0, 90, 480, 9);
+assert(Math.abs(r9.marks.find(m => m.min === 1).sy) === 10,
+       "+1 offset not floored");
+assert(Math.abs(r9.marks.find(m => m.min === 5).sy) === 15,
+       "+5 offset not full");
+/* High latitude: +10 rotation follows the projected centreline
+   (~7deg at 85N eastbound), not track-90 = 0. */
+const hi = run(85, 0, 90, 480, 7);
+const hiRot = hi.marks.find(m => m.min === 10).rot;
+assert(hiRot > 5 && hiRot < 9, "85N rot " + hiRot);
+/* Gating: no labels under 90 px, +10 only under 280 px. */
+assert(run(45, 0, 90, 480, 6).marks.length === 0, "labels <90px");
+const mid = run(45, 0, 90, 480, 7.5);
+assert(mid.marks.length === 1 && mid.marks[0].min === 10,
+       "mid cone labels");
+assert(run(45, 0, 90, 480, 8).marks.length === 3, "labels >=280px");
+"""
+        run_node(harness)
+
+    def test_playback_toggle_and_animate_redraw(self):
+        # Playback toggle must clear/restore the cone (the guard in
+        # drawPrediction alone left it orphaned over playback), and
+        # animate() redraws throttled so the apex follows the
+        # extrapolated marker between 5 s polls.
+        self.assertIn('playback.active = $("pbToggle").checked;\n'
+                      '  drawPrediction();', HTML)
+        self.assertIn("now - lastPredictionDraw >= 500", HTML)
+        self.assertIn("lastPredictionPos", HTML)
 
     def test_clutter_gating_and_zoom_redraw(self):
         self.assertIn("conePx < 90", HTML)

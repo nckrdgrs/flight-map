@@ -53,6 +53,11 @@ class ParseTests(unittest.TestCase):
         self.assertTrue(root.tag.endswith("svg"))
         self.assertEqual(root.get("viewBox"), "0 0 64 64")
         self.assertIn("currentColor", text)
+        # Runways are filled rectangles with square ends, not
+        # stroked lines with rounded caps.
+        self.assertNotIn("round", text)
+        self.assertNotIn("stroke", text)
+        self.assertIn("<rect", text)
         self.assertNotIn("<script", text.lower())
         self.assertEqual(oct(path.stat().st_mode & 0o777), "0o644")
         dockerfile = (ROOT / "globalmap" / "Dockerfile").read_text()

@@ -1,10 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="currentColor" stroke="currentColor" role="img" aria-label="Airport">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="currentColor" role="img" aria-label="Airport">
   <title>Airport</title>
-  <!-- Crossed runways: diagonal 03/21 and horizontal 07/25. -->
-  <path d="M11 55 L55 9" fill="none" stroke-width="8" stroke-linecap="round"/>
-  <path d="M5 40 H59" fill="none" stroke-width="8" stroke-linecap="round"/>
+  <!-- Crossed runways as filled rectangles with square ends:
+       diagonal 03/21 and horizontal 07/25. -->
+  <path d="M8.2 52.2 L13.8 57.8 L57.8 11.8 L52.2 6.2 Z"/>
+  <rect x="5" y="36" width="54" height="8"/>
   <!-- Small control tower in the upper-left quadrant. -->
-  <path d="M15 7h13l-2.2 6H17.2z" stroke="none"/>
-  <path d="M19.6 13h3.8l1.1 13h-6z" stroke="none"/>
-  <path d="M15.5 26h12v4h-12z" stroke="none"/>
+  <path d="M15 7h13l-2.2 6H17.2z"/>
+  <path d="M19.6 13h3.8l1.1 13h-6z"/>
+  <path d="M15.5 26h12v4h-12z"/>
 </svg>
