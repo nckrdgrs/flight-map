@@ -2544,6 +2544,27 @@ class History:
                 (int(before_bucket),))
             self._conn.commit()
 
+    def heat_rollup_forget(self, buckets):
+        """Drop bookkeeping for `buckets` so they are finalized
+        again (bookkeeping/heat_cells divergence repair)."""
+        if not self.enabled or not buckets:
+            return
+        with self._lock:
+            self._conn.executemany(
+                "DELETE FROM heat_rollup_buckets WHERE bucket = ?",
+                [(int(b),) for b in buckets])
+            self._conn.commit()
+
+    def heat_rollup_forget_range(self, oldest_bucket, newest_bucket):
+        if not self.enabled:
+            return
+        with self._lock:
+            self._conn.execute(
+                "DELETE FROM heat_rollup_buckets"
+                " WHERE bucket >= ? AND bucket <= ?",
+                (int(oldest_bucket), int(newest_bucket)))
+            self._conn.commit()
+
     # ---- first-seen / rare visitors ----
     def note_seen(self, records, now=None):
         """Track hex/type sightings; log first-seen and rare returns.
@@ -5016,6 +5037,8 @@ def _heatmap_points(data):
 # only points inside the bbox.
 _heat_rollup_lock = threading.Lock()
 _heat_rollup_pruned_day = [None]
+_heat_rollup_prune_oldest = [None]   # oldest bucket at last prune
+_heat_rollup_cleared_at = [0.0]      # divergence clear-all cooldown
 
 
 def _heat_rollup_cell_shift(cell):
@@ -5043,8 +5066,14 @@ def _heat_rollup_range(now, cfg):
         now, now, now=now,
         hot_retention_days=cfg.hot_retention_days)
     oldest = int(route["hot_day_cutoff"])
-    newest = int((now - HEATMAP_ROLLUP_LAG_S)
-                 // HEATMAP_ROLLUP_BUCKET_S) \
+    # Ingest still accepts (and enqueues to QuestDB) positions
+    # up to EXPIRE_S old, so a lag shorter than that finalizes a
+    # bucket before late rows for it land and undercounts it
+    # permanently. The lag must cover the accept window.
+    lag = HEATMAP_ROLLUP_LAG_S
+    if _finite_number(EXPIRE_S) and EXPIRE_S > 0:
+        lag = max(lag, EXPIRE_S + 30)
+    newest = int((now - lag) // HEATMAP_ROLLUP_BUCKET_S) \
         * HEATMAP_ROLLUP_BUCKET_S - HEATMAP_ROLLUP_BUCKET_S
     return oldest, newest
 
@@ -5080,6 +5109,128 @@ def _heat_rollup_finalize_bucket(cfg, bucket):
         if not derr:
             _rows, err = _quest_query(cfg, sql, timeout=15)
     return err or None
+
+
+def _heat_rollup_bucket_count(cfg, table, bucket):
+    """(rows, error) for one bucket in heat_cells/positions."""
+    if table == "heat_cells":
+        q = ("SELECT count(*) AS n FROM heat_cells"
+             " WHERE ts = '%s'" % _quest_ts(bucket))
+    else:
+        q = ("SELECT count(*) AS n FROM positions"
+             " WHERE ts >= '%s' AND ts < '%s'"
+             % (_quest_ts(bucket),
+                _quest_ts(bucket + HEATMAP_ROLLUP_BUCKET_S)))
+    rows, err = _quest_query(cfg, q, timeout=12)
+    if err:
+        return None, err
+    try:
+        return int(rows[0]["n"]), None
+    except (IndexError, KeyError, TypeError, ValueError):
+        return None, "unexpected count response"
+
+
+def _heat_rollup_probe(cfg, oldest, newest, now):
+    """Bookkeeping/heat_cells divergence repair, run when the
+    rollup believes it is caught up. The finalized-bucket rows
+    live in SQLite history.db while the counts live in QuestDB,
+    so wiping/resetting the QuestDB volume (or dropping
+    heat_cells partitions) leaves bookkeeping claiming coverage
+    the table no longer has -- the heatmap then silently serves
+    only the partial edge hours as a complete rollup result.
+    Probe the newest bucket, the previous hour, and the bucket
+    a day older: a bucket with zero heat_cells rows but raw
+    positions present is divergence (a genuinely empty hour has
+    no positions either and is left alone). Newest-only
+    divergence (e.g. that hour finalized before its ILP rows
+    landed) unmarks that bucket; any older or table-missing
+    divergence forgets the whole range so backfill rebuilds it
+    newest-first. Returns True when bookkeeping changed."""
+    probes = [newest]
+    for back in (HEATMAP_ROLLUP_BUCKET_S, 86400):
+        if newest - back >= oldest:
+            probes.append(newest - back)
+    divergent = []
+    table_missing = False
+    for bucket in probes:
+        cells, err = _heat_rollup_bucket_count(
+            cfg, "heat_cells", bucket)
+        if err:
+            if "does not exist" in err.lower():
+                table_missing = True
+                divergent.append(bucket)
+                continue
+            return False    # QuestDB trouble: probe next step
+        if cells:
+            continue
+        raw, err = _heat_rollup_bucket_count(
+            cfg, "positions", bucket)
+        if err:
+            return False
+        if raw:
+            divergent.append(bucket)
+    if not divergent:
+        return False
+    if divergent == [newest] and not table_missing:
+        _log_throttled(
+            "heat-rollup-divergence",
+            "heatmap rollup bucket %s marked finalized but"
+            " heat_cells is empty for it; refinalizing" % newest)
+        history.heat_rollup_forget([newest])
+        return True
+    if now - _heat_rollup_cleared_at[0] < 3600:
+        # Already rebuilt once this hour and still divergent:
+        # something keeps removing heat_cells. Leave bookkeeping
+        # (heatmap direct-fallbacks on read error) instead of
+        # backfill-churning every step.
+        return False
+    _heat_rollup_cleared_at[0] = now
+    _log_throttled(
+        "heat-rollup-divergence",
+        "heatmap rollup bookkeeping diverges from heat_cells"
+        " (divergent buckets %s%s);"
+        " forgetting %s..%s for backfill"
+        % (divergent,
+           ", table missing" if table_missing else "",
+           oldest, newest))
+    history.heat_rollup_forget_range(oldest, newest)
+    return True
+
+
+def _heat_rollup_prune_partitions(cfg, oldest):
+    """Drop heat_cells day partitions older than the covered
+    range, one ALTER per day: a single PARTITION LIST statement
+    naming days with no partition (most of them on first
+    enable) can fail as a whole and drop nothing, and the
+    missed days then slide out of a fixed lookback window and
+    leak forever. The lookback is wide on the first prune of a
+    process and whenever the retention cutoff jumps forward
+    (downtime, HOT_RETENTION_DAYS cut), narrow (31 d) in steady
+    state. A prune that fails on connection/breaker errors is
+    not marked done, so the next step retries it."""
+    import datetime as _dt
+    prune_day = time.strftime(
+        "%Y-%m-%d", time.gmtime(oldest - 86400))
+    if _heat_rollup_pruned_day[0] == prune_day:
+        return
+    wide = _heat_rollup_pruned_day[0] is None or (
+        _heat_rollup_prune_oldest[0] is not None
+        and oldest - _heat_rollup_prune_oldest[0] > 2 * 86400)
+    day = _dt.date.fromisoformat(prune_day)
+    retryable = False
+    for i in range(400 if wide else 31):
+        drop_day = (day - _dt.timedelta(days=i)).isoformat()
+        for stmt in _storage.drop_partition_sql(
+                [drop_day], verified=True, table="heat_cells"):
+            _rows, err = _quest_query(cfg, stmt, timeout=10)
+            if err and any(k in err for k in (
+                    "circuit open", "timed out", "TimeoutError",
+                    "Connection", "URLError", "refused", "reset",
+                    "Broken pipe", "EOF")):
+                retryable = True
+    if not retryable:
+        _heat_rollup_pruned_day[0] = prune_day
+        _heat_rollup_prune_oldest[0] = oldest
 
 
 def _heat_rollup_step(now=None, max_buckets=2, budget_s=20.0):
@@ -5123,21 +5274,16 @@ def _heat_rollup_step(now=None, max_buckets=2, budget_s=20.0):
             history.heat_rollup_mark(bucket)
             finalized += 1
         # Retention: bookkeeping rows and whole day partitions
-        # older than the covered range. Partition drop is
-        # best-effort (a day with no partition errors, ignored).
+        # older than the covered range.
         history.heat_rollup_prune(oldest)
-        prune_day = time.strftime(
-            "%Y-%m-%d", time.gmtime(oldest - 86400))
-        if _heat_rollup_pruned_day[0] != prune_day:
-            _heat_rollup_pruned_day[0] = prune_day
-            import datetime as _dt
-            day = _dt.date.fromisoformat(prune_day)
-            drop_days = [(day - _dt.timedelta(days=i)).isoformat()
-                         for i in range(31)]
-            for stmt in _storage.drop_partition_sql(
-                    drop_days, verified=True, table="heat_cells"):
-                _quest_query(cfg, stmt, timeout=10)
+        _heat_rollup_prune_partitions(cfg, oldest)
         state = history.heat_rollup_state(oldest, newest)
+        if not state["pending"] and state["finalized"]:
+            # Caught up on paper: verify heat_cells still holds
+            # what bookkeeping claims (QuestDB volume reset /
+            # dropped partitions diverge silently otherwise).
+            if _heat_rollup_probe(cfg, oldest, newest, now):
+                state = history.heat_rollup_state(oldest, newest)
         state["finalized_this_step"] = finalized
         return state
     finally:
@@ -5312,6 +5458,7 @@ def _hot_heatmap_cells(cfg, bbox, frm, to, cell, kind, cap):
                     "heat-rollup-read",
                     "heatmap rollup read failed (%s); direct"
                     " QuestDB scan instead" % err)
+                info["read_error"] = True
                 cells, truncated, err = _quest_heatmap_cells(
                     cfg, bbox, frm, to, cell, kind, cap)
                 return cells, truncated, err, info
@@ -5577,7 +5724,8 @@ def _heatmap_payload(bbox, frm, to, kind="all",
                      cap=HEATMAP_DEFAULT_CAP, include_cold=False):
     """Adaptive fine-grained heatmap payload (points added).
 
-    Aggregation starts at HEATMAP_FINE_CELL at every zoom. The
+    Aggregation starts at HEATMAP_FINE_CELL, pre-coarsened by
+    doublings on wide views (see _heatmap_initial_cell). The
     fetch cap is larger than the point cap (up to the 500,000
     hard maximum) so a complete fine cell set that merely
     exceeds the point cap can be merged down exactly in memory.

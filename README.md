@@ -970,7 +970,11 @@ window) — measure `data/questdb` growth on your server;
 `HEATMAP_ROLLUP_ENABLE=false` disables building and serving
 the rollup (direct scans only). The rollup needs SQLite
 history enabled for its finalized-bucket bookkeeping (one tiny
-row per hour in `history.db`).
+row per hour in `history.db`); if the QuestDB volume is reset
+or `heat_cells` partitions are dropped, a caught-up probe
+notices the bookkeeping no longer matches the table, forgets
+it, and backfills again instead of silently serving only the
+partial edge hours.
 
 **Resources.** QuestDB is a JVM service: ~1–2 GB RAM comfortable
 (2G container limit in compose, `QUESTDB_MEMORY` in `.env`),

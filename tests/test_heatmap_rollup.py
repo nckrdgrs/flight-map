@@ -45,6 +45,18 @@ class FakeQuest:
                     row[2] += 1 if p["squawk"] in (
                         "7500", "7600", "7700") else 0
             return [], ""
+        if "count(*) AS n FROM heat_cells" in query:
+            if getattr(self, "heat_table_missing", False):
+                return [], "table does not exist [table=heat_cells]"
+            bucket = int(_ts(re.search(
+                r"ts = '([^']+)'", query).group(1)))
+            return [{"n": sum(1 for k in self.heat
+                              if k[0] == bucket)}], ""
+        if "count(*) AS n FROM positions" in query:
+            frm = _ts(re.search(r"ts >= '([^']+)'", query).group(1))
+            to = _ts(re.search(r"ts < '([^']+)'", query).group(1))
+            return [{"n": sum(1 for p in self.positions
+                              if frm <= p["ts"] < to)}], ""
         if "FROM heat_cells" in query:
             if self.fail_heat_read:
                 return [], "HTTP 400: heat_cells gone"
@@ -373,6 +385,138 @@ class RollupStepTest(unittest.TestCase):
         self.assertIn("n_mil", sql)
         self.assertIn("n_emg", sql)
         self.assertIn("squawk IN ('7500','7600','7700')", sql)
+
+
+class RollupAuditFixesTest(unittest.TestCase):
+    """2026-12-18 audit: bookkeeping/heat_cells divergence,
+    partition-prune shape, finalize lag vs EXPIRE_S."""
+
+    def setUp(self):
+        app._quest_breaker_reset()
+        app._heat_rollup_pruned_day[0] = None
+        app._heat_rollup_prune_oldest[0] = None
+        app._heat_rollup_cleared_at[0] = 0.0
+        self.tmp = tempfile.TemporaryDirectory()
+        self.saved = (app.storage_cfg, app.history,
+                      storage.questdb_query_result)
+        app.storage_cfg = storage.StorageConfig(
+            questdb_enable=True, storage_reads=True,
+            hot_retention_days=1)
+        app.history = app.History(
+            os.path.join(self.tmp.name, "h.db"))
+        self.fake = FakeQuest(synthetic_positions())
+        storage.questdb_query_result = self.fake
+        self.now = BASE + 3 * BUCKET + 1800
+
+    def tearDown(self):
+        (app.storage_cfg, app.history,
+         storage.questdb_query_result) = self.saved
+        app._quest_breaker_reset()
+        self.tmp.cleanup()
+
+    def _drain(self):
+        for _ in range(40):
+            state = app._heat_rollup_step(
+                now=self.now, max_buckets=8)
+            if not state["pending"]:
+                return state
+        self.fail("rollup never caught up")
+
+    def test_wiped_heat_cells_forgets_bookkeeping(self):
+        self._drain()
+        # QuestDB volume reset: counts gone, bookkeeping intact.
+        self.fake.heat.clear()
+        state = app._heat_rollup_step(now=self.now, max_buckets=2)
+        # Divergence detected: range forgotten, backfill pending
+        # (the probe runs after finalize, so all 27 are pending).
+        self.assertEqual(state["pending"], 27)
+        self.assertEqual(state["finalized"], 0)
+        # Backfill rebuilds and the probe then passes.
+        state = self._drain()
+        self.assertEqual(state["pending"], 0)
+        self.assertTrue(self.fake.heat)
+
+    def test_missing_heat_table_forgets_bookkeeping(self):
+        self._drain()
+        self.fake.heat_table_missing = True
+        state = app._heat_rollup_step(now=self.now, max_buckets=2)
+        self.assertEqual(state["pending"], 27)
+
+    def test_empty_hour_is_not_divergence(self):
+        # No positions at all: finalized empty buckets must not
+        # trigger forget/refinalize churn.
+        self.fake.positions = []
+        state = self._drain()
+        self.assertEqual(state["pending"], 0)
+        state = app._heat_rollup_step(now=self.now, max_buckets=2)
+        self.assertEqual(state["pending"], 0)
+        self.assertEqual(state["finalized_this_step"], 0)
+
+    def test_newest_only_divergence_unmarks_one(self):
+        self._drain()
+        newest = BASE + 2 * BUCKET
+        self.fake.heat = {k: v for k, v in self.fake.heat.items()
+                          if k[0] != newest}
+        state = app._heat_rollup_step(now=self.now, max_buckets=2)
+        self.assertEqual(state["pending"], 1)
+        state = app._heat_rollup_step(now=self.now, max_buckets=2)
+        self.assertEqual(state["pending"], 0)
+
+    def test_prune_drops_one_partition_per_statement(self):
+        app._heat_rollup_step(now=self.now, max_buckets=1)
+        drops = [q for q in self.fake.queries
+                 if "DROP PARTITION" in q]
+        self.assertTrue(drops)
+        # First prune in a process sweeps wide (400 d) so
+        # partitions older than a fixed 31 d lookback cannot
+        # leak after downtime / a retention cut.
+        self.assertEqual(len(drops), 400)
+        for q in drops:
+            self.assertEqual(q.count("'20"), 1, q)
+        # Same prune day again: no repeat drops.
+        self.fake.queries.clear()
+        app._heat_rollup_step(now=self.now, max_buckets=1)
+        self.assertEqual(
+            [q for q in self.fake.queries
+             if "DROP PARTITION" in q], [])
+
+    def test_prune_retries_after_connection_error(self):
+        real = self.fake
+
+        def flaky(addr, query, timeout=5.0):
+            if "DROP PARTITION" in query:
+                real.queries.append(query)
+                return [], "URLError: connection refused"
+            return real(addr, query, timeout=timeout)
+
+        storage.questdb_query_result = flaky
+        app._heat_rollup_step(now=self.now, max_buckets=1)
+        self.assertIsNone(app._heat_rollup_pruned_day[0])
+        storage.questdb_query_result = real
+        app._quest_breaker_reset()
+        real.queries.clear()
+        app._heat_rollup_step(now=self.now, max_buckets=1)
+        self.assertTrue([q for q in real.queries
+                         if "DROP PARTITION" in q])
+        self.assertIsNotNone(app._heat_rollup_pruned_day[0])
+
+    def test_finalize_lag_covers_expire_window(self):
+        cfg = app.storage_cfg
+        saved = app.EXPIRE_S
+        try:
+            app.EXPIRE_S = 90
+            _old, newest = app._heat_rollup_range(self.now, cfg)
+            self.assertEqual(newest, BASE + 2 * BUCKET)
+            # A 10-minute accept window must delay finalizing
+            # the bucket that ended 30 min ago... now is
+            # BASE+3h30m, bucket BASE+2h ended 90 min ago, so
+            # use a now just after that bucket ends instead.
+            app.EXPIRE_S = 600
+            _old, newest = app._heat_rollup_range(
+                BASE + 3 * BUCKET + 300, cfg)
+            self.assertEqual(newest, BASE + BUCKET)
+        finally:
+            app.EXPIRE_S = saved
 
 
 class RollupMiscTest(unittest.TestCase):
