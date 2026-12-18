@@ -13,9 +13,9 @@
 <div id="followbar"><span id="followText"></span><button id="stopFollow" type="button">Stop following</button></div>
 
 <nav id="menuRail" aria-label="Map menus">
-  <button id="panelToggle" class="rail-wide" type="button" title="Settings menu" aria-label="Toggle settings menu" aria-expanded="true"><span class="rail-icon">☰</span>Flight map</button>
-  <button id="railLayers" type="button" title="Layers (y)" aria-label="Toggle layers menu" aria-expanded="false">▱</button>
-  <button id="railFilters" type="button" title="Filters (f)" aria-label="Toggle filters menu" aria-expanded="false">⧩<span class="rail-badge" id="filterBadge"></span></button>
+  <button id="panelToggle" class="rail-wide" type="button" title="Settings menu" aria-label="Toggle settings menu" aria-expanded="true" aria-controls="panel"><span class="rail-icon">☰</span>Flight map</button>
+  <button id="railLayers" type="button" title="Layers (y)" aria-label="Toggle layers menu" aria-expanded="false" aria-controls="layersPanel">▱</button>
+  <button id="railFilters" type="button" title="Filters (f)" aria-label="Toggle filters menu" aria-expanded="false" aria-controls="filtersPanel">⧩<span class="rail-badge" id="filterBadge"></span></button>
 </nav>
 
 <div id="filtersPanel" class="side-panel" aria-hidden="true">
@@ -133,6 +133,15 @@
           <option value="medium">Medium</option>
           <option value="coarse">Coarse</option>
         </select>
+      </label>
+      <label>Heatmap radius <span class="muted" id="heatRadiusVal">25 px</span>
+        <input type="range" id="heatRadius" min="5" max="60" step="1" value="25">
+      </label>
+      <label>Heatmap blur <span class="muted" id="heatBlurVal">15 px</span>
+        <input type="range" id="heatBlur" min="0" max="40" step="1" value="15">
+      </label>
+      <label>Heatmap intensity <span class="muted" id="heatIntensityVal">100%</span>
+        <input type="range" id="heatIntensity" min="25" max="300" step="5" value="100">
       </label>
       <div class="muted" id="heatNote"></div>
       <div class="menu-subhead">Aircraft markers</div>
@@ -407,7 +416,7 @@
 </div>
 
 <div id="infoPanel" class="side-panel">
-  <div id="infoHead" class="side-head"><b>Info</b><button id="infoToggle" type="button" aria-label="Toggle info panel">☰</button></div>
+  <div id="infoHead" class="side-head"><b>Info</b><button id="infoToggle" type="button" aria-label="Toggle info panel" aria-expanded="true" aria-controls="infoPanel">☰</button></div>
   <div id="infoBody" class="side-body">
     <details id="receiverSection">
       <summary>Receiver</summary>
@@ -605,6 +614,7 @@
   <div class="muted">Shortcuts don't fire while typing in a field. Click to close.</div>
 </div></div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="leaflet-heat.js"></script>
 <script>
 "use strict";
 
@@ -815,6 +825,9 @@ function syncRightDock() {
   document.body.classList.toggle("detail-open", detail);
   document.body.classList.toggle("right-open", detail || !collapsed);
   document.body.classList.toggle("right-rail", !detail && collapsed);
+  const infoBtn = $("infoToggle");
+  if (infoBtn) infoBtn.setAttribute("aria-expanded",
+                                    collapsed ? "false" : "true");
   if (typeof map !== "undefined" && map.invalidateSize) {
     const resize = () => {
       if (typeof followProgrammaticUntil !== "undefined")
@@ -851,6 +864,13 @@ function closeMobileSheets(except) {
   syncRightDock();
 }
 function toggleInfoPanel() {
+  const opening = $("infoPanel").classList.contains("collapsed");
+  /* On desktop detail hides Info (body.detail-open CSS), so
+     opening Info under an open detail appeared to do nothing
+     until the detail closed. Opening Info closes detail, as
+     on mobile. */
+  if (opening && $("detailPanel").classList.contains("open"))
+    closeAircraftDetail();
   $("infoPanel").classList.toggle("collapsed");
   if (!$("infoPanel").classList.contains("collapsed"))
     closeMobileSheets("info");
@@ -943,6 +963,11 @@ function saveState() {
       if (el) state.controls[id] =
         (el.type === "checkbox") ? el.checked : el.value;
     }
+    /* The selector has no real options until /api/watchlist
+       lands; persisting its "" in that window (any pan/toggle)
+       erased the restored selection on next load. */
+    if (!state.controls.fWatchlistList && savedWatchlistFilter)
+      state.controls.fWatchlistList = savedWatchlistFilter;
     for (const s of SOURCES)
       if (sourceBoxes[s]) state.sources[s] = sourceBoxes[s].checked;
     localStorage.setItem(STATE_KEY, JSON.stringify(state));
@@ -1039,7 +1064,7 @@ function restoreState() {
         typeof v.lat === "number" && isFinite(v.lat) && Math.abs(v.lat) <= 90 &&
         typeof v.lon === "number" && isFinite(v.lon) && Math.abs(v.lon) <= 180) {
       const zoom = (typeof v.zoom === "number" && isFinite(v.zoom))
-        ? Math.min(19, Math.max(0, v.zoom)) : 8;
+        ? Math.min(20, Math.max(0, v.zoom)) : 8;
       savedView = {lat: v.lat, lon: v.lon, zoom: zoom};
       suppressMove = true;   // restoring is not a user move: don't re-save
       map.setView([v.lat, v.lon], zoom);
@@ -1050,10 +1075,37 @@ function restoreState() {
   }
 }
 
-const heatLayer = L.layerGroup().addTo(map);
-/* Canvas, not SVG: fine detail can return 20,000 cells, and that many
-   SVG rectangles make pan/zoom janky. */
-const heatRenderer = L.canvas({padding: 0.5});
+/* Leaflet.heat (vendored leaflet-heat.js, BSD-2-Clause): one
+   canvas, server-aggregated cells as weighted points. Gradient
+   blue->cyan->lime->yellow->red reads on dark and light
+   basemaps; minOpacity keeps sparse areas visible. */
+const HEAT_GRADIENT = {0.2: "#313695", 0.4: "#4575b4",
+  0.55: "#74add1", 0.7: "#fee090", 0.85: "#f46d43", 1: "#d73027"};
+const heatLayer = L.heatLayer([], {radius: 25, blur: 15, max: 1,
+  minOpacity: 0.35, gradient: HEAT_GRADIENT}).addTo(map);
+function clearHeat() { heatLayer.setLatLngs([]); }
+function heatOptions() {
+  const num = (id, dflt, lo, hi) => {
+    const el = $(id);
+    const v = el ? parseFloat(el.value) : NaN;
+    return isFinite(v) ? Math.min(hi, Math.max(lo, v)) : dflt;
+  };
+  const intensity = num("heatIntensity", 100, 25, 300);
+  return {radius: num("heatRadius", 25, 5, 60),
+          blur: num("heatBlur", 15, 0, 40),
+          /* intensity slider scales against Leaflet.heat's max:
+             higher slider = lower max = hotter rendering */
+          max: 100 / intensity,
+          minOpacity: 0.35, gradient: HEAT_GRADIENT};
+}
+function applyHeatOptions() {
+  heatLayer.setOptions(heatOptions());
+  const r = $("heatRadiusVal"), b = $("heatBlurVal"),
+        i = $("heatIntensityVal");
+  if (r) r.textContent = $("heatRadius").value + " px";
+  if (b) b.textContent = $("heatBlur").value + " px";
+  if (i) i.textContent = $("heatIntensity").value + "%";
+}
 const terminatorLayer = L.layerGroup().addTo(map);
 const ringLayer = L.layerGroup().addTo(map);
 const trailLayer = L.layerGroup().addTo(map);
@@ -2193,6 +2245,12 @@ function clearFilters() {
     const el = $(id); if (!el) continue;
     if (el.type === "checkbox") el.checked = def; else el.value = def;
   }
+  /* Not in FILTER_DEFAULTS (the selector alone filters nothing
+     while Watchlist-only is off, so it must not inflate the
+     badge), but Clear-all must reset it or re-checking the
+     toggle later silently filters to the old list. */
+  if ($("fWatchlistList")) $("fWatchlistList").value = "";
+  savedWatchlistFilter = "";
   for (const s of SOURCES) if (sourceBoxes[s]) sourceBoxes[s].checked = true;
   classOff = new Set(); paOff = new Set(); onlyFlags = new Set();
   pendingPaOnlyCategory = "";
@@ -2912,9 +2970,22 @@ function openDetailPanel(title, html) {
    in specific lists. */
 let watchState = null;
 function watchKeys(ac) {
-  return [ac.hex, ac.r, String(ac.flight || "").trim()]
+  const keys = [ac.hex, ac.r, String(ac.flight || "").trim()]
     .filter(v => typeof v === "string" && v.trim())
     .map(v => v.trim().toUpperCase());
+  /* Mirror the server's short-hex zero-fill alias (entry ABC12
+     matches hex 0ABC12 in alerts/passes/cold): without it the
+     ring/filter/star disagreed with the server for the same
+     aircraft. Both directions, hex key only. */
+  const hex = typeof ac.hex === "string"
+    ? ac.hex.trim().toUpperCase() : "";
+  const m = hex.match(/^(~?)([0-9A-F]{1,6})$/);
+  if (m) {
+    if (m[2].length < 6) keys.push(m[1] + m[2].padStart(6, "0"));
+    const stripped = m[2].replace(/^0+(?=[0-9A-F])/, "");
+    if (stripped !== m[2]) keys.push(m[1] + stripped);
+  }
+  return keys;
 }
 function parseWatchData(data) {
   const env = new Set((Array.isArray(data && data.env_watchlist)
@@ -3020,6 +3091,12 @@ function renderStarLists(ac) {
 }
 let watchlistSeq = 0;
 async function watchApi(method, url, body) {
+  /* Claim the seq at issue time, not on response: two quick
+     mutations whose responses arrive out of order used to apply
+     the stale one last, leaving ring/filter/star wrong until
+     reload. A stale response now triggers a refetch so the UI
+     converges on server truth either way. */
+  const seq = ++watchlistSeq;
   const r = await fetch(url, {method: method,
     headers: body ? {"Content-Type": "application/json"} : undefined,
     body: body ? JSON.stringify(body) : undefined});
@@ -3027,9 +3104,12 @@ async function watchApi(method, url, body) {
   if (!r.ok)
     throw new Error((data && data.error) || ("HTTP " + r.status));
   if (data) {
-    watchlistSeq++;  // this response is the freshest state
-    watchState = parseWatchData(data);
-    renderWatchlistList();
+    if (seq === watchlistSeq) {
+      watchState = parseWatchData(data);
+      renderWatchlistList();
+    } else if (typeof refreshWatchlist === "function") {
+      refreshWatchlist();
+    }
   }
   return data;
 }
@@ -3051,7 +3131,12 @@ function renderWatchlistFilterOptions() {
       add("env", "Server env (read-only) — " + watchState.env.size);
   }
   sel.value = [...sel.options].some(o => o.value === want) ? want : "";
-  savedWatchlistFilter = sel.value;
+  /* Before the watchlist fetch lands the only option is "", so
+     adopting sel.value here would erase a restored/saved-view
+     selection before it ever had a chance to apply. Keep the
+     pending value until real options exist. */
+  if (watchState) savedWatchlistFilter = sel.value;
+  else if (want) savedWatchlistFilter = want;
   const addSel = $("watchListSelect");
   if (addSel && watchState) {
     const wantAdd = addSel.value || watchState.defaultId;
@@ -3970,12 +4055,16 @@ $("lMetar").addEventListener("change", () => {
   else { metarSeq++; metarLayer.clearLayers(); }
 });
 
-/* ---------- heatmap ---------- */
-let heatSeq = 0;
+/* ---------- heatmap (Leaflet.heat) ---------- */
+let heatSeq = 0, heatInFlight = false, heatQueued = false;
 async function refreshHeatmap() {
   if (!$("lHeatmap").checked ||
       !(config.features.heatmap !== undefined
         ? config.features.heatmap : config.features.history)) return;
+  /* In-flight guard: pan/zoom/filter changes during a slow
+     fetch queue one rerun instead of stacking scans. */
+  if (heatInFlight) { heatQueued = true; return; }
+  heatInFlight = true;
   /* A slow earlier response must not overwrite a newer view/filter. */
   const seq = ++heatSeq;
   const now = Math.floor(Date.now() / 1000);
@@ -3986,6 +4075,8 @@ async function refreshHeatmap() {
     const zoomCells = [[11,0.005],[10,0.01],[9,0.025],[8,0.05],
                        [7,0.1],[6,0.25],[5,0.5],[0,1.0]];
     const autoCell = zoomCells.find(([z]) => map.getZoom() >= z)[1];
+    /* Detail = server aggregation cell size; radius/blur/
+       intensity sliders control Leaflet.heat rendering. */
     const cellSize = detail === "fine" ? 0.01
       : detail === "medium" ? 0.1
       : detail === "coarse" ? 0.5 : autoCell;
@@ -3994,34 +4085,39 @@ async function refreshHeatmap() {
       "&from=" + from + "&to=" + to + "&cell=" + cellSize +
       "&kind=" + encodeURIComponent(kind));
     if (seq !== heatSeq || !$("lHeatmap").checked) return;
-    heatLayer.clearLayers();
     $("heatNote").textContent = data.error
       ? "Heatmap unavailable: " + data.error
       : (data.truncated
         ? "Showing the hottest 20,000 cells — zoom in or pick a " +
-          "coarser detail for full coverage."
+          "coarser detail for full coverage. "
         : "") +
-        (data.source ? (data.truncated ? " " : "") +
-          "Source: " + (data.source === "storage"
+        (data.source ? "Source: " + (data.source === "storage"
             ? "QuestDB/Parquet (routed)" : "SQLite history") + "."
           : "");
-    const cell = typeof data.cell === "number" ? data.cell : 0.5;
-    const cells = data.cells || [];
-    const max = cells.reduce((m, c) => Math.max(m, c.count || 0), 1);
-    for (const c of cells) {
-      if (typeof c.lat !== "number" || typeof c.lon !== "number") continue;
-      const ratio = Math.log1p(c.count || 0) / Math.log1p(max);
-      /* lat/lon taken as the cell's south-west corner */
-      L.rectangle([[c.lat, c.lon], [c.lat + cell, c.lon + cell]], {
-        renderer: heatRenderer,
-        stroke: false, fillColor: "#ff5722", fillOpacity: 0.12 + 0.63 * ratio
-      }).bindTooltip((c.count || 0) + " reports").addTo(heatLayer);
+    /* Weighted points [lat, lon, intensity] from the server;
+       fall back to deriving them from cells for older payloads. */
+    let points = Array.isArray(data.points) ? data.points : null;
+    if (!points) {
+      const cell = typeof data.cell === "number" ? data.cell : 0.5;
+      const cells = data.cells || [];
+      const max = cells.reduce((m, c) => Math.max(m, c.count || 0), 1);
+      points = cells.filter(c => typeof c.lat === "number" &&
+        typeof c.lon === "number").map(c => [
+          c.lat + cell / 2, c.lon + cell / 2,
+          Math.log1p(c.count || 0) / Math.log1p(max)]);
     }
+    heatLayer.setOptions(heatOptions());
+    heatLayer.setLatLngs(points);
   } catch (e) { /* keep old layer on error */ }
+  finally {
+    heatInFlight = false;
+    if (heatQueued) { heatQueued = false; refreshHeatmap(); }
+  }
 }
 $("lHeatmap").addEventListener("change", () => {
   if ($("lHeatmap").checked) refreshHeatmap();
-  else { heatSeq++; heatLayer.clearLayers(); $("heatNote").textContent = ""; }
+  else { heatSeq++; heatQueued = false; clearHeat();
+         $("heatNote").textContent = ""; }
 });
 ["heatKind", "heatDetail"].forEach(id => {
   const el = $(id);
@@ -4030,6 +4126,13 @@ $("lHeatmap").addEventListener("change", () => {
     if ($("lHeatmap").checked) refreshHeatmap();
   });
 });
+["heatRadius", "heatBlur", "heatIntensity"].forEach(id => {
+  const el = $(id);
+  if (el) el.addEventListener("input", () => {
+    applyHeatOptions(); saveState();
+  });
+});
+applyHeatOptions();
 
 /* ---------- stats & alerts ---------- */
 async function refreshStats() {
@@ -4654,7 +4757,7 @@ const CONTROL_IDS = ["fWatchlist","fWatchlistList","fInteresting","fRare","fType
   "fSquawk","fEmitter","fGround","fAltMin","fAltMax","fGsMin","fGsMax",
   "fVertical","fDistMax","fAgeMax",
   "lTrails","lLabels","lRings","lReceiverMarkers","lTerminator","lMetar",
-  "lHeatmap","heatKind","heatDetail","lCorridors","lPrediction","lGeofences",
+  "lHeatmap","heatKind","heatDetail","heatRadius","heatBlur","heatIntensity","lCorridors","lPrediction","lGeofences",
   "lPlaneAlertBadges","lWatchlistRing","lInterestingMarkers","lRareMarkers",
   "lColorMode","lLabelMode","lLabelZoom","lTrailLength","lTrailFade",
   "lTrailOpacity","lStaleFade","lLabelDeclutter","lCluster",
@@ -5933,7 +6036,7 @@ async function refreshWatchlist() {
 async function addWatchlist() {
   const input = $("watchInput"), entry = input.value.trim().toUpperCase();
   if (!entry) return;
-  if (!/^~?[A-Z0-9-]{1,16}$/.test(entry)) {
+  if (!/^~?[A-Z0-9](?:[A-Z0-9-]{0,14}[A-Z0-9])?$/.test(entry)) {
     $("watchMsg").textContent =
       "entry must be 1-16 letters, digits or hyphens (hex, registration or callsign; ~hex for non-ICAO)";
     return;
@@ -5974,6 +6077,8 @@ function currentControls() {
     const el = $(id);
     if (el) controls[id] = (el.type === "checkbox") ? el.checked : el.value;
   }
+  if (!controls.fWatchlistList && savedWatchlistFilter)
+    controls.fWatchlistList = savedWatchlistFilter;
   const sources = {};
   for (const s of SOURCES) if (sourceBoxes[s]) sources[s] = sourceBoxes[s].checked;
   const c = map.getCenter();
@@ -6034,7 +6139,7 @@ function applyStateObject(state, opts) {
         typeof v.lat === "number" && isFinite(v.lat) && Math.abs(v.lat) <= 90 &&
         typeof v.lon === "number" && isFinite(v.lon) && Math.abs(v.lon) <= 180) {
       const zoom = (typeof v.zoom === "number" && isFinite(v.zoom))
-        ? Math.min(19, Math.max(0, v.zoom)) : map.getZoom();
+        ? Math.min(20, Math.max(0, v.zoom)) : map.getZoom();
       savedView = {lat: v.lat, lon: v.lon, zoom: zoom};
       if (opts && opts.persist === false) {
         /* Share-link apply: setView's moveend must not saveState
@@ -6067,7 +6172,8 @@ function applyStateObject(state, opts) {
   else { trailsSeq++; trailLayer.clearLayers(); }
     if ($("lMetar").checked) refreshMetar();
   else { metarSeq++; metarLayer.clearLayers(); }
-    if ($("lHeatmap").checked) refreshHeatmap(); else heatLayer.clearLayers();
+    applyHeatOptions();
+    if ($("lHeatmap").checked) refreshHeatmap(); else clearHeat();
     if ($("lCorridors") && $("lCorridors").checked) refreshCorridors();
     else corridorLayer.clearLayers();
     drawPrediction(); drawGeofences();
@@ -6133,6 +6239,11 @@ function updateUrl() {
     p.set("only", [...onlyFlags].join(","));
     for (const cat of paOff) p.append("paOff", cat);
     flag("fWatchlist", "watch");
+    /* The selected watchlist is part of the filter: omitting it
+       made a share link reproduce as "all enabled + env", a
+       wider filter than the sender saw. */
+    p.set("watchlist", ($("fWatchlistList") &&
+      $("fWatchlistList").value) || savedWatchlistFilter || "");
     flag("fInteresting", "int"); flag("fRare", "rare");
     for (const [id, key] of [["fType","type"],["fCallsign","call"],
         ["fReg","reg"],["fHex","hex"],["fSquawk","sq"],["fEmitter","emit"],
@@ -6182,6 +6293,8 @@ function parseUrlState() {
   if (p.has("pa")) controls.fPlaneAlert = p.get("pa") === "1";
   if (p.has("pacat")) controls.fPaCategory = p.get("pacat");
   flag("watch", "fWatchlist");
+  if (p.has("watchlist"))
+    controls.fWatchlistList = String(p.get("watchlist")).slice(0, 64);
   flag("int", "fInteresting"); flag("rare", "fRare");
   for (const [key, id] of [["type","fType"],["call","fCallsign"],
       ["reg","fReg"],["hex","fHex"],["sq","fSquawk"],["emit","fEmitter"],
@@ -7084,6 +7197,8 @@ async function refreshEvents() {
   }
 }
 function openEventLog() {
+  if ($("detailPanel").classList.contains("open"))
+    closeAircraftDetail();  // else Info stays hidden under detail
   closeMobileSheets("info");
   $("infoPanel").classList.remove("collapsed");
   syncRightDock(); saveState();
@@ -7355,9 +7470,24 @@ document.addEventListener("keydown", ev => {
     ev.preventDefault(); togglePalette(); return;
   }
   if (ev.key === "Escape" && fenceMode) { cancelDrawing(); return; }
-  if (ev.key === "Escape") { togglePalette(false); toggleHelp(false);
-    setMenuOpen("filters", false); setMenuOpen("layers", false);
-    closeAircraftDetail(); return; }
+  if (ev.key === "Escape") {
+    /* Topmost only: one Escape used to close palette, help,
+       Filters, Layers AND the aircraft detail (clearing its
+       trail) at once, yet never closed the settings panel. */
+    if ($("palette").classList.contains("on")) togglePalette(false);
+    else if ($("helpOverlay").classList.contains("on"))
+      toggleHelp(false);
+    else if ($("filtersPanel").classList.contains("open")) {
+      setMenuOpen("filters", false); $("railFilters").focus();
+    } else if ($("layersPanel").classList.contains("open")) {
+      setMenuOpen("layers", false); $("railLayers").focus();
+    } else if ($("detailPanel").classList.contains("open"))
+      closeAircraftDetail();
+    else if (!$("panel").classList.contains("collapsed")) {
+      togglePanel(true); $("panelToggle").focus();
+    }
+    return;
+  }
   if ($("palette").classList.contains("on")) {
     if (ev.key === "ArrowDown") { ev.preventDefault();
       paletteIndex = Math.min(paletteIndex + 1, paletteFiltered.length - 1);
@@ -7408,8 +7538,12 @@ function wireNewSections() {
   wireAlertTuning();
   $("railFilters").addEventListener("click", () => toggleMenu("filters"));
   $("railLayers").addEventListener("click", () => toggleMenu("layers"));
-  $("filtersClose").addEventListener("click", () => setMenuOpen("filters", false));
-  $("layersClose").addEventListener("click", () => setMenuOpen("layers", false));
+  $("filtersClose").addEventListener("click", () => {
+    setMenuOpen("filters", false); $("railFilters").focus();
+  });
+  $("layersClose").addEventListener("click", () => {
+    setMenuOpen("layers", false); $("railLayers").focus();
+  });
   $("receiverSelect").addEventListener("change", refreshCoverage);
   for (const id of ["coverageDays", "coverageCompare", "coverageSource"])
     if ($(id)) $(id).addEventListener("change", refreshCoverage);
@@ -7509,7 +7643,7 @@ function applyFeatures() {
      is kept so the preference returns if the feature is re-enabled. */
   if (!f.metar) metarLayer.clearLayers();
   if (!(f.heatmap !== undefined ? f.heatmap : f.history))
-    heatLayer.clearLayers();
+    clearHeat();
   $("pbToggle").disabled = !(f.playback !== undefined ? f.playback
                                                      : f.history);
   if (!f.alerts) $("alertsSection").classList.add("is-hidden");

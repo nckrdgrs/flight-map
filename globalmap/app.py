@@ -1014,18 +1014,29 @@ WATCHLIST_MAX = 1000          # entries per list
 WATCHLISTS_MAX = 50           # named lists
 WATCHLIST_NAME_MAX = 60
 # Optional leading ~ : non-ICAO hexes from the feeds carry it
-# (e.g. ~a1b2c3) and alert matching compares the full hex.
-WATCHLIST_RE = re.compile(r"~?[A-Za-z0-9-]{1,16}\Z")
+# (e.g. ~a1b2c3) and alert matching compares the full hex. An
+# entry must contain at least one letter/digit: bare "-" / "---"
+# used to be accepted and could never match anything.
+WATCHLIST_RE = re.compile(
+    r"~?[A-Za-z0-9](?:[A-Za-z0-9-]{0,14}[A-Za-z0-9])?\Z")
 _WATCHLIST_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
+# "env" is the built-in server-env list's id in the payload and
+# the filter selector; a user list with that id could never be
+# selected (the selector resolves "env" to the built-in first).
+WATCHLIST_RESERVED_IDS = {"env"}
 
 
 def _clean_watch_entries(raw):
     out = set()
     if isinstance(raw, (list, tuple, set)):
         for x in raw:
-            e = str(x).strip().upper()
+            if not isinstance(x, str):
+                continue  # True/None/123456 are not entries
+            e = x.strip().upper()
             if e and WATCHLIST_RE.match(e):
                 out.add(e)
+                if len(out) >= WATCHLIST_MAX:
+                    break
     return out
 
 
@@ -1045,18 +1056,33 @@ def _parse_watchlist_state(data):
             or not isinstance(data.get("lists"), list):
         return None
     lists, seen_ids, seen_names = [], set(), set()
-    for raw in data["lists"][:WATCHLISTS_MAX]:
+    # Validate first, cap after: slicing the raw array first let
+    # 50 junk rows push a valid list past the cap, and the next
+    # save then destroyed it in the file.
+    for raw in data["lists"]:
+        if len(lists) >= WATCHLISTS_MAX:
+            break
         if not isinstance(raw, dict):
             continue
-        lid = str(raw.get("id") or "").strip()
-        name = str(raw.get("name") or "").strip()[:WATCHLIST_NAME_MAX]
+        lid = raw.get("id").strip() \
+            if isinstance(raw.get("id"), str) else ""
+        name = raw.get("name").strip()[:WATCHLIST_NAME_MAX] \
+            if isinstance(raw.get("name"), str) else ""
         if not _WATCHLIST_ID_RE.match(lid) or not name \
-                or lid in seen_ids or name.lower() in seen_names:
+                or lid in seen_ids or lid in WATCHLIST_RESERVED_IDS \
+                or name.lower() in seen_names:
             continue
         seen_ids.add(lid)
         seen_names.add(name.lower())
+        # A hand-edited "enabled": "false" / 0 means disabled;
+        # only a real boolean True (or a missing key) enables.
+        enabled = raw.get("enabled", True)
+        if isinstance(enabled, str):
+            enabled = enabled.strip().lower() \
+                not in ("false", "0", "no", "off", "")
         lists.append({"id": lid, "name": name,
-                      "enabled": raw.get("enabled", True) is not False,
+                      "enabled": enabled is not False
+                      and enabled != 0,
                       "entries": _clean_watch_entries(
                           raw.get("entries"))})
     if not lists:
@@ -1067,13 +1093,31 @@ def _parse_watchlist_state(data):
     return {"default_list_id": default_id, "lists": lists}
 
 
+_watchlist_load_failed = False  # file existed but did not parse
+
+
 def _load_watchlists():
-    global _watchlists
+    global _watchlists, _watchlist_load_failed
     if _watchlists is None:
+        state = None
         try:
-            with open(WATCHLIST_FILE, encoding="utf-8") as fh:
-                state = _parse_watchlist_state(json.load(fh))
+            # Bounded read: 50 lists x 1000 entries is well under
+            # this; a multi-MB file is corrupt/hostile, not a
+            # watchlist, and must not be loaded whole.
+            with open(WATCHLIST_FILE, "rb") as fh:
+                raw = fh.read(4 * 1024 * 1024 + 1)
+            if len(raw) > 4 * 1024 * 1024:
+                raise ValueError("watchlist file too large")
+            state = _parse_watchlist_state(
+                json.loads(raw.decode("utf-8")))
+            if state is None:
+                raise ValueError("unusable watchlist file")
+        except FileNotFoundError:
+            state = None
         except Exception:
+            # Remember: the next save would otherwise overwrite
+            # the only copy of whatever was in the file.
+            _watchlist_load_failed = True
             state = None
         _watchlists = state or _default_watchlist_state()
     return _watchlists
@@ -1169,10 +1213,23 @@ def watchlist_save():
                           for l in state["lists"]]}
         parent = os.path.dirname(os.path.abspath(WATCHLIST_FILE))
         os.makedirs(parent, exist_ok=True)
+        global _watchlist_load_failed
+        if _watchlist_load_failed:
+            # Preserve the unparseable original beside the new
+            # file instead of silently destroying it on save.
+            try:
+                if os.path.exists(WATCHLIST_FILE):
+                    os.replace(WATCHLIST_FILE,
+                               WATCHLIST_FILE + ".bak")
+            except OSError:
+                pass
+            _watchlist_load_failed = False
         tmp = "%s.tmp-%d" % (WATCHLIST_FILE, threading.get_ident())
         try:
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump(data, fh)
+                fh.flush()
+                os.fsync(fh.fileno())
             os.replace(tmp, WATCHLIST_FILE)
         except Exception:
             try:
@@ -1234,7 +1291,8 @@ def watchlist_create(name):
         base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") \
             or "list"
         lid, n = base[:48], 2
-        while _watchlist_by_id(state, lid) is not None:
+        while _watchlist_by_id(state, lid) is not None \
+                or lid in WATCHLIST_RESERVED_IDS:
             lid = "%s-%d" % (base[:44], n)
             n += 1
         state["lists"].append({"id": lid, "name": name,
@@ -1296,19 +1354,20 @@ def watchlist_add_entry(entry, list_id=None):
 
 
 def watchlist_remove_entry(entry, list_id=None):
-    """Remove from one list, or from every user list when
-    list_id is None (legacy DELETE behaviour)."""
+    """Remove from one list; the default list when list_id is
+    None, matching legacy POST and the README (it used to strip
+    the entry from every list, which no legacy client asked
+    for -- pre-named-lists there was only the one list)."""
     entry = entry.strip().upper() if isinstance(entry, str) else ""
+    if not entry:
+        raise ValueError("entry required")
 
     def fn(state):
-        if list_id:
-            lst = _watchlist_by_id(state, list_id)
-            if lst is None:
-                raise KeyError(list_id)
-            lst["entries"].discard(entry)
-        else:
-            for lst in state["lists"]:
-                lst["entries"].discard(entry)
+        lid = list_id or state["default_list_id"]
+        lst = _watchlist_by_id(state, lid)
+        if lst is None:
+            raise KeyError(lid)
+        lst["entries"].discard(entry)
         return entry
     return _watchlist_mutate(fn)
 
@@ -2107,24 +2166,36 @@ class History:
         self._last_squawk = {h: s for h, s in self._last_squawk.items()
                              if h in self._last}
         deleted = 0
+        gate_rowid = self._coverage_delete_gate_rowid()
         for military, days in (
                 (1, HISTORY_MILITARY_RETENTION_DAYS),
                 (0, HISTORY_OTHER_RETENTION_DAYS)):
-            cutoff = now - days * 86400
             if not military and HISTORY_COMPACT_ENABLE:
-                # Align with compact()'s whole-hour folding, or
-                # prune would delete the partial hour compact has
-                # not folded yet.
-                cutoff = int(cutoff // 3600) * 3600
+                # compact() owns civil deletion (it folds first,
+                # under the same gates); prune deleting here
+                # directly could beat them.
+                deleted += self.compact(now=now)
+                continue
+            cutoff = now - days * 86400
+            cutoff = self._rhythm_delete_gate_ts(cutoff, now)
             # Chunked, releasing the lock between chunks, so a huge
             # backlog never stalls recording for one giant DELETE.
             while True:
                 with self._lock:
-                    cur = self._conn.execute(
-                        "DELETE FROM positions WHERE rowid IN"
-                        " (SELECT rowid FROM positions"
-                        "  WHERE military = ? AND ts < ? LIMIT 20000)",
-                        (military, cutoff))
+                    if gate_rowid is None:
+                        cur = self._conn.execute(
+                            "DELETE FROM positions WHERE rowid IN"
+                            " (SELECT rowid FROM positions"
+                            "  WHERE military = ? AND ts < ?"
+                            "  LIMIT 20000)",
+                            (military, cutoff))
+                    else:
+                        cur = self._conn.execute(
+                            "DELETE FROM positions WHERE rowid IN"
+                            " (SELECT rowid FROM positions"
+                            "  WHERE military = ? AND ts < ?"
+                            "  AND rowid <= ? LIMIT 20000)",
+                            (military, cutoff, gate_rowid))
                     self._conn.commit()
                 deleted += cur.rowcount
                 if cur.rowcount < 20000:
@@ -2674,6 +2745,21 @@ class History:
             self._conn.commit()
         return key
 
+    def _configured_coverage_origins(self):
+        """Origin keys for the currently configured receivers.
+        Only these fold routinely: every past antenna position
+        used to stay in the meta table forever, consuming the
+        shared build budget (oldest first) and doing N-times
+        work per row after N position tweaks. A non-configured
+        origin keeps its folded rollup; if the antenna moves
+        back it resumes from its watermark."""
+        out = []
+        for rcv in receivers_list():
+            if _valid_lat_lon(rcv.get("lat"), rcv.get("lon")):
+                out.append(self._coverage_origin_key(
+                    rcv["lat"], rcv["lon"]))
+        return out
+
     def _ensure_receiver_coverage_origins(self):
         for rcv in receivers_list():
             if _valid_lat_lon(rcv.get("lat"), rcv.get("lon")):
@@ -2685,27 +2771,58 @@ class History:
             " WHERE origin=?", (origin,)).fetchone()
         if row is None:
             return 0
+        watermark = row[0] or 0
         max_rowid = self._reader().execute(
             "SELECT COALESCE(MAX(rowid),0) FROM positions"
         ).fetchone()[0]
-        return max(0, max_rowid - (row[0] or 0))
+        if max_rowid < watermark:
+            # Rowids were reused/renumbered (prune emptied the
+            # table during a >retention outage, tail deletion,
+            # VACUUM): every surviving row is at or below the
+            # watermark and new rows would be skipped until
+            # rowids climbed past it -- at global scale, possibly
+            # forever. All rows count as pending; the builder
+            # resets the watermark and re-folds (max range stays
+            # exact; report counts may double for survivors).
+            return self._reader().execute(
+                "SELECT COUNT(*) FROM positions").fetchone()[0]
+        # A real count, not MAX(rowid)-watermark: prune-created
+        # rowid gaps inflated "N rows to go" and the sync-build
+        # threshold.
+        return self._reader().execute(
+            "SELECT COUNT(*) FROM positions WHERE rowid>?",
+            (watermark,)).fetchone()[0]
 
-    def build_coverage_rollup(self, max_rows=200000, now=None):
+    def build_coverage_rollup(self, max_rows=200000, now=None,
+                              extra_origin=None):
         """Fold recorded positions into the hourly sector rollup,
         by rowid watermark per origin. Chunked and resumable:
         legacy history backfills over successive calls, new rows
         fold in as the recorder calls this, and the polar request
         path never scans positions. Returns rows processed; 0
-        when another builder already holds the lock."""
+        when another builder already holds the lock. Only
+        configured receiver origins fold (plus extra_origin for
+        an explicit polar read), configured first, so stale
+        origins cannot starve the current one of budget."""
         if not self.enabled:
             return 0
         if not self._coverage_build_lock.acquire(blocking=False):
             return 0
         try:
             self._ensure_receiver_coverage_origins()
-            origins = self._reader().execute(
-                "SELECT origin, lat, lon, watermark"
-                " FROM coverage_rollup_meta").fetchall()
+            wanted = self._configured_coverage_origins()
+            if extra_origin and extra_origin not in wanted:
+                wanted.append(extra_origin)
+            if not wanted:
+                return 0
+            marks = ",".join("?" * len(wanted))
+            rows_by_origin = {
+                r[0]: r for r in self._reader().execute(
+                    "SELECT origin, lat, lon, watermark"
+                    " FROM coverage_rollup_meta"
+                    " WHERE origin IN (%s)" % marks, wanted)}
+            origins = [rows_by_origin[o] for o in wanted
+                       if o in rows_by_origin]
             budget = max(0, int(max_rows))
             processed = 0
             for origin, rlat, rlon, watermark in origins:
@@ -2713,6 +2830,22 @@ class History:
                     break
                 if not _valid_lat_lon(rlat, rlon):
                     continue
+                watermark = watermark or 0
+                max_rowid = self._reader().execute(
+                    "SELECT COALESCE(MAX(rowid),0) FROM positions"
+                ).fetchone()[0]
+                if max_rowid < watermark:
+                    # Rowid reuse/renumbering (see
+                    # _coverage_pending_rows): reset and re-fold
+                    # rather than skipping new rows forever.
+                    watermark = 0
+                    with self._lock:
+                        self._conn.execute(
+                            "UPDATE coverage_rollup_meta"
+                            " SET watermark=0, updated_ts=?"
+                            " WHERE origin=?",
+                            (time.time(), origin))
+                        self._conn.commit()
                 while budget > 0:
                     chunk = min(budget, 50000)
                     rows = self._reader().execute(
@@ -2788,15 +2921,28 @@ class History:
         origin = self._ensure_coverage_origin(rlat, rlon)
         pending = self._coverage_pending_rows(origin)
         if 0 < pending <= 200000:
-            self.build_coverage_rollup(max_rows=pending)
+            self.build_coverage_rollup(max_rows=pending,
+                                       extra_origin=origin)
             pending = self._coverage_pending_rows(origin)
         if pending > 0:
             thread = self._coverage_backfill_thread
             if thread is None or not thread.is_alive():
                 def _backfill():
-                    while self._coverage_pending_rows(origin) > 0:
+                    # Drain every configured origin plus this
+                    # one: a thread bound to the origin that
+                    # started it left a second origin reporting
+                    # "backfilling" with nothing backfilling it.
+                    while True:
+                        todo = [origin] + [
+                            o for o in
+                            self._configured_coverage_origins()
+                            if o != origin]
+                        if not any(self._coverage_pending_rows(o)
+                                   for o in todo):
+                            break
                         if not self.build_coverage_rollup(
-                                max_rows=200000):
+                                max_rows=200000,
+                                extra_origin=origin):
                             time.sleep(0.2)
                         else:
                             # Yield between chunks so recording
@@ -2853,10 +2999,11 @@ class History:
         """Coverage polar for the last `days`, optionally with the
         previous equal-length period overlaid (week-over-week at
         days=7). Each sector gains prev_max_nm / prev_count /
-        delta_nm when comparing. Previous-period data is bounded
-        by history retention (civil raw rows default to 7 days),
-        so a sparse previous polar may mean pruning, not a dead
-        antenna -- `previous.points` says how much data backed it.
+        delta_nm when comparing. Previous-period data comes from
+        the sector rollup (kept 400 days), bounded by what raw
+        history still held when backfill first ran, so a sparse
+        previous polar may mean pruning, not a dead antenna --
+        `previous.points` says how much data backed it.
         Dead sectors (regressed vs previous, or a deep notch vs
         neighbours) are listed in `dead_sectors`."""
         now = time.time() if now is None else now
@@ -2932,7 +3079,13 @@ class History:
         7-day chart fills before deep history. Bounded lookback
         matches the 400-day rollup retention."""
         now = time.time() if now is None else now
-        last_complete = int(now // 3600) * 3600 - 3600
+        # Grace period: positions can legitimately arrive ~90 s
+        # (EXPIRE_S) plus poll lag after their timestamp, so an
+        # hour finalized the second it ends permanently misses
+        # late rows timestamped inside it. Finalize only hours
+        # that ended at least 10 minutes ago; rhythm() counts
+        # the grace hour live meanwhile.
+        last_complete = int((now - 600) // 3600) * 3600 - 3600
         row = self._reader().execute(
             "SELECT MIN(ts) FROM positions").fetchone()
         if not row or row[0] is None:
@@ -2948,8 +3101,73 @@ class History:
         return [h for h in range(last_complete, first_hour - 1,
                                  -3600) if h not in done]
 
+    # ---- deletion gates: prune/compact must not delete rows
+    # the rollups have not folded yet. On startup one bounded
+    # build ran, then compact+prune immediately deleted any
+    # larger expired backlog unfolded while reporting backfill
+    # complete -- the data was in the DB and the code threw it
+    # away before folding. Deletion now waits for the builders
+    # (recorder builds every minute; backfill threads drain).
+    def _coverage_delete_gate_rowid(self):
+        """Highest rowid prune/compact may delete, or None when
+        no receiver origin is configured (no polar to feed)."""
+        origins = self._configured_coverage_origins()
+        if not origins:
+            return None
+        self._ensure_receiver_coverage_origins()
+        marks = ",".join("?" * len(origins))
+        rows = self._reader().execute(
+            "SELECT watermark FROM coverage_rollup_meta"
+            " WHERE origin IN (%s)" % marks, origins).fetchall()
+        if len(rows) < len(origins):
+            return 0
+        gate = min(r[0] or 0 for r in rows)
+        max_rowid = self._reader().execute(
+            "SELECT COALESCE(MAX(rowid),0) FROM positions"
+        ).fetchone()[0]
+        if max_rowid < gate:
+            return 0  # rowid reuse: builder must re-fold first
+        return gate
+
+    def _rhythm_delete_gate_ts(self, cutoff, now):
+        """Effective deletion cutoff: rows in hours rhythm has
+        not finalized (within its 400-day lookback) survive.
+        Expiring missing hours finalize first, oldest first,
+        under a deadline; whatever remains gates deletion."""
+        last_complete = int((now - 600) // 3600) * 3600 - 3600
+        bound = last_complete - 400 * 86400
+        # Hours that contain rows older than cutoff:
+        expiring_end = min(int(cutoff // 3600) * 3600,
+                           last_complete)
+        if expiring_end < bound:
+            return cutoff
+        done = {r[0] for r in self._reader().execute(
+            "SELECT DISTINCT hour FROM rhythm_hours"
+            " WHERE hour>=? AND hour<=?", (bound, expiring_end))}
+        # Only hours actually holding positions matter; empty
+        # hours finalize instantly in the normal build and
+        # deleting nothing from them loses nothing.
+        present = [r[0] for r in self._reader().execute(
+            "SELECT DISTINCT CAST(ts/3600 AS INTEGER)*3600"
+            " FROM positions WHERE ts<? AND ts>=?",
+            (cutoff, bound))]
+        missing = sorted(h for h in present
+                         if h not in done and h <= last_complete)
+        if missing:
+            self.build_rhythm_rollup(max_hours=len(missing),
+                                     now=now, deadline_s=8,
+                                     hours=missing)
+            done = {r[0] for r in self._reader().execute(
+                "SELECT DISTINCT hour FROM rhythm_hours"
+                " WHERE hour>=? AND hour<=?",
+                (bound, expiring_end))}
+            missing = [h for h in missing if h not in done]
+        if missing:
+            return min(cutoff, missing[0])
+        return cutoff
+
     def build_rhythm_rollup(self, max_hours=48, now=None,
-                            deadline_s=None):
+                            deadline_s=None, hours=None):
         """Finalize hourly distinct-aircraft counts (military vs
         civil) into rhythm_hours, newest missing hour first,
         bounded per call and resumable. Each hour is one indexed
@@ -2961,7 +3179,8 @@ class History:
         if not self._rhythm_build_lock.acquire(blocking=False):
             return 0
         try:
-            missing = self._rhythm_missing_hours(now=now)
+            missing = list(hours) if hours is not None \
+                else self._rhythm_missing_hours(now=now)
             done = 0
             started = time.time()
             for hour in missing[:max(0, int(max_hours))]:
@@ -3063,17 +3282,25 @@ class History:
                 b[key] = n or 0
                 if n:
                     result["approximate_hours"] += 1
-        # Current partial hour, live: bounded to one hour range.
+        # Current partial hour and the not-yet-finalized grace
+        # hour before it, live: bounded to two hour ranges. A
+        # grace hour already finalized (older build) keeps its
+        # rollup value; only unfinalized hours count live.
         cur_hour = int(now // 3600) * 3600
-        if cur_hour >= since:
-            b = {"ts": cur_hour, "military": 0, "civil": 0}
+        finalized = {r[0] for r in self._reader().execute(
+            "SELECT DISTINCT hour FROM rhythm_hours"
+            " WHERE hour>=?", (cur_hour - 3600,))}
+        for hour in (cur_hour - 3600, cur_hour):
+            if hour < since or hour in finalized:
+                continue
+            b = {"ts": hour, "military": 0, "civil": 0}
             for mil, n in self._reader().execute(
                     "SELECT military, COUNT(DISTINCT hex)"
                     " FROM positions WHERE ts>=? AND ts<=?"
-                    " GROUP BY military", (cur_hour, now)):
+                    " GROUP BY military", (hour, now)):
                 b["military" if mil else "civil"] = n or 0
-            if b["military"] or b["civil"] or cur_hour in buckets:
-                buckets[cur_hour] = b
+            if b["military"] or b["civil"] or hour in buckets:
+                buckets[hour] = b
         result["buckets"] = [buckets[k] for k in sorted(buckets)
                              if buckets[k]["military"]
                              or buckets[k]["civil"]]
@@ -3385,13 +3612,39 @@ class History:
         # aircraft (max of slices, not the union).
         cutoff = int((now - HISTORY_OTHER_RETENTION_DAYS * 86400)
                      // 3600) * 3600
+        # Deletion gates (see _coverage_delete_gate_rowid): do
+        # not fold/delete rows coverage or rhythm have not
+        # folded yet. Folding gated rows here and deleting them
+        # would lose them from the polar; folding without
+        # deleting would double-count on the next compact.
+        cutoff = self._rhythm_delete_gate_ts(cutoff, now)
+        gate_rowid = self._coverage_delete_gate_rowid()
+        if gate_rowid is not None:
+            row = self._reader().execute(
+                "SELECT MIN(ts) FROM positions"
+                " WHERE military=0 AND rowid>?", (gate_rowid,)
+            ).fetchone()
+            if row and row[0] is not None:
+                # Whole hours only, and only hours with no
+                # unfolded row: an hour folded in slices
+                # undercounts distinct aircraft (MAX of slices).
+                cutoff = min(cutoff,
+                             int(row[0] // 3600) * 3600)
         folded = 0
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT CAST(ts/3600 AS INTEGER)*3600, source, COUNT(*),"
-                " COUNT(DISTINCT hex) FROM positions"
-                " WHERE military=0 AND ts<? GROUP BY 1,2",
-                (cutoff,)).fetchall()
+            if gate_rowid is None:
+                rows = self._conn.execute(
+                    "SELECT CAST(ts/3600 AS INTEGER)*3600, source,"
+                    " COUNT(*), COUNT(DISTINCT hex) FROM positions"
+                    " WHERE military=0 AND ts<? GROUP BY 1,2",
+                    (cutoff,)).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT CAST(ts/3600 AS INTEGER)*3600, source,"
+                    " COUNT(*), COUNT(DISTINCT hex) FROM positions"
+                    " WHERE military=0 AND ts<? AND rowid<=?"
+                    " GROUP BY 1,2",
+                    (cutoff, gate_rowid)).fetchall()
             for hour, source, reports, planes in rows:
                 self._conn.execute(
                     "INSERT INTO hourly_rollups VALUES (?,?,?,?,?)"
@@ -3406,11 +3659,19 @@ class History:
             # DELETE held the write lock for seconds at scale.
             while True:
                 with self._lock:
-                    cur = self._conn.execute(
-                        "DELETE FROM positions WHERE rowid IN"
-                        " (SELECT rowid FROM positions"
-                        "  WHERE military=0 AND ts<? LIMIT 20000)",
-                        (cutoff,))
+                    if gate_rowid is None:
+                        cur = self._conn.execute(
+                            "DELETE FROM positions WHERE rowid IN"
+                            " (SELECT rowid FROM positions"
+                            "  WHERE military=0 AND ts<? LIMIT 20000)",
+                            (cutoff,))
+                    else:
+                        cur = self._conn.execute(
+                            "DELETE FROM positions WHERE rowid IN"
+                            " (SELECT rowid FROM positions"
+                            "  WHERE military=0 AND ts<?"
+                            "  AND rowid<=? LIMIT 20000)",
+                            (cutoff, gate_rowid))
                     self._conn.commit()
                 if cur.rowcount < 20000:
                     break
@@ -3888,16 +4149,47 @@ def _geofence_scan(recs, now):
 
 
 def _flagged_hexes(cfg):
-    """Hexes kept full-rate in cold: watchlist (hex entries only;
-    callsign entries cannot match a hex), COLD_FLAGGED_HEXES, and
-    every plane-alert-db hex. The delivered build only passed the
-    raw watchlist, so plane-alert/COLD_FLAGGED_HEXES were silently
-    civil-downsampled despite the docs."""
+    """Hexes kept full-rate in cold: watchlist, COLD_FLAGGED_HEXES,
+    and every plane-alert-db hex. The delivered build only passed
+    the raw watchlist, so plane-alert/COLD_FLAGGED_HEXES were
+    silently civil-downsampled despite the docs. Registration /
+    callsign watchlist entries resolve to hexes through the
+    seen-aircraft ledger (last reg/callsign per hex) and current
+    traffic; an airframe never seen under that reg/callsign
+    cannot resolve yet and is downsampled until it is."""
     out = set()
+    named = set()
     for entry in watchlist_all():
         e = str(entry).strip().lower().lstrip("~")
         if re.fullmatch(r"[0-9a-f]{1,6}", e):
             out.add(e.zfill(6))
+        named.add(str(entry).strip().upper())
+    if named:
+        with lock:
+            for hex_id, rec in aircraft.items():
+                keys = {str(rec.get("r") or "").strip().upper(),
+                        str(rec.get("flight") or "").strip().upper()}
+                if keys & named:
+                    out.add(str(hex_id).lower().lstrip("~").zfill(6))
+        hist = globals().get("history")
+        if hist is not None and getattr(hist, "enabled", False):
+            try:
+                named_list = sorted(named)
+                for i in range(0, len(named_list), 400):
+                    chunk = named_list[i:i + 400]
+                    marks = ",".join("?" * len(chunk))
+                    rows = hist._reader().execute(
+                        "SELECT hex FROM seen_aircraft"
+                        " WHERE UPPER(TRIM(COALESCE(reg,'')))"
+                        " IN (%s)"
+                        " OR UPPER(TRIM(COALESCE(flight,'')))"
+                        " IN (%s)" % (marks, marks),
+                        tuple(chunk) + tuple(chunk)).fetchall()
+                    for (hex_id,) in rows:
+                        out.add(str(hex_id).lower()
+                                .lstrip("~").zfill(6))
+            except Exception:
+                pass  # ledger unavailable: hex entries still apply
     for entry in cfg.cold_flagged_hexes:
         e = str(entry).strip().lower().lstrip("~")
         if re.fullmatch(r"[0-9a-f]{1,6}", e):
@@ -4459,6 +4751,48 @@ def _routed_points(bbox, frm, to, limit, hex_id=None):
     result = _routed_history(bbox, frm, to, limit, hex_id=hex_id,
                              sampled=bool(hex_id))
     return result["points"] if result is not None else None
+
+
+def _heatmap_points(data):
+    """Add Leaflet.heat points to a heatmap payload in place.
+
+    Server-side cell aggregation stays (kind filter, routed
+    storage, 20,000-cell cap); each cell becomes one weighted
+    point [lat, lon, intensity] at the cell centre, intensity
+    log-normalised 0..1 against the hottest returned cell so a
+    few very busy cells do not wash out the rest. `cells` is
+    kept for compatibility/diagnostics; `max_count` is the raw
+    hottest-cell count the intensities were scaled against."""
+    cells = data.get("cells") or []
+    cell = data.get("cell")
+    cell = float(cell) if isinstance(cell, (int, float)) \
+        and math.isfinite(cell) and cell > 0 else 0.5
+    max_count = 0
+    for c in cells:
+        try:
+            max_count = max(max_count, int(c.get("count") or 0))
+        except (TypeError, ValueError):
+            continue
+    denom = math.log1p(max_count) if max_count > 0 else 1.0
+    points = []
+    for c in cells:
+        try:
+            lat = float(c["lat"]) + cell / 2.0
+            lon = float(c["lon"]) + cell / 2.0
+            count = int(c.get("count") or 0)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not (math.isfinite(lat) and math.isfinite(lon)):
+            continue
+        lat = max(-90.0, min(90.0, lat))
+        lon = ((lon + 540.0) % 360.0) - 180.0
+        intensity = math.log1p(max(0, count)) / denom \
+            if max_count > 0 else 0.0
+        points.append([round(lat, 6), round(lon, 6),
+                       round(min(1.0, intensity), 4)])
+    data["points"] = points
+    data["max_count"] = max_count
+    return data
 
 
 def _routed_heatmap(bbox, frm, to, cell, kind="all"):
@@ -6524,8 +6858,12 @@ def overhead_passes(now=None):
         flight = rec.get("flight") or ""
         reg = rec.get("r")
         reg_key = reg.strip().upper() if isinstance(reg, str) else ""
+        # Feeds pad callsigns with spaces; alerts strip, passes
+        # must too or the same aircraft alerts but never predicts.
+        flight_key = flight.strip().upper() \
+            if isinstance(flight, str) else ""
         watched = (rec["hex"].upper() in watch
-                   or flight.upper() in watch
+                   or (flight_key and flight_key in watch)
                    or (reg_key and reg_key in watch))
         if rec.get("alt_baro") == "ground":
             continue
@@ -7672,6 +8010,7 @@ def config():
 # ---------------------------------------------------------------- HTTP
 INDEX = Path(__file__).with_name("index.html")
 STYLE = Path(__file__).with_name("style.css")
+HEAT_JS = Path(__file__).with_name("leaflet-heat.js")
 
 
 def parse_bbox(qs):
@@ -7732,6 +8071,13 @@ class Handler(BaseHTTPRequestHandler):
             # hour of stale CSS from the same URL.
             self.send_body(STYLE.read_bytes(),
                            "text/css; charset=utf-8", 200,
+                           {"Cache-Control": "no-cache"})
+        elif path == "/leaflet-heat.js":
+            # Vendored Leaflet.heat + simpleheat (BSD-2-Clause,
+            # license in the file header); no-cache like style.css
+            # so a rebuild cannot pair new HTML with stale plugin.
+            self.send_body(HEAT_JS.read_bytes(),
+                           "text/javascript; charset=utf-8", 200,
                            {"Cache-Control": "no-cache"})
         elif path == "/api/health":
             with lock:
@@ -7860,17 +8206,17 @@ class Handler(BaseHTTPRequestHandler):
             routed = _routed_heatmap(parse_bbox(qs), frm, to,
                                      cell, kind)
             if routed is not None:
-                self.send_json(routed)
+                self.send_json(_heatmap_points(routed))
             elif history is None or not history.enabled:
-                self.send_json({"cell": cell, "kind": kind, "cells": [],
-                                "truncated": False,
-                                "source": "sqlite",
-                                "error": "history disabled"})
+                self.send_json(_heatmap_points(
+                    {"cell": cell, "kind": kind, "cells": [],
+                     "truncated": False, "source": "sqlite",
+                     "error": "history disabled"}))
             else:
                 data = history.heatmap(parse_bbox(qs), frm, to,
                                        cell, kind)
                 data["source"] = "sqlite"
-                self.send_json(data)
+                self.send_json(_heatmap_points(data))
         elif path.startswith("/api/history/"):
             frm, to = self.time_range(qs)
             hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1])
@@ -8185,6 +8531,9 @@ class Handler(BaseHTTPRequestHandler):
         except KeyError:
             self.send_json({"error": "no such watchlist"}, 404)
             return
+        except ValueError as exc:
+            self.send_json({"error": str(exc)}, 400)
+            return
         except Exception as exc:
             self.send_json({"error": "save failed: %s" % exc}, 500)
             return
@@ -8193,8 +8542,19 @@ class Handler(BaseHTTPRequestHandler):
     def handle_watchlist_update(self, list_id, body):
         name = body.get("name") if "name" in body else None
         enabled = body.get("enabled") if "enabled" in body else None
+        # Wrong-typed fields are a 400, not a silent 200 no-op:
+        # {"default": "true"} used to report success and change
+        # nothing.
+        if "name" in body and not isinstance(name, str):
+            self.send_json({"error": "name must be a string"}, 400)
+            return
         if enabled is not None and not isinstance(enabled, bool):
             self.send_json({"error": "enabled must be a boolean"}, 400)
+            return
+        if "default" in body \
+                and not isinstance(body["default"], bool):
+            self.send_json({"error": "default must be a boolean"},
+                           400)
             return
         default = body.get("default") is True
         try:

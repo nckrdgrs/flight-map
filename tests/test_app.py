@@ -939,15 +939,37 @@ class FrontendPersistenceTest(unittest.TestCase):
             'map.on("moveend", () => { if (!suppressMove) saveState(); });',
             self.html)
 
-    def test_heatmap_canvas_renderer_race_guard_and_truncation_note(self):
-        # Fine detail returns up to 20,000 cells: SVG rectangles made
-        # pan/zoom janky, a slow earlier response could overwrite a
-        # newer filter/view, and truncation was silent.
-        self.assertIn("const heatRenderer = L.canvas", self.html)
-        self.assertIn("renderer: heatRenderer", self.html)
+    def test_heatmap_leaflet_heat_race_guard_and_truncation_note(self):
+        # Leaflet.heat (vendored) renders server-aggregated weighted
+        # points on one canvas; a slow earlier response must not
+        # overwrite a newer filter/view, truncation stays reported,
+        # and overlapping refreshes queue instead of stacking.
+        self.assertIn("L.heatLayer([],", self.html)
+        self.assertIn('src="leaflet-heat.js"', self.html)
+        self.assertIn("heatLayer.setLatLngs(points)", self.html)
+        self.assertIn("heatInFlight", self.html)
         self.assertIn("if (seq !== heatSeq", self.html)
         self.assertIn('id="heatNote"', self.html)
         self.assertIn("data.truncated", self.html)
+        self.assertNotIn("heatRenderer", self.html)
+        for slider in ("heatRadius", "heatBlur", "heatIntensity"):
+            self.assertIn('id="%s"' % slider, self.html)
+
+    def test_heatmap_points_weighted_centres(self):
+        data = app._heatmap_points({
+            "cell": 0.5, "kind": "all", "truncated": False,
+            "cells": [{"lat": 40.0, "lon": -75.0, "count": 100},
+                      {"lat": 41.0, "lon": 179.75, "count": 1},
+                      {"lat": "bad", "lon": 0, "count": 5}]})
+        self.assertEqual(data["max_count"], 100)
+        self.assertEqual(len(data["points"]), 2)
+        self.assertEqual(data["points"][0][:2], [40.25, -74.75])
+        self.assertEqual(data["points"][0][2], 1.0)
+        self.assertTrue(0 < data["points"][1][2] < 0.2)
+        self.assertTrue(-180 <= data["points"][1][1] < 180)
+        empty = app._heatmap_points({"cell": 0.5, "cells": []})
+        self.assertEqual(empty["points"], [])
+        self.assertEqual(empty["max_count"], 0)
 
     def test_ui_restructure_panels_and_detail(self):
         # 2026-12-15 UI restructure: settings left (rearrangeable,
@@ -1005,7 +1027,7 @@ class FrontendPersistenceTest(unittest.TestCase):
         self.assertIn("couldn't load the watchlists", html)
         self.assertIn("still watchlisted via", html)
         # non-ICAO ~hex entries accepted by the manual add form
-        self.assertIn(r"/^~?[A-Z0-9-]{1,16}$/", html)
+        self.assertIn(r"/^~?[A-Z0-9](?:[A-Z0-9-]{0,14}[A-Z0-9])?$/", html)
 
     def test_watchlist_re_non_icao_hex(self):
         # Feeds carry non-ICAO hexes as ~a1b2c3; the star posts the

@@ -361,7 +361,9 @@ history DB and degrades gracefully if history is disabled.
   hourly distinct-count rollups (`rhythm_hours`, built
   incrementally by the recorder, legacy history backfills
   newest-first in bounded chunks with a "backfilling" note in
-  the panel); the current partial hour is counted live; hours
+  the panel); the current partial hour and the just-ended hour
+  (10-minute grace for late-arriving positions before it
+  finalizes) are counted live; hours
   older than raw retention fall back to compaction rollups
   (approximate, labelled). It needs `HISTORY_ENABLE=true`
   (default), a writable `data/globalmap` (uid 65534), and
@@ -576,8 +578,13 @@ history DB and degrades gracefully if history is disabled.
   without deleting it. The Filters menu's Watchlist-only toggle
   has a list selector: all enabled lists + env (default), one
   named list (a disabled list can still be selected to inspect
-  it), or the env list alone; the choice persists in the browser
-  and saved views. The aircraft detail panel's star is solid
+  it), or the env list alone; the choice persists in the browser,
+  saved views, and share URLs. Registration/callsign entries
+  resolve to hexes for cold full-rate retention via the
+  seen-aircraft ledger and current traffic (an airframe never
+  seen under that reg/callsign cannot resolve yet). A corrupt
+  `watchlist.json` is preserved as `watchlist.json.bak` on the
+  next save instead of being silently overwritten. The aircraft detail panel's star is solid
   gold when the airframe is on any enabled list or the env list;
   clicking it toggles the airframe in the **default** list, and
   the checkboxes under the star add/remove it in specific lists.
@@ -700,16 +707,22 @@ defaults to `HISTORY_OTHER_INTERVAL_S` (60) kept
 mostly civil traffic and that is what made the database grow.
 Each class can be disabled with `HISTORY_MILITARY_ENABLE=false` /
 `HISTORY_OTHER_ENABLE=false`. This powers playback and the
-heatmap (cell size adapts to zoom, or pick Fine/Medium/Coarse;
-filterable to all / military / emergency aircraft — emergency
+heatmap (Leaflet.heat rendering; aggregation cell size adapts to
+zoom, or pick Fine/Medium/Coarse, with radius/blur/intensity
+sliders in Layers; filterable to all / military / emergency
+aircraft — emergency
 uses the squawk recorded with each position, so it only covers
 data recorded after that column was added; an aircraft that starts
 squawking an emergency code is recorded immediately and then at the
 faster military interval while it lasts, so short emergencies are
 not lost to the civil sampling interval). At fine detail over a
-wide view the heatmap shows the hottest 20,000 cells and says so
-under the Layers controls — zoom in or pick a coarser detail for
-full coverage. The database runs in WAL mode with SQL-side heatmap
+wide view the heatmap shows the hottest 20,000 cells (as weighted
+Leaflet.heat points, intensity log-normalised against the hottest
+cell) and says so under the Layers controls — zoom in or pick a
+coarser detail for full coverage. The Leaflet.heat + simpleheat
+plugin is vendored as `globalmap/leaflet-heat.js` (BSD-2-Clause,
+© Volodymyr Agafonkin; license in the file header), not loaded
+from a CDN. The database runs in WAL mode with SQL-side heatmap
 aggregation, so recording no longer stalls map polls.
 
 The container runs as `nobody` (uid/gid 65534), so the host
@@ -1145,6 +1158,7 @@ docker-compose.yml      ultrafeeder + globalmap + questdb + postgis,
 globalmap/app.py        merger + API (stdlib, plus storage.py deps)
 globalmap/storage.py    QuestDB/Parquet-DuckDB/PostGIS storage layers
 globalmap/index.html    Leaflet map (tiles/CDN loaded by the browser)
+globalmap/leaflet-heat.js  vendored Leaflet.heat + simpleheat (BSD-2-Clause)
 globalmap/style.css     all map styling (linked from index.html)
 globalmap/assets/iconpack/  bundled per-type SVG icon pack
 globalmap/Dockerfile    python:3.11-slim + pinned duckdb/psycopg,

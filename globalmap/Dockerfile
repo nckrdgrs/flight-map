@@ -32,7 +32,7 @@ RUN pip install --no-cache-dir --root-user-action=ignore \
       "psycopg[binary]==3.3.10"
 # --chmod so the non-root user can read the files regardless of the
 # permissions they had in the build context / zip.
-COPY --chmod=0644 app.py index.html style.css storage.py ./
+COPY --chmod=0644 app.py index.html style.css leaflet-heat.js storage.py ./
 # Bundled per-type icon pack (user overrides live in /data/icons
 # and win over these; see README "Custom plane icons").
 COPY --chmod=0644 assets/iconpack/ ./assets/iconpack/
