@@ -73,8 +73,11 @@
     font-size: 19px; box-shadow: 0 2px 10px rgba(0,0,0,.45);
   }
   #menuRail button[aria-expanded="true"] { background: #2b6cb0; color: #fff; }
-  /* Third rail button: the labelled Flight map settings toggle,
-     same left edge as the square Filters/Layers buttons above it. */
+  /* First rail button: the labelled Flight map settings toggle,
+     same left edge as the square Layers/Filters buttons below it.
+     DOM order is Flight map, Layers, Filters -- that is the
+     top-to-bottom column on desktop and the left-to-right row
+     on mobile. */
   #menuRail button.rail-wide {
     width: auto; padding: 0 12px; font-size: 14px; font-weight: 600;
     display: flex; align-items: center; gap: 8px;
@@ -224,6 +227,24 @@
   .chart { display: block; width: 100%; max-width: 280px; margin: 4px auto;
            background: rgba(255,255,255,.04); border-radius: 6px; }
   .sect-head { font-weight: 600; margin: 10px 0 2px; }
+  /* Analysis sub-items: each category is its own collapsible
+     <details> inside the Analysis section. */
+  .analysis-sub { border-top: 1px solid #2a323d; padding: 4px 0; }
+  .analysis-sub > summary { cursor: pointer; font-weight: 600;
+    padding: 3px 0; color: #cfd8dc; }
+  .analysis-sub > summary:hover { color: #fff; }
+  /* Analysis/event entries: primary line, muted secondary detail,
+     timestamp on its own line so rows scan cleanly. */
+  .entry-row { display: flex; flex-direction: column; gap: 0;
+    align-items: stretch; }
+  .entry-main { font-weight: 600; overflow-wrap: anywhere; }
+  .entry-sub { color: #9aa4b0; font-size: 12px;
+    overflow-wrap: anywhere; }
+  .entry-time { color: #7d8794; font-size: 11px; }
+  /* Event log scrolls in place instead of stretching the panel. */
+  #eventsList { max-height: 320px; overflow-y: auto;
+    border: 1px solid #2a323d; border-radius: 6px; padding: 2px 4px; }
+  #iconCoverageList { max-height: 300px; overflow-y: auto; }
   .feed-row { display: flex; align-items: center; gap: 6px; margin: 3px 0; }
   .feed-name { flex: 0 0 86px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .feed-health { margin-top: 6px; }
@@ -355,6 +376,9 @@
       min-height: 40px; font-size: 16px; }  /* 16px: no iOS focus zoom */
     .side-panel summary { min-height: 40px; display: flex; align-items: center; }
     .side-panel .list li { min-height: 40px; display: flex; align-items: center; }
+    .side-panel .list li.entry-row { align-items: stretch;
+      justify-content: center; }
+    #eventsList { max-height: 38vh; max-height: 38dvh; }
     /* small screens: right window becomes a bottom sheet, map full width */
     body.right-open #map, body.right-rail #map { width: 100%; }
     body.right-open #followbar { left: 50%; }
@@ -410,9 +434,9 @@
 <div id="followbar"><span id="followText"></span><button id="stopFollow" type="button">Stop following</button></div>
 
 <nav id="menuRail" aria-label="Map menus">
-  <button id="railFilters" type="button" title="Filters (f)" aria-label="Toggle filters menu" aria-expanded="false">⧩<span class="rail-badge" id="filterBadge"></span></button>
-  <button id="railLayers" type="button" title="Layers (y)" aria-label="Toggle layers menu" aria-expanded="false">▱</button>
   <button id="panelToggle" class="rail-wide" type="button" title="Settings menu" aria-label="Toggle settings menu" aria-expanded="true"><span class="rail-icon">☰</span>Flight map</button>
+  <button id="railLayers" type="button" title="Layers (y)" aria-label="Toggle layers menu" aria-expanded="false">▱</button>
+  <button id="railFilters" type="button" title="Filters (f)" aria-label="Toggle filters menu" aria-expanded="false">⧩<span class="rail-badge" id="filterBadge"></span></button>
 </nav>
 
 <div id="filtersPanel" class="side-panel" aria-hidden="true">
@@ -820,7 +844,8 @@
 
     <details id="analysisSection">
       <summary>Analysis</summary>
-      <div class="sect-head">Interesting aircraft</div>
+      <details class="analysis-sub" id="analysisInteresting" open>
+      <summary>Interesting aircraft</summary>
       <ul class="list" id="interestingList"><li class="muted">open to load…</li></ul>
       <details id="interestingTuning">
         <summary>Detector tuning (sensitivity)</summary>
@@ -861,17 +886,35 @@
         </div>
         <div class="muted" id="itMsg" role="status"></div>
       </details>
-      <div class="sect-head">Rare / first-seen visitors</div>
+      </details>
+      <details class="analysis-sub" id="analysisVisitors">
+      <summary>Rare / first-seen visitors</summary>
       <ul class="list" id="visitorsList"><li class="muted">open to load…</li></ul>
-      <div class="sect-head">Overhead passes</div>
+      </details>
+      <details class="analysis-sub" id="analysisPasses">
+      <summary>Overhead passes</summary>
       <ul class="list" id="passesList"><li class="muted">open to load…</li></ul>
-      <div class="sect-head">Deviations</div>
+      </details>
+      <details class="analysis-sub" id="analysisDeviations">
+      <summary>Deviations</summary>
       <ul class="list" id="deviationsList"><li class="muted">open to load…</li></ul>
-      <div class="sect-head">Plane-Alert in view</div>
+      </details>
+      <details class="analysis-sub" id="analysisPlaneAlert">
+      <summary>Plane-Alert in view</summary>
       <div class="muted" id="paStatusNote">loading…</div>
       <ul class="list" id="planeAlertList"><li class="muted">open to load…</li></ul>
-      <div class="sect-head">Icon coverage (typecodes seen, 7 days)</div>
+      </details>
+      <details class="analysis-sub" id="analysisIconCoverage">
+      <summary>Icon coverage (typecodes seen, 7 days)</summary>
+      <div class="muted" id="iconCoverageNote">open to load…</div>
+      <div class="btn-row">
+        <a href="/api/icon-coverage/export?days=7&amp;format=csv"
+           download>Export missing icons (CSV)</a>
+        <a href="/api/icon-coverage/export?days=7&amp;format=txt"
+           download>Export missing icons (TXT)</a>
+      </div>
       <ul class="list" id="iconCoverageList"><li class="muted">open to load…</li></ul>
+      </details>
     </details>
 
     <details id="eventsSection">
@@ -986,6 +1029,13 @@ async function getJSON(url) {
     const r = await fetch(url, ctl ? {signal: ctl.signal} : undefined);
     if (!r.ok) throw new Error("HTTP " + r.status);
     return await r.json();
+  } catch (e) {
+    // A bare "signal is aborted without reason" tells the user
+    // nothing; name the actual cause (our own 20 s timeout).
+    if (e && (e.name === "AbortError" ||
+              /aborted/i.test(String(e.message || ""))))
+      throw new Error("timed out after 20 s (server busy?)");
+    throw e;
   } finally { if (timer) clearTimeout(timer); }
 }
 function fmtNum(v, digits) {
@@ -1054,6 +1104,9 @@ setBasemap("osm");
 /* ---------- settings + persistence (localStorage) ---------- */
 const settings = {iconScale: 1, basemap: "osm"};
 const STATE_KEY = "flightmap-state-v1";
+const ANALYSIS_SUB_IDS = ["analysisInteresting", "analysisVisitors",
+  "analysisPasses", "analysisDeviations", "analysisPlaneAlert",
+  "analysisIconCoverage"];
 let savedView = null;
 let pendingPaOnlyCategory = "";  // legacy single-category restore
 /* Left-menu categories are rearrangeable; the order persists in the
@@ -1236,6 +1289,8 @@ function saveState() {
       classOff: [...classOff], paOff: [...paOff],
       onlyFlags: [...onlyFlags],
       paCatsOpen: $("paCatsDetails").open,
+      analysisOpen: Object.fromEntries(ANALYSIS_SUB_IDS.map(
+        id => [id, !!($(id) && $(id).open)])),
       filtersOpen: mobile ? prevBool("filtersOpen", false)
         : $("filtersPanel").classList.contains("open"),
       layersOpen: mobile ? prevBool("layersOpen", false)
@@ -1304,6 +1359,11 @@ function restoreState() {
     applyClassState(state, controls);
     if (typeof state.paCatsOpen === "boolean")
       $("paCatsDetails").open = state.paCatsOpen;
+    if (state.analysisOpen && typeof state.analysisOpen === "object" &&
+        !Array.isArray(state.analysisOpen))
+      for (const id of ANALYSIS_SUB_IDS)
+        if (typeof state.analysisOpen[id] === "boolean" && $(id))
+          $(id).open = state.analysisOpen[id];
     if (typeof state.panelCollapsed === "boolean" &&
         window.innerWidth > 700)
       $("panel").classList.toggle("collapsed", state.panelCollapsed);
@@ -4706,6 +4766,36 @@ function listItem(text, onClick, cls) {
   if (onClick) li.addEventListener("click", onClick);
   return li;
 }
+function fmtDateTime(epoch) {
+  if (typeof epoch !== "number" || !isFinite(epoch) || epoch <= 0)
+    return "";
+  return new Date(epoch * 1000).toLocaleString([], {
+    month: "short", day: "numeric", hour: "2-digit",
+    minute: "2-digit", second: "2-digit"});
+}
+/* Analysis entry: bold primary line, muted detail line, and the
+   entry's own timestamp on a third line (title = full ISO). */
+function entryItem(main, sub, epoch, onClick, cls) {
+  const li = document.createElement("li");
+  li.className = "entry-row" + (cls ? " " + cls : "");
+  const m = document.createElement("span");
+  m.className = "entry-main"; m.textContent = main;
+  li.appendChild(m);
+  if (sub) {
+    const d = document.createElement("span");
+    d.className = "entry-sub"; d.textContent = sub;
+    li.appendChild(d);
+  }
+  const when = fmtDateTime(epoch);
+  if (when) {
+    const t = document.createElement("span");
+    t.className = "entry-time"; t.textContent = when;
+    li.appendChild(t);
+    li.title = new Date(epoch * 1000).toISOString();
+  }
+  if (onClick) li.addEventListener("click", onClick);
+  return li;
+}
 
 /* dynamic source filter boxes (extra receivers appear as sources) */
 const savedSourceState = Object.create(null);
@@ -5041,18 +5131,21 @@ async function refreshInteresting() {
     ul.innerHTML = items.length ? "" : '<li class="muted">nothing interesting right now</li>';
     for (const it of items.slice(0, 40)) {
       const kinds = Array.isArray(it.kinds) ? it.kinds.join(", ") : "";
-      const li = listItem(
-        (typeof it.score === "number" ? "score " + it.score + " · " : "") +
-        (String(it.flight || "").trim() || it.r || String(it.hex || "").toUpperCase()) +
-        (it.t ? " · " + it.t : "") + (kinds ? " — " + kinds : "") +
-        (Array.isArray(it.suppressed_kinds) && it.suppressed_kinds.length
-          ? " (webhook suppressed: " + it.suppressed_kinds.join(", ") + ")"
-          : "") +
-        (it.detail ? " · " + it.detail : "") +
-        (typeof it.alt_baro === "number" ? " · " + it.alt_baro.toLocaleString() + " ft" : ""),
+      const main =
+        (String(it.flight || "").trim() || it.r ||
+         String(it.hex || "").toUpperCase()) +
+        (it.t ? " · " + it.t : "") +
+        (typeof it.score === "number" ? " · score " + it.score : "");
+      const sub = [kinds, it.detail,
+        (typeof it.alt_baro === "number"
+          ? it.alt_baro.toLocaleString() + " ft" : ""),
+        (Array.isArray(it.suppressed_kinds) &&
+         it.suppressed_kinds.length
+          ? "webhook suppressed: " + it.suppressed_kinds.join(", ")
+          : "")].filter(Boolean).join(" · ");
+      ul.appendChild(entryItem(main, sub, it.ts,
         () => gotoAircraft(it.hex, it.lat, it.lon),
-        it.military ? "mil-text" : "");
-      ul.appendChild(li);
+        it.military ? "mil-text" : ""));
     }
   } catch (e) { mutedNote(ul, historyOffNote(e)); }
 }
@@ -5087,11 +5180,26 @@ async function refreshVisitors() {
       const img = document.createElement("img");
       img.className = "visitor-thumb"; img.alt = ""; img.loading = "lazy";
       const span = document.createElement("span");
-      span.textContent = (v.ts ? fmtTime(v.ts) + " " : "") +
-        (String(v.flight || "").trim() || v.r || String(v.hex || "").toUpperCase()) +
-        (v.t ? " · " + v.t : "") + " — " + (v.kind || "rare") +
-        (v.detail ? " · " + v.detail : "");
-      if (v.military) span.className = "mil-text";
+      span.className = "entry-row";
+      const main = document.createElement("span");
+      main.className = "entry-main" + (v.military ? " mil-text" : "");
+      main.textContent =
+        (String(v.flight || "").trim() || v.r ||
+         String(v.hex || "").toUpperCase()) +
+        (v.t ? " · " + v.t : "");
+      span.appendChild(main);
+      const sub = document.createElement("span");
+      sub.className = "entry-sub";
+      sub.textContent = [(v.kind || "rare"), v.detail,
+        String(v.hex || "").toUpperCase()].filter(Boolean).join(" · ");
+      span.appendChild(sub);
+      const when = fmtDateTime(v.ts);
+      if (when) {
+        const t = document.createElement("span");
+        t.className = "entry-time"; t.textContent = when;
+        span.appendChild(t);
+        li.title = new Date(v.ts * 1000).toISOString();
+      }
       li.appendChild(img); li.appendChild(span);
       li.addEventListener("click", () => gotoAircraft(v.hex, v.lat, v.lon));
       ul.appendChild(li);
@@ -5107,14 +5215,21 @@ async function refreshPasses() {
     ul.innerHTML = items.length ? "" : '<li class="muted">no overhead passes predicted</li>';
     for (const p of items.slice(0, 30)) {
       const eta = (typeof p.eta_s === "number") ? Math.round(p.eta_s / 60) : null;
-      ul.appendChild(listItem(
-        (String(p.flight || "").trim() || String(p.hex || "").toUpperCase()) +
-        (p.t ? " · " + p.t : "") +
-        (p.watchlist ? " ★" : "") + (p.military ? " · military" : "") +
-        " — closest " + fmtNum(p.closest_nm, 1) + " nm" +
-        (eta !== null ? " in ~" + eta + " min" : "") +
-        (typeof p.distance_nm === "number" ? " (now " + fmtNum(p.distance_nm, 0) + " nm)" : "") +
-        (typeof p.alt_baro === "number" ? " · " + p.alt_baro.toLocaleString() + " ft" : ""),
+      const main =
+        (String(p.flight || "").trim() ||
+         String(p.hex || "").toUpperCase()) +
+        (p.t ? " · " + p.t : "") + (p.watchlist ? " ★" : "") +
+        (p.military ? " · military" : "");
+      const sub = ["closest " + fmtNum(p.closest_nm, 1) + " nm" +
+          (eta !== null ? " in ~" + eta + " min" : ""),
+        (typeof p.distance_nm === "number"
+          ? "now " + fmtNum(p.distance_nm, 0) + " nm away" : ""),
+        (typeof p.alt_baro === "number"
+          ? p.alt_baro.toLocaleString() + " ft" : "")]
+        .filter(Boolean).join(" · ");
+      // Timestamp = predicted closest-approach time.
+      ul.appendChild(entryItem(main, sub,
+        (typeof p.eta_ts === "number" ? p.eta_ts : p.ts),
         () => gotoAircraft(p.hex, p.lat, p.lon),
         p.military ? "mil-text" : ""));
     }
@@ -5127,29 +5242,56 @@ async function refreshDeviations() {
     const items = Array.isArray(data.items) ? data.items : [];
     ul.innerHTML = items.length ? "" : '<li class="muted">no deviations detected</li>';
     for (const d of items.slice(0, 30)) {
-      ul.appendChild(listItem(
-        (String(d.flight || "").trim() || String(d.hex || "").toUpperCase()) +
-        (d.t ? " · " + d.t : "") +
-        " — track " + fmtNum(d.track, 0) + "° vs expected " +
-        fmtNum(d.expected_bearing, 0) + "°" + (d.detail ? " · " + d.detail : ""),
-        () => gotoAircraft(d.hex, d.lat, d.lon)));
+      ul.appendChild(entryItem(
+        (String(d.flight || "").trim() ||
+         String(d.hex || "").toUpperCase()) +
+        (d.t ? " · " + d.t : ""),
+        ["track " + fmtNum(d.track, 0) + "° vs expected " +
+          fmtNum(d.expected_bearing, 0) + "°", d.detail]
+          .filter(Boolean).join(" · "),
+        d.ts, () => gotoAircraft(d.hex, d.lat, d.lon)));
     }
   } catch (e) { mutedNote(ul, historyOffNote(e)); }
 }
+let iconCoverageInFlight = false;
 async function refreshIconCoverage() {
   const ul = $("iconCoverageList");
+  const note = $("iconCoverageNote");
+  if (iconCoverageInFlight) return;  // 60 s refresh must not stack
+  iconCoverageInFlight = true;
   try {
     const data = await getJSON("/api/icon-coverage?days=7");
     const family = Array.isArray(data.family_only) ? data.family_only : [];
     const fallback = Array.isArray(data.fallback) ? data.fallback : [];
     const known = data.known_types || {};
+    const st = data.settings || {};
+    if (note) {
+      if (st.available) {
+        note.textContent =
+          "History on (HISTORY_ENABLE=true, history.db open" +
+          (data.source ? ", source: " + data.source : "") +
+          "). Counts are sightings (visits) in the last 7 days.";
+      } else {
+        note.textContent =
+          "History is OFF, so only currently-live typecodes are " +
+          "counted. Required: " +
+          ((st.required || []).join("; ") ||
+           "HISTORY_ENABLE=true") +
+          ". Current: HISTORY_ENABLE=" +
+          (st.history_enable ? "true" : "false") +
+          ", history.db " + (st.history_open ? "open" : "not open") +
+          (st.history_error ? " (" + st.history_error + ")" : "") +
+          ". HISTORY_MILITARY_ENABLE/HISTORY_OTHER_ENABLE only " +
+          "gate position recording, not this report.";
+      }
+    }
     ul.innerHTML = "";
     ul.appendChild(listItem(
       "seen with exact icon " +
       (data.covered_count != null ? data.covered_count : "—") +
       " typecodes · family-icon only " + family.length +
       " · fallback (?) " + fallback.length +
-      " · unknown-type reports " +
+      " · unknown-type aircraft " +
       (data.unknown_type_count != null ? data.unknown_type_count : "—"),
       null, "muted"));
     if (typeof known.total === "number")
@@ -5166,18 +5308,25 @@ async function refreshIconCoverage() {
         "every typecode seen in the last 7 days has an exact icon",
         null, "muted"));
     for (const m of fallback.slice(0, 40))
-      ul.appendChild(listItem(
-        String(m.t || "?") + " — " + (m.count != null ? m.count : "?") +
-        " reports · no icon (fallback ?)" +
-        (m.last_seen ? " · last " + new Date(m.last_seen * 1000).toLocaleString() : ""),
-        null));
+      ul.appendChild(entryItem(
+        String(m.t || "?"),
+        (m.count != null ? m.count : "?") +
+          " sightings · no icon (fallback ?)",
+        m.last_seen, null));
     for (const m of family.slice(0, 40))
-      ul.appendChild(listItem(
-        String(m.t || "?") + " — " + (m.count != null ? m.count : "?") +
-        " reports · family icon " + (m.icon || "?") + ".svg" +
-        (m.last_seen ? " · last " + new Date(m.last_seen * 1000).toLocaleString() : ""),
-        null, "muted"));
-  } catch (e) { mutedNote(ul, historyOffNote(e)); }
+      ul.appendChild(entryItem(
+        String(m.t || "?"),
+        (m.count != null ? m.count : "?") +
+          " sightings · family icon " + (m.icon || "?") + ".svg",
+        m.last_seen, null, "muted"));
+  } catch (e) {
+    if (note) note.textContent =
+      "Icon coverage request failed: " + e.message +
+      ". It needs HISTORY_ENABLE=true (default) and a writable " +
+      "data/globalmap (uid 65534); check /api/icon-coverage and " +
+      "the globalmap log.";
+    mutedNote(ul, "unavailable — " + e.message);
+  } finally { iconCoverageInFlight = false; }
 }
 function updatePlaneAlertList() {
   const ul = $("planeAlertList");
@@ -5193,13 +5342,17 @@ function updatePlaneAlertList() {
     : '<li class="muted">no Plane-Alert aircraft in view</li>';
   for (const r of rows.slice(0, 50)) {
     const pa = r.ac.pa;
-    ul.appendChild(listItem(
-      "★ " + labelFor(r.ac) + (r.ac.t ? " · " + r.ac.t : "") +
-      " — " + (pa.category || "listed") +
-      (Array.isArray(pa.tags) && pa.tags.length
-        ? " · " + pa.tags.join(", ") : "") +
-      (r.nm !== null ? " · " + r.nm.toFixed(0) + " nm" : ""),
-      () => gotoAircraft(r.ac.hex, r.ac.lat, r.ac.lon), "pa-text"));
+    const ts = (typeof r.ac.age_s === "number")
+      ? Date.now() / 1000 - r.ac.age_s : null;
+    ul.appendChild(entryItem(
+      "★ " + labelFor(r.ac) + (r.ac.t ? " · " + r.ac.t : ""),
+      [(pa.category || "listed"),
+       (Array.isArray(pa.tags) && pa.tags.length
+         ? pa.tags.join(", ") : ""),
+       (r.nm !== null ? r.nm.toFixed(0) + " nm away" : "")]
+        .filter(Boolean).join(" · "),
+      ts, () => gotoAircraft(r.ac.hex, r.ac.lat, r.ac.lon),
+      "pa-text"));
   }
 }
 let paStatusSeq = 0;
@@ -7161,6 +7314,13 @@ function wireNewSections() {
   if (helpBtn) helpBtn.addEventListener("click", () => toggleHelp(true));
   $("palette").addEventListener("click", ev => { if (ev.target === $("palette")) togglePalette(false); });
   $("helpOverlay").addEventListener("click", () => toggleHelp(false));
+  for (const id of ANALYSIS_SUB_IDS) {
+    const el = $(id);
+    if (el) el.addEventListener("toggle", () => {
+      saveState();
+      if (el.open && sectionOpen("analysisSection")) refreshAnalysis();
+    });
+  }
   for (const id of ["receiverSection", "analysisSection"]) {
     const el = $(id);
     if (el) el.addEventListener("toggle", () => {

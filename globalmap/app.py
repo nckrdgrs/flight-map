@@ -1498,6 +1498,39 @@ def evaluate_alerts(rec, now=None):
 
 
 # ---------------------------------------------------------------- history
+def _iso_ts(epoch):
+    if not _finite_number(epoch) or not epoch:
+        return ""
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                         time.gmtime(epoch))
+
+
+def icon_coverage_settings(hist=None):
+    """What icon coverage needs, with current state, so the panel
+    can tell the user exactly which setting is wrong instead of a
+    bare "unavailable". Coverage reads the seen_types ledger, which
+    the recorder maintains whenever SQLite history is enabled --
+    the per-class HISTORY_MILITARY/OTHER recording toggles only
+    gate position rows, not the ledger."""
+    enabled = bool(hist is not None and hist.enabled)
+    return {
+        "available": enabled,
+        "history_enable": HISTORY_ENABLE,
+        "history_open": enabled,
+        "history_error": (hist.error if hist is not None
+                          else "history not started"),
+        "history_military_enable": HISTORY_MILITARY_ENABLE,
+        "history_other_enable": HISTORY_OTHER_ENABLE,
+        "required": [
+            "HISTORY_ENABLE=true in .env (default true)",
+            "data/globalmap writable by uid 65534 so history.db "
+            "opens (sudo chown -R 65534:65534 data/globalmap)",
+            "globalmap recreated after .env changes "
+            "(docker compose up -d globalmap)",
+        ],
+    }
+
+
 class History:
     def __init__(self, path, enabled=True):
         self.enabled = False
@@ -2454,16 +2487,45 @@ class History:
             entry["last_seen"] = max(entry["last_seen"] or 0,
                                      last or 0)
 
+        source = "live-only"
         if self.enabled:
             since = time.time() - days * 86400
+            # seen_types is the typecode ledger note_seen maintains
+            # every recorder pass (one row per typecode, sightings =
+            # visits separated by >900 s). Aggregating positions
+            # instead scanned every recorded report in the window
+            # (millions of rows at global scale, GROUP BY UPPER(type)
+            # defeats the indexes) and routinely blew the browser's
+            # 20 s fetch timeout -- the panel sat on "unavailable
+            # ... signal is aborted" while history was fine.
             rows = self._reader().execute(
-                "SELECT UPPER(type), COUNT(*), MAX(ts) FROM positions"
-                " WHERE ts>=? GROUP BY UPPER(type)", (since,)).fetchall()
-            for typ, n, last in rows:
-                if not typ:
-                    unknown += n
-                else:
-                    note(typ, n, last)
+                "SELECT UPPER(type), SUM(sightings), MAX(last_ts)"
+                " FROM seen_types WHERE last_ts>=?"
+                " GROUP BY UPPER(type)", (since,)).fetchall()
+            if rows:
+                source = "seen_types"
+                for typ, n, last in rows:
+                    if typ:
+                        note(typ, n or 0, last)
+                unknown = self._reader().execute(
+                    "SELECT COUNT(*) FROM seen_aircraft"
+                    " WHERE (type IS NULL OR type='')"
+                    " AND last_ts>=?", (since,)).fetchone()[0]
+            else:
+                # Legacy DB: positions recorded before seen_types
+                # existed (or note_seen never ran). Slow path, but
+                # only until the ledger populates.
+                rows = self._reader().execute(
+                    "SELECT UPPER(type), COUNT(*), MAX(ts)"
+                    " FROM positions WHERE ts>=?"
+                    " GROUP BY UPPER(type)", (since,)).fetchall()
+                if rows:
+                    source = "positions"
+                for typ, n, last in rows:
+                    if not typ:
+                        unknown += n
+                    else:
+                        note(typ, n, last)
         # Live aircraft may carry types history has not recorded yet.
         with lock:
             live = list(aircraft.values())
@@ -2498,7 +2560,9 @@ class History:
                 "fallback": fallback,
                 "covered_count": len(buckets["exact"]),
                 "known_types": known,
-                "unknown_type_count": unknown, "days": days}
+                "unknown_type_count": unknown, "days": days,
+                "source": source,
+                "settings": icon_coverage_settings(self)}
 
     # ---- samples / stats / health ----
     def sample(self, status, messages_rate, local_count, tracked,
@@ -5635,6 +5699,7 @@ def interesting_aircraft(now=None):
             "score_reasons": {k: round(points[k], 1) for k in kinds},
             "suppressed_kinds": suppressed,
             "detail": "; ".join(details), "source": rec["_source"],
+            "ts": rec.get("_pos_time") or now,
             "_points": dict(points),
             "_detail_by_kind": dict(detail_by_kind),
             "military": bool(_finite_number(rec.get("dbFlags"))
@@ -5734,7 +5799,9 @@ def overhead_passes(now=None):
                      RECEIVER_LAT, RECEIVER_LON, rec["lat"], rec["lon"]), 1),
                  "closest_nm": round(closest, 1), "eta_s": round(eta),
                  "lat": rec["lat"], "lon": rec["lon"],
-                 "alt_baro": rec.get("alt_baro"), "gs": rec.get("gs")}
+                 "alt_baro": rec.get("alt_baro"), "gs": rec.get("gs"),
+                 "ts": rec.get("_pos_time") or now,
+                 "eta_ts": now + eta}
         out.append(entry)
         if PASS_ALERT_ENABLE and alert_rule_enabled("overhead-pass") \
                 and not alert_muted(rec["hex"], "overhead-pass",
@@ -5795,6 +5862,7 @@ def deviations():
                         "flight": rec.get("flight", ""),
                         "t": rec.get("t", ""), "lat": rec["lat"],
                         "lon": rec["lon"], "track": rec["track"],
+                        "ts": rec.get("_pos_time"),
                         "expected_bearing": info["bearing_deg"],
                         "detail": "track %.0f vs corridor %.0f/%.0f "
                                   "(%d reports)" % (
@@ -7123,7 +7191,53 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("days")
             days = min(90.0, max(1.0, days))
             self.send_json(history.icon_coverage(days) if history
-                           else {"missing": []})
+                           else {"missing": [], "family_only": [],
+                                 "fallback": [], "covered_count": 0,
+                                 "days": days, "source": "live-only",
+                                 "settings":
+                                     icon_coverage_settings(None)})
+        elif path == "/api/icon-coverage/export":
+            days = float(qs.get("days", ["7"])[0])
+            if not math.isfinite(days):
+                raise ValueError("days")
+            days = min(90.0, max(1.0, days))
+            fmt = qs.get("format", ["csv"])[0].lower()
+            if fmt not in ("csv", "txt"):
+                raise ValueError("format")
+            data = history.icon_coverage(days) if history \
+                else {"missing": []}
+            rows = data.get("missing") or []
+            if fmt == "txt":
+                lines = ["# typecodes seen in the last %g days "
+                         "without an exact icon" % days,
+                         "# typecode\tsightings\tlast_seen\t"
+                         "resolution\tcurrent_icon"]
+                for m in rows:
+                    lines.append("%s\t%s\t%s\t%s\t%s.svg" % (
+                        m.get("t", ""), m.get("count", ""),
+                        _iso_ts(m.get("last_seen")),
+                        m.get("resolution", ""), m.get("icon", "")))
+                self.send_body("\n".join(lines) + "\n",
+                               "text/plain; charset=utf-8", 200,
+                               {"Content-Disposition":
+                                "attachment; "
+                                "filename=missing-icons.txt"})
+            else:
+                buf = io.StringIO()
+                writer = csv.writer(buf)
+                writer.writerow(["typecode", "sightings",
+                                 "last_seen", "resolution",
+                                 "current_icon"])
+                for m in rows:
+                    writer.writerow([m.get("t", ""),
+                                     m.get("count", ""),
+                                     _iso_ts(m.get("last_seen")),
+                                     m.get("resolution", ""),
+                                     "%s.svg" % m.get("icon", "")])
+                self.send_body(buf.getvalue(), "text/csv", 200,
+                               {"Content-Disposition":
+                                "attachment; "
+                                "filename=missing-icons.csv"})
         elif path == "/api/plane-alert":
             self.send_json(plane_alert.status() if plane_alert else
                            {"enabled": PLANE_ALERT_ENABLE, "count": 0,

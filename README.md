@@ -216,11 +216,12 @@ The global map (`:8081`) includes:
   persisted (also in saved views and share URLs). Playback gets
   label declutter but not clustering.
 - **Layout:** three menu buttons aligned in one column at the
-  top-left: **Filters** (⧩, `f` key, badge shows active-filter
-  count), **Layers** (▱, `y` key), and the labelled
-  **☰ Flight map** button, which toggles the settings menu
-  (search, watchlist, saved views/share/export/screenshot,
-  settings incl. basemap and icon size, playback). The left
+  top-left, top to bottom (left to right on mobile): the
+  labelled **☰ Flight map** button, which toggles the settings
+  menu, then **Layers** (▱, `y` key), then **Filters** (⧩, `f`
+  key, badge shows active-filter count). The settings menu holds
+  search, watchlist, saved views/share/export/screenshot,
+  settings incl. basemap and icon size, and playback. The left
   panels open below that button column. Filters and
   Layers are no longer categories inside the hamburger menu; their
   open/closed state and every control persist in the browser, in
@@ -449,10 +450,23 @@ history DB and degrades gracefully if history is disabled.
   toggle the Military/Emergencies categories.
 - **Icon coverage report** (`/api/icon-coverage`) — typecodes seen
   recently by icon resolution: exact file (user or bundled),
-  family/make alias only, or fallback `?`, ranked by report
-  count, plus known-designator totals (exact/family-only/
+  family/make alias only, or fallback `?`, ranked by sightings
+  (visits), plus known-designator totals (exact/family-only/
   fallback over the 276 known types), so you know which
-  `<typecode>.svg` files to add next.
+  `<typecode>.svg` files to add next. It reads the `seen_types`
+  ledger the recorder maintains, so it needs `HISTORY_ENABLE=true`
+  (default) and a writable `data/globalmap` (uid 65534) for
+  `history.db` to open; the panel shows the current state of
+  those settings. `HISTORY_MILITARY_ENABLE` /
+  `HISTORY_OTHER_ENABLE` only gate position recording, not this
+  report. Export buttons download the tracked missing-icon list
+  (`/api/icon-coverage/export?days=7&format=csv|txt`: typecode,
+  sightings, last seen, resolution, current icon). Analysis
+  sub-items (Interesting, Rare/first-seen, Overhead passes,
+  Deviations, Plane-Alert in view, Icon coverage) are each
+  collapsible with persisted open state; entries show a primary
+  line, detail line, and their timestamp. The Event log list
+  scrolls inside a capped-height box.
 - **Altitude profile** — clicking an aircraft charts altitude and
   ground speed over its recorded track in the detail panel.
 - **Detail panel depth** — the altitude/speed profile draws the
