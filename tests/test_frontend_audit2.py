@@ -369,7 +369,8 @@ class TestPredictionConeTimeText(unittest.TestCase):
 
     def test_text_rotated_and_flipped_readable(self):
         self.assertIn("let rot = ((ac.track - 90) % 360 + 360) % 360", HTML)
-        self.assertIn("if (rot > 90 && rot < 270) rot -= 180", HTML)
+        self.assertIn("const flipped = rot > 90 && rot < 270", HTML)
+        self.assertIn("if (flipped) rot -= 180", HTML)
         self.assertIn("transform:rotate(", HTML)
 
     def test_text_non_interactive_and_unboxed(self):
@@ -379,17 +380,33 @@ class TestPredictionConeTimeText(unittest.TestCase):
         self.assertIn("L.marker(p, {interactive: false, keyboard: false",
                       cone)
 
-    def test_text_offset_from_horizon_dot(self):
-        # Text sits beside the dot/centreline, not on top of it:
-        # perpendicular offset applied in the rotated frame.
+    def test_horizon_tick_not_dot(self):
+        # No dot markers: each horizon is a dashed line perpendicular
+        # to the centreline through the horizon point, spanning the
+        # cone width there (half-width from distance * tan(half-angle)).
         cone = HTML[HTML.index("function drawPrediction()"):]
         cone = cone[:cone.index("/* ----- altitude")]
-        self.assertIn("translateY(-15px)", cone)
-        self.assertIn("radius: 3.5", cone)
+        self.assertNotIn("circleMarker", cone)
+        self.assertIn("destinationPoint(p[0], p[1], ac.track - 90, halfWidth)",
+                      cone)
+        self.assertIn("destinationPoint(p[0], p[1], ac.track + 90, halfWidth)",
+                      cone)
+        self.assertIn("Math.tan((4 + min * 1.2) * Math.PI / 180)", cone)
+        self.assertIn('dashArray: "4 4"', cone)
+
+    def test_text_offset_clear_of_tick(self):
+        # Text sits beside the centreline and shifted along it clear
+        # of its tick: forward of +1/+5, back from +10 (inside cone),
+        # sign corrected when the text is flipped.
+        cone = HTML[HTML.index("function drawPrediction()"):]
+        cone = cone[:cone.index("/* ----- altitude")]
+        self.assertIn("const shiftX = (min === 10 ? -40 : 40) * "
+                      "(flipped ? -1 : 1)", cone)
+        self.assertIn("'deg) translate(' + shiftX + 'px,-15px)\">+'", cone)
 
     def test_clutter_gating_and_zoom_redraw(self):
         self.assertIn("conePx < 90", HTML)
-        self.assertIn("conePx < 220 && min < 10", HTML)
+        self.assertIn("conePx < 280 && min < 10", HTML)
         self.assertIn("drawPrediction();   // cone-time text", HTML)
 
 if __name__ == "__main__":

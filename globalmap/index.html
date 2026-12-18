@@ -5612,37 +5612,54 @@ function drawPrediction() {
     left.push(destinationPoint(origin.lat, origin.lng, ac.track - half, dist));
     right.push(destinationPoint(origin.lat, origin.lng, ac.track + half, dist));
   }
-  L.polygon([[origin.lat, origin.lng]].concat(left, right.reverse()), {
+  L.polygon([[origin.lat, origin.lng]].concat(left, right.slice().reverse()), {
     color: "#ff9100", weight: 1, opacity: 0.7,
     fillColor: "#ff9100", fillOpacity: 0.12, interactive: false
   }).addTo(predictionLayer);
   L.polyline([[origin.lat, origin.lng]].concat(pts.map(x => x.p)), {
     color: "#ff9100", weight: 2, dashArray: "5 5", interactive: false
   }).addTo(predictionLayer);
-  /* Horizon times are drawn as text on the cone itself (rotated
+  /* Each horizon is marked by a dashed tick across the cone,
+     perpendicular to the centreline through the horizon point,
+     spanning the cone width there (half-width = distance *
+     tan(half-angle)). No dot markers.
+     Horizon times are drawn as text on the cone itself (rotated
      along its centreline), not boxed labels. Flip the text when the
      heading would render it upside down. The text is offset
      perpendicular from the centreline (translateY after the rotate
-     moves along the rotated axis) so it sits beside its horizon
-     dot instead of on top of the dot/dashed line. Hide labels when
-     the cone is too short on screen to carry them without clutter. */
+     moves along the rotated axis) and shifted along the centreline
+     clear of its tick -- forward of the +1/+5 ticks, back from the
+     +10 tick so it stays inside the cone -- so the tick does not
+     strike through the text. translateX runs opposite the heading
+     when the text is flipped, hence the sign. Hide labels when the
+     cone is too short on screen to carry them without clutter;
+     the all-labels threshold leaves room for the along-axis shift
+     without neighbouring labels colliding. */
   let rot = ((ac.track - 90) % 360 + 360) % 360;
-  if (rot > 90 && rot < 270) rot -= 180;
+  const flipped = rot > 90 && rot < 270;
+  if (flipped) rot -= 180;
   const conePx = map.latLngToContainerPoint(origin)
     .distanceTo(map.latLngToContainerPoint(pts[2].p));
-  for (const {min, p} of pts) {
-    L.circleMarker(p, {radius: 3.5, color: "#ff9100", weight: 2,
-      fillColor: "#fff", fillOpacity: 0.9, interactive: false})
-      .addTo(predictionLayer);
-    if (conePx < 90 || (conePx < 220 && min < 10)) continue;
+  pts.forEach(({min, p}) => {
+    const halfWidth = ac.gs * min / 60 *
+      Math.tan((4 + min * 1.2) * Math.PI / 180);
+    L.polyline([
+      destinationPoint(p[0], p[1], ac.track - 90, halfWidth),
+      destinationPoint(p[0], p[1], ac.track + 90, halfWidth)
+    ], {
+      color: "#ff9100", weight: 1.5, opacity: 0.9,
+      dashArray: "4 4", interactive: false
+    }).addTo(predictionLayer);
+    if (conePx < 90 || (conePx < 280 && min < 10)) return;
+    const shiftX = (min === 10 ? -40 : 40) * (flipped ? -1 : 1);
     L.marker(p, {interactive: false, keyboard: false, icon: L.divIcon({
       className: "cone-time-icon", iconSize: [64, 16],
       iconAnchor: [32, 8],
       html: '<span class="cone-time" style="transform:rotate(' +
-        rot.toFixed(1) + 'deg) translateY(-15px)">+' + min +
-        " min</span>"
+        rot.toFixed(1) + 'deg) translate(' + shiftX + 'px,-15px)">+' +
+        min + " min</span>"
     })}).addTo(predictionLayer);
-  }
+  });
 }
 
 /* ----- altitude / speed profile in popup ----- */
