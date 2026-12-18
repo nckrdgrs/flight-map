@@ -157,6 +157,12 @@ AIRPORTS_URL = (os.environ.get("AIRPORTS_URL", "").strip() or
 AIRPORTS_CACHE_FILE = os.environ.get(
     "AIRPORTS_CACHE_FILE", "/data/airports.json")
 AIRPORTS_REFRESH_H = max(1.0, _env_float("AIRPORTS_REFRESH_H", 24))
+# A full OurAirports airports.csv keeps ~70k large/medium/small
+# airports, heliports and seaplane bases. A refresh parsing far
+# fewer is a truncated/partial download, not a real dataset:
+# refuse it rather than stamp it fresh for a day (first boot has
+# no stale cache for the shrink guard to compare against).
+AIRPORTS_MIN_ENTRIES = 50000
 
 # Local Planespotters thumbnail cache under the /data volume.
 # Planespotters terms: responses cacheable up to 24 h, photographer
@@ -695,35 +701,74 @@ def _airport_entry(row):
     typ = str(row.get("type") or "").strip()
     if typ not in _AIRPORT_RANK:
         return None
+    raw_lat = row.get("latitude_deg")
+    if raw_lat is None:
+        raw_lat = row.get("lat")
+    raw_lon = row.get("longitude_deg")
+    if raw_lon is None:
+        raw_lon = row.get("lon")
+    if isinstance(raw_lat, bool) or isinstance(raw_lon, bool):
+        return None
     try:
-        lat = float(row.get("latitude_deg", row.get("lat")))
-        lon = float(row.get("longitude_deg", row.get("lon")))
+        lat = float(raw_lat)
+        lon = float(raw_lon)
     except (TypeError, ValueError):
         return None
     if not (math.isfinite(lat) and math.isfinite(lon)
             and abs(lat) <= 90 and abs(lon) <= 180):
         return None
-    ident = str(row.get("ident") or "").strip()[:16]
-    name = str(row.get("name") or "").strip()[:160]
+    def _text(value, limit):
+        return "".join(c for c in str(value or "")
+                       if c >= " ").strip()[:limit]
+    ident = _text(row.get("ident"), 16)
+    name = _text(row.get("name"), 160)
     if not ident and not name:
         return None
-    elev = row.get("elevation_ft", row.get("elev_ft"))
+    elev = row.get("elevation_ft")
+    if elev is None:
+        elev = row.get("elev_ft")
     try:
-        elev = int(float(elev)) if elev not in (None, "") else None
-    except (TypeError, ValueError):
+        # float("inf")/1e999 parse fine, then int() raises
+        # OverflowError: one such row must not kill the whole
+        # refresh. Absurd elevations are dropped, not shown.
+        elev = float(elev) if elev not in (None, "") \
+            and not isinstance(elev, bool) else None
+        elev = int(elev) if elev is not None \
+            and math.isfinite(elev) and abs(elev) <= 40000 else None
+    except (TypeError, ValueError, OverflowError):
         elev = None
     entry = {
         "ident": ident, "name": name, "type": typ,
         "lat": round(lat, 6), "lon": round(lon, 6),
         "elev_ft": elev,
-        "municipality": str(row.get("municipality") or "").strip()[:100],
-        "iso_country": str(row.get("iso_country") or "").strip()[:2].upper(),
-        "iata": str(row.get("iata_code", row.get("iata")) or "").strip()[:4].upper(),
-        "icao": str(row.get("icao_code") or row.get("gps_code")
-                    or row.get("icao") or "").strip()[:8].upper(),
+        "municipality": _text(row.get("municipality"), 100),
+        "iso_country": _text(row.get("iso_country"), 2).upper(),
+        "iata": _text(row.get("iata_code") or row.get("iata"),
+                      4).upper(),
+        "icao": _text(row.get("icao_code") or row.get("gps_code")
+                      or row.get("icao"), 8).upper(),
     }
     return {k: v for k, v in entry.items()
             if v not in ("", None) or k in ("lat", "lon", "type")}
+
+
+def _dedupe_airports(entries):
+    """Drop duplicate idents (OurAirports' unique key), keeping
+    the first -- callers sort largest-first, so a duplicated
+    ident keeps its largest type. A repeated/appended download
+    must not double counts or stack duplicate markers. Entries
+    without an ident dedupe on type+position+name."""
+    seen = set()
+    out = []
+    for e in entries:
+        key = (("ident", e["ident"]) if e.get("ident") else
+               ("anon", e["type"], e["lat"], e["lon"],
+                e.get("name", "")))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(e)
+    return out
 
 
 def parse_airports_csv(text):
@@ -738,7 +783,7 @@ def parse_airports_csv(text):
             out.append(entry)
     out.sort(key=lambda e: (_AIRPORT_RANK[e["type"]],
                             e.get("ident", ""), e.get("name", "")))
-    return out
+    return _dedupe_airports(out)
 
 
 class AirportDB:
@@ -760,6 +805,9 @@ class AirportDB:
                            for t in AIRPORT_TYPES}
         self.url = url or AIRPORTS_URL
         self._lock = threading.Lock()
+        # Serializes refresh() so two writers cannot interleave
+        # per-type files from different generations under one meta.
+        self._refresh_lock = threading.Lock()
         self.entries = []
         self.by_type = {t: [] for t in AIRPORT_TYPES}
         self.type_counts = {t: 0 for t in AIRPORT_TYPES}
@@ -805,14 +853,23 @@ class AirportDB:
 
     @staticmethod
     def _atomic_json(path, payload):
+        # tmp in the same directory: os.replace stays on one
+        # filesystem and is atomic.
         tmp = "%s.tmp-%d" % (path, threading.get_ident())
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, separators=(",", ":"),
-                      ensure_ascii=False)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, path)
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, separators=(",", ":"),
+                          ensure_ascii=False)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
 
     def _write_cache_by_type(self, by_type, updated_at):
         """Atomically rewrite each per-type file, meta.json last
@@ -821,6 +878,17 @@ class AirportDB:
         os.makedirs(self.cache_dir, exist_ok=True)
         try:
             os.chmod(self.cache_dir, 0o755)
+        except OSError:
+            pass
+        # Clear tmp debris a crash mid-write left behind; the
+        # refresh lock means no live writer owns these.
+        try:
+            for name in os.listdir(self.cache_dir):
+                if ".tmp-" in name:
+                    try:
+                        os.remove(os.path.join(self.cache_dir, name))
+                    except OSError:
+                        pass
         except OSError:
             pass
         counts = {}
@@ -843,6 +911,9 @@ class AirportDB:
         self._write_cache_by_type(self._group(entries), updated_at)
 
     def _load_type_file(self, typ):
+        """-> (entries, header) where header is the file's own
+        {type, count, updated_at} claims ({} for a bare list), so
+        the caller can validate the generation against meta."""
         with open(self.type_files[typ], encoding="utf-8") as fh:
             data = json.load(fh)
         rows = data.get("airports") if isinstance(data, dict) else data
@@ -857,7 +928,11 @@ class AirportDB:
             e = _airport_entry(r)
             if e:
                 entries.append(e)
-        return entries
+        header = ({k: data.get(k)
+                   for k in ("type", "count", "updated_at")}
+                  if isinstance(data, dict) else {})
+        header["rows"] = len(rows)
+        return _dedupe_airports(entries), header
 
     def _remove_legacy_cache(self):
         try:
@@ -871,10 +946,42 @@ class AirportDB:
             print("airports legacy cache remove failed: %s" % exc,
                   flush=True)
 
+    @staticmethod
+    def _sane_updated(value):
+        """Epoch seconds or None: bools, non-finite, <=0 and
+        far-future stamps (clock skew/corruption would otherwise
+        suppress refresh until that date) are not freshness."""
+        if isinstance(value, bool) \
+                or not isinstance(value, (int, float)):
+            return None
+        value = float(value)
+        if not math.isfinite(value) or value <= 0 \
+                or value > time.time() + 3600:
+            return None
+        return value
+
     def load_cache(self):
         if (os.path.exists(self.meta_file) or any(
                 os.path.exists(f) for f in self.type_files.values())):
-            return self._load_per_type_cache()
+            loaded = self._load_per_type_cache()
+            if loaded and not self.error:
+                return True
+            # Per-type cache incomplete: an interrupted legacy
+            # split (or split-write failure) leaves a complete
+            # legacy file beside partial type files. Prefer
+            # whichever holds more usable airports instead of
+            # ignoring the legacy file outright.
+            if os.path.exists(self.cache_file):
+                partial = len(self.entries)
+                try:
+                    by_type, updated, problems = \
+                        self._read_legacy_cache()
+                except Exception:
+                    return loaded
+                if sum(len(v) for v in by_type.values()) >= partial:
+                    return self._apply_legacy_cache(
+                        by_type, updated, problems)
+            return loaded
         if os.path.exists(self.cache_file):
             return self._load_legacy_cache()
         return False
@@ -884,7 +991,11 @@ class AirportDB:
         or corrupt type file (or meta) serves the types that did
         load but leaves updated_at None, so the refresher
         refetches immediately instead of treating a partial
-        cache as fresh."""
+        cache as fresh. Meta is the commit marker: its version,
+        counts and updated_at must agree with every type file's
+        own header, so an interrupted refresh that left mixed
+        generations with coincidentally equal counts is still
+        detected and refetched."""
         problems = []
         meta = None
         try:
@@ -896,10 +1007,39 @@ class AirportDB:
             problems.append("meta.json missing")
         except Exception as exc:
             problems.append("meta.json unreadable: %s" % exc)
+        meta_updated = None
+        if meta is not None:
+            if meta.get("version") != 3:
+                problems.append("meta version %r != 3"
+                                % (meta.get("version"),))
+            meta_updated = self._sane_updated(
+                meta.get("updated_at"))
+            if meta_updated is None:
+                problems.append("meta updated_at %r is not a "
+                                "sane timestamp"
+                                % (meta.get("updated_at"),))
         by_type = {}
         for typ in AIRPORT_TYPES:
             try:
-                by_type[typ] = self._load_type_file(typ)
+                entries, header = self._load_type_file(typ)
+                by_type[typ] = entries
+                if header.get("type") != typ:
+                    problems.append(
+                        "%s.json header type %r" % (typ,
+                                                    header.get("type")))
+                if header.get("count") != header.get("rows"):
+                    problems.append(
+                        "%s.json header count %r != %d rows"
+                        % (typ, header.get("count"),
+                           header.get("rows")))
+                if meta_updated is not None and \
+                        self._sane_updated(
+                            header.get("updated_at")) != meta_updated:
+                    problems.append(
+                        "%s.json updated_at %r != meta %r "
+                        "(mixed cache generations)"
+                        % (typ, header.get("updated_at"),
+                           meta.get("updated_at")))
             except FileNotFoundError:
                 problems.append("%s.json missing" % typ)
                 by_type[typ] = []
@@ -914,18 +1054,16 @@ class AirportDB:
                           "(%s)" % "; ".join(problems))
             return False
         counts = {t: len(v) for t, v in by_type.items()}
-        if meta is not None and meta.get("counts") != counts:
-            # Interrupted refresh (type files newer than meta) or
-            # a truncated file: serve what loaded, refetch soon.
-            problems.append("meta counts %r != loaded %r"
-                            % (meta.get("counts"), counts))
-        updated = meta.get("updated_at") if meta else None
-        if not isinstance(updated, (int, float)):
-            updated = min(
-                (os.path.getmtime(f)
-                 for f in self.type_files.values()
-                 if os.path.exists(f)), default=time.time())
-        self._apply_by_type(by_type, float(updated))
+        if meta is not None:
+            if meta.get("counts") != counts:
+                # Interrupted refresh (type files newer than meta)
+                # or a truncated file: serve, refetch soon.
+                problems.append("meta counts %r != loaded %r"
+                                % (meta.get("counts"), counts))
+            if meta.get("count") != total:
+                problems.append("meta count %r != loaded %d"
+                                % (meta.get("count"), total))
+        self._apply_by_type(by_type, meta_updated)
         if problems:
             self.updated_at = None
             self.error = ("airport cache incomplete (%s); "
@@ -936,49 +1074,95 @@ class AirportDB:
             self._remove_legacy_cache()
         return True
 
-    def _load_legacy_cache(self):
-        """Pre-split single airports.json (v2 grouped by type or
-        v1 flat): split it into per-type files on load,
-        preserving updated_at so freshness (and the daily
-        refresh schedule) is unchanged, then remove the legacy
-        file. A split-write failure keeps the legacy file for
-        the next refresh to rewrite."""
-        try:
-            with open(self.cache_file, encoding="utf-8") as fh:
-                data = json.load(fh)
-            grouped = (data.get("types")
-                       if isinstance(data, dict) else None)
-            if isinstance(grouped, dict):
-                by_type = {t: [] for t in AIRPORT_TYPES}
-                for typ in AIRPORT_TYPES:
-                    for r in grouped.get(typ) or []:
-                        if isinstance(r, dict):
-                            r = dict(r, type=typ)
-                        e = _airport_entry(r)
-                        if e:
-                            by_type[typ].append(e)
-            else:
-                rows = (data.get("airports")
-                        if isinstance(data, dict) else data)
-                by_type = self._group(
-                    [e for e in (_airport_entry(r)
-                                 for r in rows or []) if e])
-            if not any(by_type.values()):
-                raise ValueError("cache held no usable airports")
-            updated = (data.get("updated_at")
-                       if isinstance(data, dict) else None)
-            if not isinstance(updated, (int, float)):
-                updated = os.path.getmtime(self.cache_file)
-            self._apply_by_type(by_type, float(updated))
+    def _read_legacy_cache(self):
+        """Parse the pre-split single airports.json (v2 grouped
+        or v1 flat) without applying it. Returns (by_type,
+        updated_at_or_None, problems); raises on no usable data.
+        Declared count/counts are checked against usable entries
+        so a partially corrupt legacy file cannot migrate as a
+        fresh, complete cache."""
+        with open(self.cache_file, encoding="utf-8") as fh:
+            data = json.load(fh)
+        grouped = (data.get("types")
+                   if isinstance(data, dict) else None)
+        if isinstance(grouped, dict):
+            entries = []
+            for typ in AIRPORT_TYPES:
+                rows = grouped.get(typ)
+                for r in rows if isinstance(rows, list) else []:
+                    if isinstance(r, dict):
+                        r = dict(r, type=typ)
+                    e = _airport_entry(r)
+                    if e:
+                        entries.append(e)
+        else:
+            rows = (data.get("airports")
+                    if isinstance(data, dict) else data)
+            if not isinstance(rows, list):
+                raise ValueError("cache held no airport list")
+            entries = [e for e in (_airport_entry(r) for r in rows)
+                       if e]
+        by_type = self._group(_dedupe_airports(entries))
+        total = sum(len(v) for v in by_type.values())
+        if not total:
+            raise ValueError("cache held no usable airports")
+        problems = []
+        if isinstance(data, dict):
+            declared = data.get("count")
+            if isinstance(declared, int) \
+                    and not isinstance(declared, bool) \
+                    and declared != total:
+                problems.append("legacy count %r != %d usable"
+                                % (declared, total))
+            declared_counts = data.get("counts")
+            counts = {t: len(v) for t, v in by_type.items()}
+            if isinstance(declared_counts, dict) \
+                    and declared_counts != counts:
+                problems.append("legacy counts %r != usable %r"
+                                % (declared_counts, counts))
+            updated = self._sane_updated(data.get("updated_at"))
+            if updated is None and "updated_at" in data:
+                problems.append("legacy updated_at %r is not a "
+                                "sane timestamp"
+                                % (data.get("updated_at"),))
+            elif updated is None:
+                updated = self._sane_updated(
+                    os.path.getmtime(self.cache_file))
+        else:
+            updated = self._sane_updated(
+                os.path.getmtime(self.cache_file))
+        if problems:
+            updated = None
+        return by_type, updated, problems
+
+    def _apply_legacy_cache(self, by_type, updated, problems):
+        """Install a parsed legacy cache and split it into
+        per-type files. Freshness is preserved only when the
+        legacy file validated clean; a suspect legacy cache is
+        split with updated_at 0 so the next load also queues a
+        refresh instead of trusting file mtimes."""
+        self._apply_by_type(by_type, updated)
+        if problems:
+            self.updated_at = None
+            self.error = ("airport legacy cache incomplete (%s); "
+                          "serving it, refresh queued"
+                          % "; ".join(problems))
+        else:
             self.error = None
-            try:
-                self._write_cache_by_type(by_type, float(updated))
-            except OSError as exc:
-                print("airports cache split failed: %s" % exc,
-                      flush=True)
-            else:
-                self._remove_legacy_cache()
-            return True
+        try:
+            self._write_cache_by_type(by_type, updated or 0)
+        except OSError as exc:
+            # Split-write failure keeps the legacy file for the
+            # next load/refresh to retry from.
+            print("airports cache split failed: %s" % exc,
+                  flush=True)
+        else:
+            self._remove_legacy_cache()
+        return True
+
+    def _load_legacy_cache(self):
+        try:
+            by_type, updated, problems = self._read_legacy_cache()
         except FileNotFoundError:
             return False
         except Exception as exc:
@@ -987,52 +1171,87 @@ class AirportDB:
             self.updated_at = None
             self.error = "cache load failed: %s" % exc
             return False
+        return self._apply_legacy_cache(by_type, updated, problems)
 
     def refresh(self, fetcher=None):
         """Fetch + parse + atomically rewrite the per-type JSON
-        cache files. Any failure keeps serving the stale cache."""
+        cache files. Any failure keeps serving the stale cache.
+        Serialized: concurrent refreshes must not interleave
+        per-type files from different generations."""
         if not self.enabled:
             return False
+        with self._refresh_lock:
+            return self._refresh_locked(fetcher)
+
+    def _refresh_locked(self, fetcher=None):
         fetcher = fetcher or (
             lambda url: fetch_text(url, timeout=60,
                                    max_bytes=32 * 1024 * 1024))
         try:
             entries = parse_airports_csv(fetcher(self.url))
-            if len(entries) < 1000:
+            if len(entries) < AIRPORTS_MIN_ENTRIES:
                 raise ValueError(
-                    "airports.csv parsed only %d entries" % len(entries))
+                    "airports.csv parsed only %d entries "
+                    "(expected ~70k; truncated download?)"
+                    % len(entries))
+            by_type = self._group(entries)
             with self._lock:
                 current = len(self.entries)
-            if current > 1000 and len(entries) < current // 2:
+                current_counts = dict(self.type_counts)
+            # Nightly OurAirports changes are tiny; a >10% drop
+            # (total or any established type) is a truncated or
+            # partial download. Refuse it and keep serving stale
+            # instead of stamping the partial set fresh for a
+            # day. A type missing from a partial cache (current
+            # count 0/small) does not block recovery.
+            if current >= 1000 and len(entries) < current * 0.9:
                 raise ValueError(
                     "airports.csv shrank implausibly (%d -> %d); "
                     "keeping stale" % (current, len(entries)))
+            for typ in AIRPORT_TYPES:
+                before = current_counts.get(typ, 0)
+                after = len(by_type[typ])
+                if before >= 100 and after < before * 0.9:
+                    raise ValueError(
+                        "airports.csv %s shrank implausibly "
+                        "(%d -> %d); keeping stale"
+                        % (typ, before, after))
         except Exception as exc:
             self.error = str(exc)
             return False
         now = time.time()
-        by_type = self._group(entries)
         try:
             self._write_cache_by_type(by_type, now)
         except OSError as exc:
             # Cache write failure (e.g. /data ownership) must not
-            # discard freshly fetched data.
+            # discard freshly fetched data. The legacy file (if
+            # any) stays as the on-disk fallback.
             self.error = "cache write failed: %s" % exc
             self._apply_by_type(by_type, now)
             return True
         self.error = None
         self._apply_by_type(by_type, now)
+        # A healthy per-type cache now exists; a legacy file left
+        # beside an earlier partial cache is superseded.
+        self._remove_legacy_cache()
         return True
 
     def query(self, bbox=None, types=None, limit=1000):
         """Airports in bbox (antimeridian-aware), largest first,
         capped with honest total/truncated."""
-        limit = min(5000, max(1, int(limit)))
+        try:
+            limit = min(5000, max(1, int(limit)))
+        except (TypeError, ValueError, OverflowError):
+            limit = 1000
         # types=None means all types; types=[] means none
         # (every type checkbox unchecked) -- still returns counts.
         wanted = (None if types is None
                   else set(types) & set(AIRPORT_TYPES))
         south, west, north, east = bbox or (-90.0, -180.0, 90.0, 180.0)
+        if not all(math.isfinite(v)
+                   for v in (south, west, north, east)) \
+                or south > north:
+            raise ValueError("bbox")
         with self._lock:
             entries, grid = self.entries, self._grid
             updated, error = self.updated_at, self.error
@@ -8417,6 +8636,21 @@ def heliport_icon_bytes():
     return _icon_bytes(HELIPORT_ICON, HELIPORT_ICON_FALLBACK)
 
 
+def _parse_query(query):
+    """parse_qs, but preserving blank values for parameters
+    where blank is meaningful: /api/airports?types= means "no
+    types" (every checkbox unchecked / empty zoom intersection),
+    and bbox= is malformed, not "whole world". Plain parse_qs
+    drops blanks, which silently turned types= into all types.
+    Other parameters keep the historical drop-blank behavior."""
+    qs = parse_qs(query)
+    blank = parse_qs(query, keep_blank_values=True)
+    for key in ("types", "bbox"):
+        if key in blank and key not in qs:
+            qs[key] = blank[key]
+    return qs
+
+
 def parse_bbox(qs):
     if "bbox" not in qs:
         return None
@@ -8426,6 +8660,8 @@ def parse_bbox(qs):
     south, west, north, east = parts
     south = max(-90.0, min(90.0, south))
     north = max(-90.0, min(90.0, north))
+    if south > north:
+        raise ValueError("bbox")
     # Leaflet bounds can run past +/-180 when panned/zoomed out;
     # normalize so antimeridian-crossing viewports still match.
     if east - west >= 360:
@@ -8476,7 +8712,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
-        qs = parse_qs(parsed.query)
+        qs = _parse_query(parsed.query)
         try:
             self.route(path, qs)
         except (BrokenPipeError, ConnectionResetError,

@@ -124,6 +124,7 @@
         <label><input type="checkbox" id="lAirportSeaplane" data-airport-type="seaplane_base" checked> Seaplane bases <span class="muted" id="airportCount-seaplane_base"></span></label>
         <div class="btn-row"><button id="airportTypesAll" type="button">All types</button><button id="airportTypesNone" type="button">No types</button></div>
         <div class="muted">Checked types render; zoom declutter still applies (large only zoomed out, everything by zoom 9), so a checked type may appear only as you zoom in. Counts are cached totals.</div>
+        <div class="muted" id="airportStatus"></div>
       </div>
       <label><input type="checkbox" id="lMetar"> METAR weather
         <span class="muted">(stations may overlap airport markers)</span></label>
@@ -4010,7 +4011,11 @@ function updateAirportTypeCounts(counts) {
   }
 }
 async function refreshAirports() {
-  if (!$("lAirports").checked || !config.features.airports) return;
+  if (!$("lAirports").checked || !config.features.airports) {
+    const status = $("airportStatus");
+    if (status) status.textContent = "";
+    return;
+  }
   const seq = ++airportsSeq;
   try {
     /* Checkbox selection intersected with zoom declutter: the
@@ -4021,10 +4026,22 @@ async function refreshAirports() {
     const zoomTypes = airportTypesForZoom(zoom);
     const types = selectedAirportTypes()
       .filter(t => zoomTypes.includes(t)).join(",");
+    /* limit 2000: the world's ~1.2k large airports fit whole
+       when zoomed out instead of truncating alphabetically by
+       ident; denser views still cap, largest first. */
     const data = await getJSON("/api/airports?bbox=" + bboxParam() +
-      "&types=" + encodeURIComponent(types) + "&limit=1000");
-    if (seq !== airportsSeq || !$("lAirports").checked) return;
+      "&types=" + encodeURIComponent(types) + "&limit=2000");
+    if (seq !== airportsSeq || !$("lAirports").checked ||
+        !config.features.airports) return;
     updateAirportTypeCounts(data.type_counts);
+    /* Surface cap/error instead of silently dropping types
+       (heliports starve first under largest-first truncation). */
+    const status = $("airportStatus");
+    if (status) status.textContent = data.truncated
+      ? "Showing " + (data.count || 0).toLocaleString() + " of " +
+        (data.total || 0).toLocaleString() +
+        " in view (largest first) — zoom in or uncheck types."
+      : (data.error ? "Airport data: " + data.error : "");
     airportLayer.clearLayers();
     for (const ap of data.airports || []) {
       if (typeof ap.lat !== "number" || typeof ap.lon !== "number") continue;
@@ -7668,7 +7685,10 @@ function applyFeatures() {
   const f = config.features;
   $("lAirports").disabled = !f.airports;
   for (const id of AIRPORT_TYPE_BOXES) if ($(id)) $(id).disabled = !f.airports;
-  if (!f.airports) airportLayer.clearLayers();
+  /* seq++ so a response already in flight (toggled on before
+     /api/config landed) cannot repopulate a disabled layer
+     whose checkbox the user can no longer turn off. */
+  if (!f.airports) { airportsSeq++; airportLayer.clearLayers(); }
   $("lMetar").disabled = !f.metar;
   /* A restored-on layer whose feature is off must not draw (its checkbox
      is disabled, so the user could not turn it off); the checked state

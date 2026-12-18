@@ -3,6 +3,8 @@ import os
 import pathlib
 import sys
 import tempfile
+import threading
+import time
 import unittest
 import xml.etree.ElementTree as ET
 
@@ -114,8 +116,13 @@ class DBTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.cache = os.path.join(self.tmp.name, "airports.json")
         self.db = app.AirportDB(cache_file=self.cache, enabled=True)
+        # Fixtures are ~1k rows; the production floor expects a
+        # full ~70k-entry airports.csv (tested separately).
+        self._min_entries = app.AIRPORTS_MIN_ENTRIES
+        app.AIRPORTS_MIN_ENTRIES = 1000
 
     def tearDown(self):
+        app.AIRPORTS_MIN_ENTRIES = self._min_entries
         self.tmp.cleanup()
 
     def test_refresh_writes_per_type_files_and_reloads(self):
@@ -309,6 +316,224 @@ class DBTests(unittest.TestCase):
                          ["KJFK", "NZAA"])
 
 
+class AuditRegressionTests(unittest.TestCase):
+    """2026-12-18 proactive audit of the airport builds."""
+
+    setUp = DBTests.setUp
+    tearDown = DBTests.tearDown
+
+    def test_blank_types_param_means_none_not_all(self):
+        # parse_qs drops blank values; types= (no types checked /
+        # empty zoom intersection) used to become "all types".
+        self.db._apply(app.parse_airports_csv(CSV), 123.0)
+        qs = app._parse_query(
+            "bbox=39,-75,41,-73&types=&limit=1000")
+        self.assertEqual(qs["types"], [""])
+
+        class Stub(app.Handler):
+            def __init__(self):
+                self.out = None
+
+            def send_json(self, obj, code=200):
+                self.out = (code, obj)
+        orig = app.airports_db
+        app.airports_db = self.db
+        try:
+            h = Stub()
+            h.handle_airports(qs)
+            self.assertEqual(h.out[1]["airports"], [])
+            self.assertEqual(h.out[1]["total"], 0)
+            # Counts still reported so the checkboxes stay current.
+            self.assertEqual(
+                h.out[1]["bbox_type_counts"]["large_airport"], 1)
+            # bbox= is malformed, not whole-world.
+            with self.assertRaises(ValueError):
+                h.handle_airports(
+                    app._parse_query("bbox=&types=heliport"))
+            # Inverted latitude is malformed, not silently empty.
+            with self.assertRaises(ValueError):
+                app.parse_bbox({"bbox": ["41,-75,39,-73"]})
+        finally:
+            app.airports_db = orig
+
+    def test_elevation_inf_and_duplicate_idents(self):
+        csv_text = CSV + (
+            "9,KJFK,small_airport,Duplicate JFK,41,-74,10,NA,US,"
+            "US-NY,Town,no,,,,\n"
+            "10,INF1,large_airport,Inf Elev,42,-74,inf,NA,US,"
+            "US-NY,Town,no,,,,\n"
+            "11,INF2,large_airport,Huge Elev,43,-74,1e999,NA,US,"
+            "US-NY,Town,no,,,,\n")
+        entries = app.parse_airports_csv(csv_text)
+        idents = [e["ident"] for e in entries]
+        self.assertEqual(idents.count("KJFK"), 1)
+        # Largest type wins for a duplicated ident.
+        jfk = entries[idents.index("KJFK")]
+        self.assertEqual(jfk["type"], "large_airport")
+        for ident in ("INF1", "INF2"):
+            entry = entries[idents.index(ident)]
+            self.assertNotIn("elev_ft", entry)
+
+    def test_refresh_floor_and_shrink_guards(self):
+        # Production floor: a 1001-entry "full" download on first
+        # boot is truncated and must not be stamped fresh.
+        app.AIRPORTS_MIN_ENTRIES = self._min_entries
+        self.assertGreaterEqual(app.AIRPORTS_MIN_ENTRIES, 50000)
+        self.assertFalse(self.db.refresh(
+            fetcher=lambda url: big_csv()))
+        self.assertEqual(self.db.status()["count"], 0)
+        app.AIRPORTS_MIN_ENTRIES = 1000
+        self.assertTrue(self.db.refresh(
+            fetcher=lambda url: big_csv(2000)))
+        # 40% total shrink refused, stale kept.
+        self.assertFalse(self.db.refresh(
+            fetcher=lambda url: big_csv(1200)))
+        self.assertEqual(self.db.status()["count"], 2000)
+        self.assertIn("shrank implausibly", self.db.error)
+
+    def test_refresh_per_type_shrink_guard(self):
+        header = CSV.splitlines()[0]
+        rows = [header]
+        for i in range(1000):
+            rows.append(
+                "%d,S%04d,small_airport,Field %d,30,-100,10,NA,"
+                "US,US-NY,Town,no,,,," % (i, i, i))
+        for i in range(200):
+            rows.append(
+                "%d,H%04d,heliport,Hel %d,31,-100,10,NA,US,"
+                "US-NY,Town,no,,,," % (2000 + i, i, i))
+        full = "\n".join(rows) + "\n"
+        self.assertTrue(self.db.refresh(fetcher=lambda url: full))
+        # Total barely moves but heliports vanish: refused.
+        no_hel = "\n".join(
+            r for r in rows if ",heliport," not in r) + "\n"
+        # Pad small fields so the total guard alone would pass.
+        pad = ["%d,P%04d,small_airport,Pad %d,32,-100,10,NA,US,"
+               "US-NY,Town,no,,,," % (4000 + i, i, i)
+               for i in range(200)]
+        self.assertFalse(self.db.refresh(
+            fetcher=lambda url: no_hel + "\n".join(pad) + "\n"))
+        self.assertIn("heliport shrank", self.db.error)
+        self.assertEqual(
+            self.db.status()["type_counts"]["heliport"], 200)
+
+    def test_mixed_generation_cache_refetches(self):
+        self.assertTrue(self.db.refresh(
+            fetcher=lambda url: big_csv()))
+        cache_dir = os.path.join(self.tmp.name, "airports")
+        path = os.path.join(cache_dir, "small_airport.json")
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        # Interrupted refresh: newer type file, same count, old
+        # meta. Counts alone cannot see this; headers must.
+        data["updated_at"] = data["updated_at"] + 9999
+        data["airports"][0]["name"] = "New generation"
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        db = app.AirportDB(cache_file=self.cache, enabled=True)
+        self.assertEqual(db.status()["count"], 1001)
+        self.assertIsNone(db.updated_at)
+        self.assertIn("mixed cache generations", db.error)
+
+    def test_meta_future_or_null_updated_at_refetches(self):
+        self.assertTrue(self.db.refresh(
+            fetcher=lambda url: big_csv()))
+        meta_path = os.path.join(self.tmp.name, "airports",
+                                 "meta.json")
+        with open(meta_path, encoding="utf-8") as fh:
+            meta = json.load(fh)
+        for bad in (time.time() + 10 * 365 * 86400, None, "soon"):
+            meta["updated_at"] = bad
+            with open(meta_path, "w", encoding="utf-8") as fh:
+                json.dump(meta, fh)
+            db = app.AirportDB(cache_file=self.cache, enabled=True)
+            self.assertEqual(db.status()["count"], 1001)
+            self.assertIsNone(db.updated_at, bad)
+            self.assertIn("updated_at", db.error)
+
+    def test_partial_split_prefers_complete_legacy(self):
+        entries = app.parse_airports_csv(big_csv())
+        with open(self.cache, "w", encoding="utf-8") as fh:
+            json.dump({"version": 1, "updated_at": time.time(),
+                       "count": len(entries),
+                       "airports": entries}, fh)
+        cache_dir = os.path.join(self.tmp.name, "airports")
+        os.makedirs(cache_dir)
+        with open(os.path.join(cache_dir, "large_airport.json"),
+                  "w", encoding="utf-8") as fh:
+            json.dump({"version": 3, "type": "large_airport",
+                       "updated_at": 1, "count": 0,
+                       "airports": []}, fh)
+        db = app.AirportDB(cache_file=self.cache, enabled=True)
+        self.assertEqual(db.status()["count"], 1001)
+        self.assertIsNone(db.error)
+        self.assertFalse(os.path.exists(self.cache))
+
+    def test_legacy_count_mismatch_not_fresh(self):
+        entries = app.parse_airports_csv(CSV)
+        with open(self.cache, "w", encoding="utf-8") as fh:
+            json.dump({"version": 1, "updated_at": time.time(),
+                       "count": 70000, "airports": entries}, fh)
+        db = app.AirportDB(cache_file=self.cache, enabled=True)
+        self.assertEqual(db.status()["count"], 5)
+        self.assertIsNone(db.updated_at)
+        self.assertIn("legacy count", db.error)
+        # Split cache on disk must also queue a refresh on the
+        # next load, not look fresh via file mtimes.
+        again = app.AirportDB(cache_file=self.cache, enabled=True)
+        self.assertEqual(again.status()["count"], 5)
+        self.assertIsNone(again.updated_at)
+
+    def test_concurrent_refresh_serialized(self):
+        results = []
+
+        def run(prefix, delay):
+            def fetch(url):
+                time.sleep(delay)
+                rows = [CSV.splitlines()[0]]
+                for i in range(1001):
+                    rows.append(
+                        "%d,%s%04d,small_airport,Field %d,30,-100,"
+                        "10,NA,US,US-NY,Town,no,,,,"
+                        % (i, prefix, i, i))
+                return "\n".join(rows) + "\n"
+            results.append(self.db.refresh(fetcher=fetch))
+        threads = [threading.Thread(target=run, args=("A", 0.05)),
+                   threading.Thread(target=run, args=("B", 0.0))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(sorted(results), [True, True])
+        again = app.AirportDB(cache_file=self.cache, enabled=True)
+        self.assertEqual(again.status()["count"], 1001)
+        self.assertIsNone(again.error)
+        # One generation only, not an A/B interleave.
+        prefixes = {e["ident"][:1] for e in again.entries}
+        self.assertEqual(len(prefixes), 1, prefixes)
+
+    def test_tmp_debris_cleaned_on_write(self):
+        cache_dir = os.path.join(self.tmp.name, "airports")
+        os.makedirs(cache_dir)
+        debris = os.path.join(cache_dir,
+                              "small_airport.json.tmp-999")
+        with open(debris, "w", encoding="utf-8") as fh:
+            fh.write("partial")
+        self.assertTrue(self.db.refresh(
+            fetcher=lambda url: big_csv()))
+        self.assertFalse(os.path.exists(debris))
+
+    def test_query_hostile_bbox_and_limit(self):
+        self.db._apply(app.parse_airports_csv(CSV), 123.0)
+        with self.assertRaises(ValueError):
+            self.db.query([float("nan"), -75, 41, -73])
+        with self.assertRaises(ValueError):
+            self.db.query([41, -75, 39, -73])
+        got = self.db.query([39, -75, 41, -73],
+                            limit=float("inf"))
+        self.assertEqual(got["limit"], 1000)
+
+
 class FrontendTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -350,6 +575,16 @@ class FrontendTests(unittest.TestCase):
         self.assertIn('id="airportTypesAll"', html)
         self.assertIn('id="airportTypesNone"', html)
         self.assertIn("zoom declutter still applies", html)
+        # Cap/error surfaced in the Layers menu, not silent;
+        # map requests 2000 so world large airports fit whole.
+        self.assertIn('id="airportStatus"', html)
+        self.assertIn("data.truncated", html)
+        self.assertIn('"&limit=2000"', html)
+        # In-flight response must not repopulate a layer the
+        # server config disabled after the toggle.
+        self.assertIn("!config.features.airports) return", html)
+        self.assertIn(
+            "if (!f.airports) { airportsSeq++;", html)
 
     def test_airport_icons_subordinate_to_aircraft(self):
         html, css = self.html, self.css

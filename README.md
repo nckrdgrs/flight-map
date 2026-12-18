@@ -431,15 +431,27 @@ history DB and degrades gracefully if history is disabled.
   last. Loading reads each type file straight into its type
   list, with no re-separation of a combined file; a missing or
   corrupt type file serves the remaining types and queues an
-  immediate refresh. An older single-file cache
+  immediate refresh. Meta is validated as the commit marker
+  (version, counts, and `updated_at` must agree with every type
+  file's header), so an interrupted refresh that mixed cache
+  generations is detected and refetched rather than served as
+  fresh. An older single-file cache
   (`data/globalmap/airports.json`, grouped or flat) is split
   into the per-type files on first load, preserving its
-  freshness timestamp, and the legacy file is then removed. Map
-  pans are bbox queries against an in-memory 2° grid, never a
-  CSV download in the browser. A failed refresh keeps serving
-  the stale cache; responses report `total`/`truncated` when
-  the limit (default 1000, max 5000, largest first) cuts
-  results, plus global `type_counts` and in-view
+  freshness timestamp, and the legacy file is then removed; if
+  an interrupted split left partial type files beside a
+  complete legacy file, whichever holds more usable airports
+  wins. Map pans are bbox queries against an in-memory 2°
+  grid, never a CSV download in the browser. A failed refresh
+  keeps serving the stale cache, and a download that parses to
+  far fewer entries than a full `airports.csv` (~70k kept; the
+  floor is 50k) or shrinks the total or any established type
+  by more than 10% is refused as truncated instead of being
+  stamped fresh. Responses report `total`/`truncated` when
+  the limit (default 1000, max 5000, largest first; the map
+  requests 2000 so the world's large airports fit whole when
+  zoomed out, and the Layers menu says when a view is capped)
+  cuts results, plus global `type_counts` and in-view
   `bbox_type_counts`. `types=` takes a comma list of the five
   type names; empty means none.
   The Layers → Airports toggle (on by default, persisted) has
