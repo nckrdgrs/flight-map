@@ -5607,10 +5607,11 @@ function drawPrediction() {
   }));
   /* widening cone: half-angle grows with horizon */
   const left = [], right = [];
-  for (const {min} of pts) {
-    const dist = ac.gs * min / 60, half = 4 + min * 1.2;   // degrees
-    left.push(destinationPoint(origin.lat, origin.lng, ac.track - half, dist));
-    right.push(destinationPoint(origin.lat, origin.lng, ac.track + half, dist));
+  for (const pt of pts) {
+    const dist = ac.gs * pt.min / 60, half = 4 + pt.min * 1.2;   // degrees
+    pt.l = destinationPoint(origin.lat, origin.lng, ac.track - half, dist);
+    pt.r = destinationPoint(origin.lat, origin.lng, ac.track + half, dist);
+    left.push(pt.l); right.push(pt.r);
   }
   L.polygon([[origin.lat, origin.lng]].concat(left, right.slice().reverse()), {
     color: "#ff9100", weight: 1, opacity: 0.7,
@@ -5619,10 +5620,13 @@ function drawPrediction() {
   L.polyline([[origin.lat, origin.lng]].concat(pts.map(x => x.p)), {
     color: "#ff9100", weight: 2, dashArray: "5 5", interactive: false
   }).addTo(predictionLayer);
-  /* Each horizon is marked by a dashed tick across the cone,
-     perpendicular to the centreline through the horizon point,
-     spanning the cone width there (half-width = distance *
-     tan(half-angle)). No dot markers.
+  /* Each horizon is marked by a dashed tick across the cone
+     joining the cone's own edge points at that horizon, so the
+     tick spans exactly the cone width there and the +10 tick is
+     the cone's end edge. (A perpendicular through the centreline
+     point with half-width distance*tan(half-angle) overshoots:
+     edge points sit at axial distance dist*cos(half-angle), so
+     that tick floated beyond/wider than the cone end.) No dots.
      Horizon times are drawn as text on the cone itself (rotated
      along its centreline), not boxed labels. Flip the text when the
      heading would render it upside down. The text is offset
@@ -5640,13 +5644,8 @@ function drawPrediction() {
   if (flipped) rot -= 180;
   const conePx = map.latLngToContainerPoint(origin)
     .distanceTo(map.latLngToContainerPoint(pts[2].p));
-  pts.forEach(({min, p}) => {
-    const halfWidth = ac.gs * min / 60 *
-      Math.tan((4 + min * 1.2) * Math.PI / 180);
-    L.polyline([
-      destinationPoint(p[0], p[1], ac.track - 90, halfWidth),
-      destinationPoint(p[0], p[1], ac.track + 90, halfWidth)
-    ], {
+  pts.forEach(({min, p, l, r}) => {
+    L.polyline([l, r], {
       color: "#ff9100", weight: 1.5, opacity: 0.9,
       dashArray: "4 4", interactive: false
     }).addTo(predictionLayer);

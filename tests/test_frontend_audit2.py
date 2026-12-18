@@ -381,18 +381,64 @@ class TestPredictionConeTimeText(unittest.TestCase):
                       cone)
 
     def test_horizon_tick_not_dot(self):
-        # No dot markers: each horizon is a dashed line perpendicular
-        # to the centreline through the horizon point, spanning the
-        # cone width there (half-width from distance * tan(half-angle)).
+        # No dot markers: each horizon tick joins the cone's own
+        # edge points at that horizon (exactly cone width; +10 tick
+        # is the cone end edge). A perpendicular through the
+        # centreline point with half-width dist*tan(half-angle)
+        # overshot beyond/wider than the cone end, because edge
+        # points sit at axial distance dist*cos(half-angle).
         cone = HTML[HTML.index("function drawPrediction()"):]
         cone = cone[:cone.index("/* ----- altitude")]
         self.assertNotIn("circleMarker", cone)
-        self.assertIn("destinationPoint(p[0], p[1], ac.track - 90, halfWidth)",
-                      cone)
-        self.assertIn("destinationPoint(p[0], p[1], ac.track + 90, halfWidth)",
-                      cone)
-        self.assertIn("Math.tan((4 + min * 1.2) * Math.PI / 180)", cone)
+        self.assertIn("pt.l = destinationPoint(origin.lat, origin.lng, "
+                      "ac.track - half, dist)", cone)
+        self.assertIn("pt.r = destinationPoint(origin.lat, origin.lng, "
+                      "ac.track + half, dist)", cone)
+        self.assertIn("L.polyline([l, r], {", cone)
+        self.assertNotIn("Math.tan((4 + min * 1.2)", cone)
+        self.assertNotIn("ac.track - 90, halfWidth", cone)
         self.assertIn('dashArray: "4 4"', cone)
+
+    def test_tick_endpoints_on_cone_edges_numerically(self):
+        # Replicate destinationPoint + cone geometry: tick endpoints
+        # (edge points) must lie on the cone boundary, and the old
+        # tan() tick must overshoot axially (the reported bug).
+        import math
+        def dest(lat, lon, brg, dist_nm):
+            rad = math.pi / 180; R = 3440.065; d = dist_nm / R
+            br, la1, lo1 = brg * rad, lat * rad, lon * rad
+            la2 = math.asin(math.sin(la1) * math.cos(d) +
+                            math.cos(la1) * math.sin(d) * math.cos(br))
+            lo2 = lo1 + math.atan2(math.sin(br) * math.sin(d) * math.cos(la1),
+                                   math.cos(d) - math.sin(la1) * math.sin(la2))
+            return (la2 / rad, lo2 / rad)
+        def axial_nm(origin, pt, track):
+            # project pt onto track axis from origin (local tangent)
+            rad = math.pi / 180
+            dy = (pt[0] - origin[0]) * 60.0
+            dx = (pt[1] - origin[1]) * 60.0 * math.cos(origin[0] * rad)
+            t = track * rad
+            return dx * math.sin(t) + dy * math.cos(t)
+        for track in (0, 45, 90, 180, 270, 333):
+            for gs in (90, 250, 480):
+                origin = (31.5, -87.0)
+                for minutes in (1, 5, 10):
+                    dist = gs * minutes / 60
+                    half = 4 + minutes * 1.2
+                    edge = dest(*origin, track - half, dist)
+                    centre = dest(*origin, track, dist)
+                    # tick endpoint == cone edge point: axial position
+                    # is dist*cos(half), inside the cone end.
+                    self.assertAlmostEqual(
+                        axial_nm(origin, edge, track),
+                        dist * math.cos(half * math.pi / 180),
+                        delta=dist * 0.01 + 0.05)
+                    # old formula: perpendicular tick endpoint axial
+                    # position == dist, beyond the edge point.
+                    old = dest(*centre, track - 90,
+                               dist * math.tan(half * math.pi / 180))
+                    self.assertGreater(axial_nm(origin, old, track),
+                                       axial_nm(origin, edge, track))
 
     def test_text_offset_clear_of_tick(self):
         # Text sits beside the centreline and shifted along it clear
