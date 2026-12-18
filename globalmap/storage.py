@@ -969,6 +969,14 @@ def cold_heatmap_result(cold_dir, start, end, cell_deg=0.1, bbox=None,
     if not _finite(start) or not _finite(end):
         out["error"] = "bad time range"
         return out
+    try:
+        # Same clamp as the API point cap: a negative limit used
+        # to slice cells[:-n] and report truncated, a non-numeric
+        # one raised out of the routed-read fallback path.
+        limit_cells = max(1, min(100000, int(limit_cells)))
+    except (TypeError, ValueError, OverflowError):
+        out["error"] = "bad limit"
+        return out
     cell = float(cell_deg) if _finite(cell_deg) and cell_deg > 0 else 0.1
     sql = ("SELECT floor(lat / ?) * ? AS lat,"
            " floor(lon / ?) * ? AS lon, count(*) AS count"
@@ -981,7 +989,7 @@ def cold_heatmap_result(cold_dir, start, end, cell_deg=0.1, bbox=None,
     sql += _cold_where(start, end, bbox, None, klass, kind, where)
     sql += " GROUP BY 1, 2 ORDER BY count DESC LIMIT ?"
     rows, err = _cold_query_result(
-        cold_dir, sql, params + where + [max(1, int(limit_cells)) + 1],
+        cold_dir, sql, params + where + [limit_cells + 1],
         start, end, glob_first=False)
     if err:
         out["error"] = err

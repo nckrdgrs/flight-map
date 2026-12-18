@@ -726,7 +726,10 @@ says when that happened (`adapted`, with the cell size used) or
 when even the coarsest cell truncates to the hottest cells
 (`truncated`) — zoom in or raise the cap for finer/full
 coverage. Points are weighted Leaflet.heat points, intensity
-log-normalised against the hottest cell. Legacy `cell`/`detail`
+log-normalised against the hottest cell. The payload carries
+both `cells` and the derived `points` by default; `cells=0`
+omits the duplicate `cells` array (the frontend uses it --
+at the 100,000 cap that is ~4.4 MB of a ~7 MB payload). Legacy `cell`/`detail`
 query parameters on `/api/heatmap` are accepted (validated) but
 ignored, and old saved views/share links carrying a heatmap
 detail value load fine with it ignored. The Leaflet.heat + simpleheat

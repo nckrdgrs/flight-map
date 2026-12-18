@@ -4078,7 +4078,8 @@ async function refreshHeatmap() {
           Number($("heatCap").value) || 20000)) : 20000;
     const data = await getJSON("/api/heatmap?bbox=" + bboxParam() +
       "&from=" + from + "&to=" + to +
-      "&kind=" + encodeURIComponent(kind) + "&cap=" + cap);
+      "&kind=" + encodeURIComponent(kind) + "&cap=" + cap +
+      "&cells=0");  /* points only: cells duplicates them */
     if (seq !== heatSeq || !$("lHeatmap").checked) return;
     $("heatNote").textContent = data.error
       ? "Heatmap unavailable: " + data.error
@@ -4109,7 +4110,15 @@ async function refreshHeatmap() {
     }
     heatLayer.setOptions(heatOptions());
     heatLayer.setLatLngs(points);
-  } catch (e) { /* keep old layer on error */ }
+  } catch (e) {
+    /* Keep the old layer, but say so: a silent failure (e.g.
+       the 20 s fetch timeout on a wide fine-grained scan)
+       left stale heat looking like the current view/cap. */
+    if (seq === heatSeq && $("lHeatmap").checked)
+      $("heatNote").textContent =
+        "Heatmap unavailable: " + (e && e.message ? e.message : e) +
+        " (showing previous heatmap).";
+  }
   finally {
     heatInFlight = false;
     if (heatQueued) { heatQueued = false; refreshHeatmap(); }
@@ -4662,7 +4671,13 @@ $("pbToggle").addEventListener("change", async () => {
     if ($("lHeatmap").checked) refreshHeatmap();
   }
 });
-$("pbWindow").addEventListener("change", () => { if (playback.active) fetchHistory(); });
+$("pbWindow").addEventListener("change", () => {
+  if (!playback.active) return;
+  /* fetchHistory sets playback.from/to synchronously, so the
+     heatmap refresh below reads the new window, not the old. */
+  fetchHistory();
+  if ($("lHeatmap").checked) refreshHeatmap();
+});
 $("pbScrub").addEventListener("input", renderPlayback);
 $("pbPlay").addEventListener("click", () => {
   if (playback.playing) { stopPlaybackTimer(); return; }
@@ -6275,6 +6290,10 @@ function updateUrl() {
     p.set("altmin", $("fAltMin").value);
     p.set("altmax", $("fAltMax").value);
     p.set("heatKind", $("heatKind").value);
+    for (const [id, key] of [["heatRadius", "heatRadius"],
+        ["heatBlur", "heatBlur"], ["heatIntensity", "heatIntensity"],
+        ["heatCap", "heatCap"]])
+      p.set(key, $(id).value);
     const off = SOURCES.filter(s => sourceBoxes[s] && !sourceBoxes[s].checked);
     p.set("srcOff", off.join(","));
     const sel = followHex || selectedHex;
@@ -6325,6 +6344,12 @@ function parseUrlState() {
   if (p.has("altmin")) controls.fAltMin = p.get("altmin");
   if (p.has("altmax")) controls.fAltMax = p.get("altmax");
   if (p.has("heatKind")) controls.heatKind = p.get("heatKind");
+  /* Range values are clamped by the inputs themselves on
+     assignment in applyStateObject; cap the string length so
+     a crafted link cannot stuff a huge value through. */
+  for (const key of ["heatRadius", "heatBlur", "heatIntensity",
+                     "heatCap"])
+    if (p.has(key)) controls[key] = String(p.get(key)).slice(0, 12);
   /* legacy heatDetail in old share links is ignored:
      aggregation is always fine-grained now. */
   const sources = {};
@@ -7731,6 +7756,10 @@ async function init() {
 setupRearrange();
 wireNewSections();
 restoreState();
+/* Slider labels/options were applied before restoreState ran;
+   re-apply so restored radius/blur/intensity/cap show their
+   real values instead of the HTML defaults. */
+applyHeatOptions();
 parseUrlState();
 init();
 </script>

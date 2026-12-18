@@ -212,7 +212,8 @@ def _heatmap_cap(value):
     """Validate/clamp a requested heatmap point cap."""
     try:
         cap = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: int(float("inf")) from a direct caller.
         raise ValueError("cap")
     return max(1, min(HEATMAP_MAX_CAP, cap))
 
@@ -4789,23 +4790,23 @@ def _heatmap_points(data):
     cell = data.get("cell")
     cell = float(cell) if isinstance(cell, (int, float)) \
         and math.isfinite(cell) and cell > 0 else 0.5
-    max_count = 0
-    for c in cells:
-        try:
-            max_count = max(max_count, int(c.get("count") or 0))
-        except (TypeError, ValueError):
-            continue
-    denom = math.log1p(max_count) if max_count > 0 else 1.0
-    points = []
+    # Validate first: max_count must scale against the hottest
+    # cell that actually becomes a point, not a malformed cell
+    # that is dropped below (its count would wash out the rest).
+    valid = []
     for c in cells:
         try:
             lat = float(c["lat"]) + cell / 2.0
             lon = float(c["lon"]) + cell / 2.0
             count = int(c.get("count") or 0)
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError):
             continue
-        if not (math.isfinite(lat) and math.isfinite(lon)):
-            continue
+        if math.isfinite(lat) and math.isfinite(lon):
+            valid.append((lat, lon, count))
+    max_count = max([count for _, _, count in valid] + [0])
+    denom = math.log1p(max_count) if max_count > 0 else 1.0
+    points = []
+    for lat, lon, count in valid:
         lat = max(-90.0, min(90.0, lat))
         lon = ((lon + 540.0) % 360.0) - 180.0
         intensity = math.log1p(max(0, count)) / denom \
@@ -4920,24 +4921,39 @@ def _routed_heatmap(bbox, frm, to, cell, kind="all",
 
 def _merge_heat_cells(cells, cell, cap):
     """Merge exact fine cells into doubling coarser bins until
-    they fit cap. Returns (cells, cell). Counts are preserved
-    exactly -- this only runs on a complete (untruncated) cell
-    set, never on a hottest-only subset."""
-    while len(cells) > cap:
+    they fit cap. Returns (cells, cell, truncated). Counts are
+    preserved exactly -- this only runs on a complete
+    (untruncated) cell set, never on a hottest-only subset --
+    except at a cap so small (< 4) that even hemisphere-sized
+    bins cannot fit it: then the hottest cap bins are kept and
+    truncated is True, never an endless doubling loop.
+    Merging is by integer bin index, not float division: a fine
+    corner like -8182 * 0.01 is -81.82000000000001, and
+    floor(that / 0.02) puts it in the wrong coarser bin."""
+    bins = {}
+    for c in cells:
+        key = (round(float(c["lat"]) / cell),
+               round(float(c["lon"]) / cell))
+        bins[key] = bins.get(key, 0) + int(c["count"])
+    while len(bins) > cap and cell < 180.0:
         cell *= 2
         merged = {}
-        for c in cells:
-            key = (math.floor(float(c["lat"]) / cell) * cell,
-                   math.floor(float(c["lon"]) / cell) * cell)
-            merged[key] = merged.get(key, 0) + int(c["count"])
-        cells = [{"lat": la, "lon": lo, "count": n}
-                 for (la, lo), n in merged.items()]
-    cells.sort(key=lambda c: (c["lat"], c["lon"]))
-    return cells, cell
+        for (ila, ilo), n in bins.items():
+            key = (ila // 2, ilo // 2)
+            merged[key] = merged.get(key, 0) + n
+        bins = merged
+    truncated = len(bins) > cap
+    items = sorted(bins.items(), key=lambda kv: -kv[1])
+    if truncated:
+        items = items[:cap]
+    out = [{"lat": ila * cell, "lon": ilo * cell, "count": n}
+           for (ila, ilo), n in items]
+    out.sort(key=lambda c: (c["lat"], c["lon"]))
+    return out, cell, truncated
 
 
 def _heatmap_payload(bbox, frm, to, kind="all",
-                     cap=HEATMAP_DEFAULT_CAP):
+                     cap=HEATMAP_DEFAULT_CAP, include_cells=True):
     """Adaptive fine-grained heatmap payload (points added).
 
     Aggregation starts at HEATMAP_FINE_CELL at every zoom. The
@@ -4970,10 +4986,12 @@ def _heatmap_payload(bbox, frm, to, kind="all",
             data["source"] = "sqlite"
         cells = data.get("cells") or []
         if not data.get("truncated"):
+            truncated = False
             if len(cells) > cap:
-                cells, cell = _merge_heat_cells(cells, cell, cap)
+                cells, cell, truncated = _merge_heat_cells(
+                    cells, cell, cap)
             data["cells"] = cells
-            data["truncated"] = False
+            data["truncated"] = truncated
             break
         if cell >= HEATMAP_MAX_CELL:
             # Still truncated at the coarsest cell: hottest cap
@@ -4988,7 +5006,14 @@ def _heatmap_payload(bbox, frm, to, kind="all",
     data["fine_cell"] = HEATMAP_FINE_CELL
     data["adapted"] = cell > HEATMAP_FINE_CELL
     data["cap"] = cap
-    return _heatmap_points(data)
+    data = _heatmap_points(data)
+    if not include_cells:
+        # cells+points duplicate each other (~4.4 MB of a ~7 MB
+        # payload at the 100,000 cap); the frontend only reads
+        # points, so it asks for cells=0. Default keeps cells
+        # for API compatibility/diagnostics.
+        data.pop("cells", None)
+    return data
 
 
 def _history_payload(bbox, frm, to, limit, hex_id=None,
@@ -8312,8 +8337,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("kind")
             cap = _heatmap_cap(qs.get(
                 "cap", [str(HEATMAP_DEFAULT_CAP)])[0])
+            cells_param = qs.get("cells", ["1"])[0]
+            if cells_param not in ("0", "1"):
+                raise ValueError("cells")
             self.send_json(_heatmap_payload(
-                parse_bbox(qs), frm, to, kind, cap))
+                parse_bbox(qs), frm, to, kind, cap,
+                include_cells=cells_param == "1"))
         elif path.startswith("/api/history/"):
             frm, to = self.time_range(qs)
             hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1])
