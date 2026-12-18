@@ -171,7 +171,8 @@ services:
       # METAR weather overlay (aviationweather.gov).
       METAR_ENABLE: ${METAR_ENABLE:-true}
       # OurAirports airport layer: nightly public-domain CSV parsed
-      # server-side into /data/airports.json (see README).
+      # server-side into per-type files under /data/airports/
+      # (see README).
       AIRPORTS_ENABLE: ${AIRPORTS_ENABLE:-true}
       AIRPORTS_REFRESH_H: ${AIRPORTS_REFRESH_H:-24}
       AIRPORTS_URL: ${AIRPORTS_URL:-}

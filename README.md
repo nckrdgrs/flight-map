@@ -421,13 +421,19 @@ history DB and degrades gracefully if history is disabled.
   (`AIRPORTS_REFRESH_H`, `AIRPORTS_ENABLE=false` disables),
   parses large/medium/small airports, heliports and seaplane
   bases (closed/balloonport dropped), and caches the compact
-  result atomically in `data/globalmap/airports.json`, grouped
-  by type (`{"version": 2, "counts": {...}, "types":
-  {"large_airport": [...], "medium_airport": [...],
-  "small_airport": [...], "heliport": [...],
-  "seaplane_base": [...]}}`; entries omit the redundant type
-  field). An older flat-format cache is read and rewritten
-  grouped on load, preserving its freshness timestamp. Map
+  result in per-type cache files under
+  `data/globalmap/airports/` — one atomically-replaced JSON file
+  per type (`large_airport.json`, `medium_airport.json`,
+  `small_airport.json`, `heliport.json`, `seaplane_base.json`;
+  entries omit the redundant type field) plus a small
+  `meta.json` index (counts, `updated_at`, version) written
+  last. Loading reads each type file straight into its type
+  list, with no re-separation of a combined file; a missing or
+  corrupt type file serves the remaining types and queues an
+  immediate refresh. An older single-file cache
+  (`data/globalmap/airports.json`, grouped or flat) is split
+  into the per-type files on first load, preserving its
+  freshness timestamp, and the legacy file is then removed. Map
   pans are bbox queries against an in-memory 2° grid, never a
   CSV download in the browser. A failed refresh keeps serving
   the stale cache; responses report `total`/`truncated` when
@@ -1122,7 +1128,8 @@ Notes and caveats:
   `METAR_ENABLE`.
 - **Airports:** OurAirports data, released to the public domain
   with no accuracy/fitness guarantee; fetched at runtime and
-  cached locally in `data/globalmap/airports.json`, not committed
+  cached locally in per-type files under
+  `data/globalmap/airports/`, not committed
   to this repo. Attribution is shown on the map.
 - **Plane-Alert:** interesting-aircraft list from
   SDR-Enthusiasts plane-alert-db, © its contributors, made

@@ -118,26 +118,43 @@ class DBTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_refresh_writes_atomic_json_cache_and_reloads(self):
+    def test_refresh_writes_per_type_files_and_reloads(self):
         self.assertTrue(self.db.refresh(fetcher=lambda url: big_csv()))
         self.assertEqual(self.db.status()["count"], 1001)
-        with open(self.cache, encoding="utf-8") as fh:
-            data = json.load(fh)
-        self.assertEqual(data["count"], 1001)
-        # Cache is grouped by type (v2); entries omit type.
-        self.assertEqual(data["version"], 2)
-        self.assertNotIn("airports", data)
-        self.assertEqual(set(data["types"]), set(app.AIRPORT_TYPES))
-        self.assertEqual(data["counts"]["small_airport"], 1001)
-        self.assertEqual(len(data["types"]["small_airport"]), 1001)
-        self.assertNotIn("type", data["types"]["small_airport"][0])
-        self.assertEqual(data["attribution"],
+        # One file per type under airports/ plus a meta index;
+        # no combined airports.json is written.
+        self.assertFalse(os.path.exists(self.cache))
+        cache_dir = os.path.join(self.tmp.name, "airports")
+        self.assertEqual(self.db.cache_dir, cache_dir)
+        with open(os.path.join(cache_dir, "meta.json"),
+                  encoding="utf-8") as fh:
+            meta = json.load(fh)
+        self.assertEqual(meta["version"], 3)
+        self.assertEqual(meta["count"], 1001)
+        self.assertEqual(meta["counts"]["small_airport"], 1001)
+        self.assertEqual(set(meta["files"]), set(app.AIRPORT_TYPES))
+        self.assertEqual(meta["attribution"],
                          "OurAirports (public domain)")
-        self.assertEqual(oct(os.stat(self.cache).st_mode & 0o777),
-                         "0o644")
+        for typ in app.AIRPORT_TYPES:
+            path = os.path.join(cache_dir, typ + ".json")
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+            self.assertEqual(data["type"], typ)
+            self.assertEqual(data["count"], meta["counts"][typ])
+            self.assertEqual(len(data["airports"]),
+                             meta["counts"][typ])
+            self.assertEqual(oct(os.stat(path).st_mode & 0o777),
+                             "0o644")
+        with open(os.path.join(cache_dir, "small_airport.json"),
+                  encoding="utf-8") as fh:
+            small = json.load(fh)
+        # Entries omit the redundant type field; file name rules.
+        self.assertNotIn("type", small["airports"][0])
         again = app.AirportDB(cache_file=self.cache, enabled=True)
         self.assertEqual(again.status()["count"], 1001)
+        self.assertEqual(again.status()["cache_dir"], cache_dir)
         self.assertIsNotNone(again.updated_at)
+        self.assertIsNone(again.error)
 
     def test_refresh_failure_and_shrink_keep_stale(self):
         self.assertTrue(self.db.refresh(fetcher=lambda url: big_csv()))
@@ -151,7 +168,36 @@ class DBTests(unittest.TestCase):
         self.assertFalse(self.db.refresh(fetcher=lambda url: CSV))
         self.assertEqual(self.db.status()["count"], 1001)
 
-    def test_legacy_flat_cache_migrates_to_grouped(self):
+    def test_legacy_grouped_cache_splits_into_per_type_files(self):
+        entries = app.parse_airports_csv(CSV)
+        grouped = {t: [{k: v for k, v in e.items() if k != "type"}
+                       for e in entries if e["type"] == t]
+                   for t in app.AIRPORT_TYPES}
+        with open(self.cache, "w", encoding="utf-8") as fh:
+            json.dump({"version": 2, "updated_at": 789.0,
+                       "count": len(entries),
+                       "counts": {t: len(v)
+                                  for t, v in grouped.items()},
+                       "types": grouped}, fh)
+        db = app.AirportDB(cache_file=self.cache, enabled=True)
+        self.assertEqual(db.status()["count"], 5)
+        self.assertEqual(db.updated_at, 789.0)
+        # Split into per-type files; legacy file removed.
+        self.assertFalse(os.path.exists(self.cache))
+        cache_dir = os.path.join(self.tmp.name, "airports")
+        with open(os.path.join(cache_dir, "large_airport.json"),
+                  encoding="utf-8") as fh:
+            large = json.load(fh)
+        self.assertEqual([e["ident"] for e in large["airports"]],
+                         ["KJFK", "NZAA"])
+        with open(os.path.join(cache_dir, "meta.json"),
+                  encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["updated_at"], 789.0)
+        again = app.AirportDB(cache_file=self.cache, enabled=True)
+        self.assertEqual(again.status()["count"], 5)
+        self.assertEqual(again.updated_at, 789.0)
+
+    def test_legacy_flat_cache_migrates_to_per_type_files(self):
         entries = app.parse_airports_csv(CSV)
         with open(self.cache, "w", encoding="utf-8") as fh:
             json.dump({"version": 1, "updated_at": 456.0,
@@ -164,13 +210,20 @@ class DBTests(unittest.TestCase):
                          {"large_airport": 2, "medium_airport": 1,
                           "small_airport": 1, "heliport": 1,
                           "seaplane_base": 0})
-        # Rewritten grouped on load, freshness preserved.
-        with open(self.cache, encoding="utf-8") as fh:
-            data = json.load(fh)
-        self.assertEqual(data["version"], 2)
-        self.assertEqual(data["updated_at"], 456.0)
+        # Split into per-type files on load, freshness preserved,
+        # legacy single file removed.
+        self.assertFalse(os.path.exists(self.cache))
+        cache_dir = os.path.join(self.tmp.name, "airports")
+        with open(os.path.join(cache_dir, "meta.json"),
+                  encoding="utf-8") as fh:
+            meta = json.load(fh)
+        self.assertEqual(meta["version"], 3)
+        self.assertEqual(meta["updated_at"], 456.0)
+        with open(os.path.join(cache_dir, "large_airport.json"),
+                  encoding="utf-8") as fh:
+            large = json.load(fh)
         self.assertEqual(
-            [e["ident"] for e in data["types"]["large_airport"]],
+            [e["ident"] for e in large["airports"]],
             ["KJFK", "NZAA"])
         again = app.AirportDB(cache_file=self.cache, enabled=True)
         self.assertEqual(again.status()["count"], 5)
@@ -194,6 +247,36 @@ class DBTests(unittest.TestCase):
         self.assertEqual(none["airports"], [])
         self.assertEqual(none["total"], 0)
         self.assertEqual(none["bbox_type_counts"]["small_airport"], 1)
+
+    def test_missing_or_corrupt_type_file_serves_partial(self):
+        self.assertTrue(self.db.refresh(fetcher=lambda url: big_csv()))
+        cache_dir = os.path.join(self.tmp.name, "airports")
+        # Corrupt one type file: others still serve, but the
+        # cache must not look fresh (refresher refetches).
+        with open(os.path.join(cache_dir, "heliport.json"),
+                  "w", encoding="utf-8") as fh:
+            fh.write("{not json")
+        db = app.AirportDB(cache_file=self.cache, enabled=True)
+        self.assertEqual(db.status()["count"], 1001)
+        self.assertIsNone(db.updated_at)
+        self.assertIn("heliport.json unreadable", db.error)
+        # Missing type file behaves the same.
+        os.remove(os.path.join(cache_dir, "small_airport.json"))
+        db = app.AirportDB(cache_file=self.cache, enabled=True)
+        self.assertEqual(db.status()["count"], 0)
+        self.assertIsNone(db.updated_at)
+        self.assertIn("small_airport.json missing", db.error)
+
+    def test_corrupt_meta_serves_types_but_refetches(self):
+        self.assertTrue(self.db.refresh(fetcher=lambda url: big_csv()))
+        cache_dir = os.path.join(self.tmp.name, "airports")
+        with open(os.path.join(cache_dir, "meta.json"),
+                  "w", encoding="utf-8") as fh:
+            fh.write("{not json")
+        db = app.AirportDB(cache_file=self.cache, enabled=True)
+        self.assertEqual(db.status()["count"], 1001)
+        self.assertIsNone(db.updated_at)
+        self.assertIn("meta.json unreadable", db.error)
 
     def test_corrupt_cache_refetches_not_fresh(self):
         with open(self.cache, "w", encoding="utf-8") as fh:

@@ -145,9 +145,11 @@ HISTORY_OTHER_RETENTION_DAYS = _env_float(
 METAR_ENABLE = _env_bool("METAR_ENABLE", True)
 
 # OurAirports airport locations (public-domain nightly CSV; see
-# README). Parsed once server-side into a compact JSON cache under
-# /data so map pans are bbox queries against an in-memory grid,
-# never a 12 MB CSV download/parse in the browser or per request.
+# README). Parsed once server-side into per-type JSON cache files
+# under /data/airports/ so map pans are bbox queries against an
+# in-memory grid, never a 12 MB CSV download/parse in the browser
+# or per request. AIRPORTS_CACHE_FILE names the legacy single-file
+# cache; its directory holds the airports/ cache directory.
 AIRPORTS_ENABLE = _env_bool("AIRPORTS_ENABLE", True)
 AIRPORTS_URL = (os.environ.get("AIRPORTS_URL", "").strip() or
                 "https://davidmegginson.github.io/"
@@ -670,11 +672,15 @@ def in_bbox(lat, lon, bbox):
 # ---------------------------------------------------------------- airports
 # OurAirports (ourairports.com/data): all data released to the
 # public domain, nightly CSV dump mirrored on GitHub Pages. We keep
-# only fields the map shows, in a server-side JSON cache
-# (/data/airports.json, atomic replace) grouped by type
-# ({"types": {"large_airport": [...], ...}}, entries omit the
-# redundant type field), and index them on a 2-degree grid so
-# /api/airports?bbox= touches only nearby cells.
+# only fields the map shows, in a server-side JSON cache split
+# into one file per type (/data/airports/large_airport.json,
+# heliport.json, ... plus a small meta.json index; each file
+# atomically replaced, entries omit the redundant type field),
+# so loading never has to re-separate a combined file. They are
+# indexed on a 2-degree grid so /api/airports?bbox= touches only
+# nearby cells. The pre-split single file (/data/airports.json,
+# v2 grouped or v1 flat) is migrated into per-type files on
+# first load and then removed.
 AIRPORT_TYPES = ("large_airport", "medium_airport", "small_airport",
                  "heliport", "seaplane_base")
 _AIRPORT_RANK = {t: i for i, t in enumerate(AIRPORT_TYPES)}
@@ -742,7 +748,16 @@ class AirportDB:
 
     def __init__(self, cache_file=None, enabled=True, url=None):
         self.enabled = enabled
+        # cache_file is the legacy single-file cache path; the
+        # per-type cache lives in an airports/ directory beside it.
         self.cache_file = cache_file or AIRPORTS_CACHE_FILE
+        self.cache_dir = os.path.join(
+            os.path.dirname(os.path.abspath(self.cache_file)),
+            "airports")
+        self.meta_file = os.path.join(self.cache_dir, "meta.json")
+        self.type_files = {t: os.path.join(self.cache_dir,
+                                           t + ".json")
+                           for t in AIRPORT_TYPES}
         self.url = url or AIRPORTS_URL
         self._lock = threading.Lock()
         self.entries = []
@@ -754,92 +769,215 @@ class AirportDB:
         if enabled:
             self.load_cache()
 
-    def _apply(self, entries, updated_at):
-        grid = {}
+    @staticmethod
+    def _group(entries):
         by_type = {t: [] for t in AIRPORT_TYPES}
-        for i, e in enumerate(entries):
+        for e in entries:
             by_type[e["type"]].append(e)
-            key = (int(math.floor(e["lat"] / self.CELL)),
-                   int(math.floor(e["lon"] / self.CELL)))
-            grid.setdefault(key, []).append(i)
+        return by_type
+
+    def _apply(self, entries, updated_at):
+        return self._apply_by_type(self._group(entries), updated_at)
+
+    def _apply_by_type(self, by_type, updated_at):
+        """Install already-separated per-type lists (the load path:
+        no re-separation) and build the bbox grid over them."""
+        entries = []
+        grid = {}
+        for typ in AIRPORT_TYPES:
+            rows = sorted(by_type.get(typ) or [],
+                          key=lambda e: (e.get("ident", ""),
+                                         e.get("name", "")))
+            by_type[typ] = rows
+            for e in rows:
+                key = (int(math.floor(e["lat"] / self.CELL)),
+                       int(math.floor(e["lon"] / self.CELL)))
+                grid.setdefault(key, []).append(len(entries))
+                entries.append(e)
         with self._lock:
             self.entries = entries
             self.by_type = by_type
-            self.type_counts = {t: len(v) for t, v in by_type.items()}
+            self.type_counts = {t: len(v)
+                                for t, v in by_type.items()}
             self._grid = grid
             self.updated_at = updated_at
         return len(entries)
 
-    def _cache_payload(self, entries, updated_at):
-        grouped = {t: [] for t in AIRPORT_TYPES}
-        for e in entries:
-            grouped[e["type"]].append(
-                {k: v for k, v in e.items() if k != "type"})
-        return {"version": 2, "source": self.url,
-                "attribution": "OurAirports (public domain)",
-                "updated_at": updated_at, "count": len(entries),
-                "counts": {t: len(v) for t, v in grouped.items()},
-                "types": grouped}
-
-    def _write_cache(self, entries, updated_at):
-        """Atomically rewrite airports.json grouped by type."""
-        parent = os.path.dirname(os.path.abspath(self.cache_file))
-        os.makedirs(parent, exist_ok=True)
-        tmp = "%s.tmp-%d" % (self.cache_file, threading.get_ident())
+    @staticmethod
+    def _atomic_json(path, payload):
+        tmp = "%s.tmp-%d" % (path, threading.get_ident())
         with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(self._cache_payload(entries, updated_at), fh,
-                      separators=(",", ":"), ensure_ascii=False)
+            json.dump(payload, fh, separators=(",", ":"),
+                      ensure_ascii=False)
             fh.flush()
             os.fsync(fh.fileno())
         os.chmod(tmp, 0o644)
-        os.replace(tmp, self.cache_file)
+        os.replace(tmp, path)
+
+    def _write_cache_by_type(self, by_type, updated_at):
+        """Atomically rewrite each per-type file, meta.json last
+        (the meta counts are the commit marker a load validates
+        the type files against)."""
+        os.makedirs(self.cache_dir, exist_ok=True)
+        try:
+            os.chmod(self.cache_dir, 0o755)
+        except OSError:
+            pass
+        counts = {}
+        for typ in AIRPORT_TYPES:
+            rows = [{k: v for k, v in e.items() if k != "type"}
+                    for e in by_type.get(typ) or []]
+            counts[typ] = len(rows)
+            self._atomic_json(self.type_files[typ], {
+                "version": 3, "type": typ,
+                "updated_at": updated_at, "count": len(rows),
+                "airports": rows})
+        self._atomic_json(self.meta_file, {
+            "version": 3, "source": self.url,
+            "attribution": "OurAirports (public domain)",
+            "updated_at": updated_at,
+            "count": sum(counts.values()), "counts": counts,
+            "files": {t: t + ".json" for t in AIRPORT_TYPES}})
+
+    def _write_cache(self, entries, updated_at):
+        self._write_cache_by_type(self._group(entries), updated_at)
+
+    def _load_type_file(self, typ):
+        with open(self.type_files[typ], encoding="utf-8") as fh:
+            data = json.load(fh)
+        rows = data.get("airports") if isinstance(data, dict) else data
+        if not isinstance(rows, list):
+            raise ValueError("%s cache is not a list" % typ)
+        entries = []
+        for r in rows:
+            if isinstance(r, dict):
+                # File name is authoritative; entries omit the
+                # redundant type field.
+                r = dict(r, type=typ)
+            e = _airport_entry(r)
+            if e:
+                entries.append(e)
+        return entries
+
+    def _remove_legacy_cache(self):
+        try:
+            os.remove(self.cache_file)
+            print("airports legacy cache %s migrated to %s/ "
+                  "and removed" % (self.cache_file, self.cache_dir),
+                  flush=True)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            print("airports legacy cache remove failed: %s" % exc,
+                  flush=True)
 
     def load_cache(self):
+        if (os.path.exists(self.meta_file) or any(
+                os.path.exists(f) for f in self.type_files.values())):
+            return self._load_per_type_cache()
+        if os.path.exists(self.cache_file):
+            return self._load_legacy_cache()
+        return False
+
+    def _load_per_type_cache(self):
+        """Load each type file straight into by_type. A missing
+        or corrupt type file (or meta) serves the types that did
+        load but leaves updated_at None, so the refresher
+        refetches immediately instead of treating a partial
+        cache as fresh."""
+        problems = []
+        meta = None
+        try:
+            with open(self.meta_file, encoding="utf-8") as fh:
+                meta = json.load(fh)
+            if not isinstance(meta, dict):
+                raise ValueError("meta is not an object")
+        except FileNotFoundError:
+            problems.append("meta.json missing")
+        except Exception as exc:
+            problems.append("meta.json unreadable: %s" % exc)
+        by_type = {}
+        for typ in AIRPORT_TYPES:
+            try:
+                by_type[typ] = self._load_type_file(typ)
+            except FileNotFoundError:
+                problems.append("%s.json missing" % typ)
+                by_type[typ] = []
+            except Exception as exc:
+                problems.append("%s.json unreadable: %s"
+                                % (typ, exc))
+                by_type[typ] = []
+        total = sum(len(v) for v in by_type.values())
+        if not total:
+            self.updated_at = None
+            self.error = ("cache load failed: no usable airports "
+                          "(%s)" % "; ".join(problems))
+            return False
+        counts = {t: len(v) for t, v in by_type.items()}
+        if meta is not None and meta.get("counts") != counts:
+            # Interrupted refresh (type files newer than meta) or
+            # a truncated file: serve what loaded, refetch soon.
+            problems.append("meta counts %r != loaded %r"
+                            % (meta.get("counts"), counts))
+        updated = meta.get("updated_at") if meta else None
+        if not isinstance(updated, (int, float)):
+            updated = min(
+                (os.path.getmtime(f)
+                 for f in self.type_files.values()
+                 if os.path.exists(f)), default=time.time())
+        self._apply_by_type(by_type, float(updated))
+        if problems:
+            self.updated_at = None
+            self.error = ("airport cache incomplete (%s); "
+                          "serving partial, refresh queued"
+                          % "; ".join(problems))
+        else:
+            self.error = None
+            self._remove_legacy_cache()
+        return True
+
+    def _load_legacy_cache(self):
+        """Pre-split single airports.json (v2 grouped by type or
+        v1 flat): split it into per-type files on load,
+        preserving updated_at so freshness (and the daily
+        refresh schedule) is unchanged, then remove the legacy
+        file. A split-write failure keeps the legacy file for
+        the next refresh to rewrite."""
         try:
             with open(self.cache_file, encoding="utf-8") as fh:
                 data = json.load(fh)
             grouped = (data.get("types")
                        if isinstance(data, dict) else None)
-            legacy = not isinstance(grouped, dict)
-            if legacy:
-                # v1 flat cache ({"airports": [...]}) or a bare
-                # list: read it, regrouped below.
-                rows = (data.get("airports")
-                        if isinstance(data, dict) else data)
-                entries = [e for e in
-                           (_airport_entry(r) for r in rows or []) if e]
-            else:
-                entries = []
+            if isinstance(grouped, dict):
+                by_type = {t: [] for t in AIRPORT_TYPES}
                 for typ in AIRPORT_TYPES:
                     for r in grouped.get(typ) or []:
                         if isinstance(r, dict):
-                            # Group key is authoritative; entries
-                            # omit the redundant type field.
                             r = dict(r, type=typ)
                         e = _airport_entry(r)
                         if e:
-                            entries.append(e)
-            entries.sort(key=lambda e: (_AIRPORT_RANK[e["type"]],
-                                        e.get("ident", ""),
-                                        e.get("name", "")))
-            if not entries:
+                            by_type[typ].append(e)
+            else:
+                rows = (data.get("airports")
+                        if isinstance(data, dict) else data)
+                by_type = self._group(
+                    [e for e in (_airport_entry(r)
+                                 for r in rows or []) if e])
+            if not any(by_type.values()):
                 raise ValueError("cache held no usable airports")
-            updated = data.get("updated_at") if isinstance(data, dict) else None
+            updated = (data.get("updated_at")
+                       if isinstance(data, dict) else None)
             if not isinstance(updated, (int, float)):
                 updated = os.path.getmtime(self.cache_file)
-            self._apply(entries, float(updated))
+            self._apply_by_type(by_type, float(updated))
             self.error = None
-            if legacy:
-                # Migrate his existing flat cache to the grouped
-                # format now, preserving updated_at so freshness
-                # (and the daily refresh schedule) is unchanged.
-                # A write failure just leaves the flat file for
-                # the next refresh to rewrite.
-                try:
-                    self._write_cache(entries, float(updated))
-                except OSError as exc:
-                    print("airports cache regroup failed: %s" % exc,
-                          flush=True)
+            try:
+                self._write_cache_by_type(by_type, float(updated))
+            except OSError as exc:
+                print("airports cache split failed: %s" % exc,
+                      flush=True)
+            else:
+                self._remove_legacy_cache()
             return True
         except FileNotFoundError:
             return False
@@ -851,8 +989,8 @@ class AirportDB:
             return False
 
     def refresh(self, fetcher=None):
-        """Fetch + parse + atomically rewrite the JSON cache.
-        Any failure keeps serving the stale cache."""
+        """Fetch + parse + atomically rewrite the per-type JSON
+        cache files. Any failure keeps serving the stale cache."""
         if not self.enabled:
             return False
         fetcher = fetcher or (
@@ -873,16 +1011,17 @@ class AirportDB:
             self.error = str(exc)
             return False
         now = time.time()
+        by_type = self._group(entries)
         try:
-            self._write_cache(entries, now)
+            self._write_cache_by_type(by_type, now)
         except OSError as exc:
             # Cache write failure (e.g. /data ownership) must not
             # discard freshly fetched data.
             self.error = "cache write failed: %s" % exc
-            self._apply(entries, now)
+            self._apply_by_type(by_type, now)
             return True
         self.error = None
-        self._apply(entries, now)
+        self._apply_by_type(by_type, now)
         return True
 
     def query(self, bbox=None, types=None, limit=1000):
@@ -937,7 +1076,8 @@ class AirportDB:
         return {"enabled": self.enabled, "count": count,
                 "type_counts": type_counts,
                 "updated_at": updated, "source": self.url,
-                "cache_file": self.cache_file, "error": error,
+                "cache_dir": self.cache_dir,
+                "cache_file": self.meta_file, "error": error,
                 "attribution": "OurAirports (public domain)"}
 
 
