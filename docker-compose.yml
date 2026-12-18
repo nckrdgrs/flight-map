@@ -159,7 +159,7 @@ services:
       TRAIL_BACKFILL_MAX_POINTS: ${TRAIL_BACKFILL_MAX_POINTS:-3000}
       # Optional Airframes enrichment key (datalink, not positions).
       AIRFRAMES_API_KEY: ${AIRFRAMES_API_KEY:-}
-      # Local history (SQLite under /data) for playback/heatmap.
+      # Local history (SQLite under /data) for playback.
       HISTORY_ENABLE: ${HISTORY_ENABLE:-true}
       # Military vs all other aircraft: separate sample/retention.
       HISTORY_MILITARY_ENABLE: ${HISTORY_MILITARY_ENABLE:-true}
@@ -224,10 +224,9 @@ services:
       # .env.example). Each layer can be disabled independently;
       # globalmap degrades to SQLite/live data if a layer is off
       # or unreachable. STORAGE_READS=false keeps history reads
-      # (playback/heatmap/per-aircraft/CSV) on SQLite (the
-      # fallback) while the new layers fill; true routes them
-      # across QuestDB + Parquet (heatmap hot-only unless its
-      # cold toggle is on) with SQLite fallback.
+      # (playback/per-aircraft/CSV) on SQLite (the fallback)
+      # while the new layers fill; true routes them across
+      # QuestDB + Parquet with SQLite fallback.
       HOT_RETENTION_DAYS: ${HOT_RETENTION_DAYS:-14}
       QUESTDB_ENABLE: ${QUESTDB_ENABLE:-true}
       QUESTDB_ILP_ADDR: ${QUESTDB_ILP_ADDR:-questdb:9009}
@@ -247,9 +246,6 @@ services:
       COLD_FLAGGED_CLASSES: ${COLD_FLAGGED_CLASSES-military}
       COLD_FLAGGED_HEXES: ${COLD_FLAGGED_HEXES:-}
       STORAGE_READS: ${STORAGE_READS:-false}
-      # Hourly fine-cell heatmap rollup in QuestDB (heat_cells);
-      # only builds/serves when STORAGE_READS is on.
-      HEATMAP_ROLLUP_ENABLE: ${HEATMAP_ROLLUP_ENABLE:-true}
     volumes:
       # SQLite history + photo cache (photos/). The container runs
       # as nobody (uid/gid 65534), so the host directory must be
@@ -272,7 +268,7 @@ services:
     deploy:
       resources:
         limits:
-          # Raised from 512M for history/heatmap work.
+          # Raised from 512M for history work.
           memory: 1G
 
   # --- Storage layers (on by default; see README) ---

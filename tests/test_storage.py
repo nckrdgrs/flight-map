@@ -513,9 +513,6 @@ class ColdParquetTest(unittest.TestCase):
                 cold, BASE_TS - 10, BASE_TS + 200,
                 bbox=(40.5, -75.0, 41.5, -73.0))
             self.assertEqual(len(boxed), 13)
-            heat = storage.cold_heatmap(cold, BASE_TS - 10,
-                                        BASE_TS + 200, cell_deg=1.0)
-            self.assertEqual(sum(h["count"] for h in heat), 16)
             playback = storage.cold_playback(cold, BASE_TS - 10,
                                              BASE_TS + 200)
             self.assertEqual([r["ts"] for r in playback],
@@ -527,7 +524,7 @@ class ColdParquetTest(unittest.TestCase):
             self.assertTrue(report["ok"] and report["verified"])
             self.assertEqual(storage.cold_history(
                 cold, BASE_TS, BASE_TS + 60), [])
-            self.assertEqual(storage.cold_heatmap(
+            self.assertEqual(storage.cold_history(
                 os.path.join(cold, "nope"), BASE_TS, BASE_TS + 60), [])
 
 

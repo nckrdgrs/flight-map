@@ -9,6 +9,9 @@ Decisions: full-rate ingest in the 14-day hot layer, civil
  full geofences/events in PostgreSQL.
 Existing SQLite data is **not** migrated; it ages out under current
 retention while new data flows into the new stack.
+Update 2026-12-18: the aggregated density layer was removed;
+routed reads are history/playback, per-aircraft history and
+CSV export (see README "Storage architecture").
 
 ## Why
 
@@ -34,7 +37,7 @@ query-routing layer that merges hot + cold results seamlessly.
 ### Hot: QuestDB
 
 - ILP ingest over TCP from the merger/recorder; no driver needed.
-- Time-partitioned; `SAMPLE BY` / `LATEST ON` fit tracks, heatmap,
+- Time-partitioned; `SAMPLE BY` / `LATEST ON` fit tracks and
   playback.
 - **Hot retention: 14 days**, configurable via
   `HOT_RETENTION_DAYS` (env, default `14`) so it is easy to adjust
@@ -59,7 +62,7 @@ query-routing layer that merges hot + cold results seamlessly.
 
 - Partitioned Parquet (by date, optionally class), compacted from
   aged QuestDB partitions; ~10–20x smaller than SQLite rows.
-- DuckDB in-process in globalmap; no server. Heatmap / rhythm /
+- DuckDB in-process in globalmap; no server. Rhythm /
   corridor analysis over years becomes feasible.
 - Caveats: compaction must avoid small files (they kill query
   speed); schema evolution needs discipline from day one.
@@ -126,8 +129,8 @@ first rebuild on the server.
   verifies row counts, drops hot partitions.
 - DuckDB read path for history/playback beyond the hot window;
   query router merges hot + cold results. (Update 2026-12-17:
-  heatmap, per-aircraft history and CSV export are now routed
-  too, with SQLite fallback; coverage polar remains SQLite.)
+  per-aircraft history and CSV export are now routed too,
+  with SQLite fallback; coverage polar remains SQLite.)
 
 ### Phase 3 — reference/spatial
 

@@ -232,7 +232,9 @@ class AuditFixesTest(unittest.TestCase):
         self.insert(now - 60, "good01", 40.0, -74.0)
         self.assertEqual(self.hist.coverage(40, -74, days=1)["points"], 1)
         self.hist.corridors(days=1)
-        self.assertTrue(self.hist.heatmap(frm=now - 3600, to=now)["cells"])
+        pts = self.hist.query(frm=now - 3600, to=now)
+        self.assertEqual(
+            len([q for q in pts if q["lat"] is not None]), 1)
 
     def test_corridors_axial_bearing_two_way(self):
         now = time.time()

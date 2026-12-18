@@ -42,14 +42,14 @@ from datetime import datetime, timezone
 __all__ = [
     "POSITION_FIELDS", "POSITION_SCHEMA", "EMERGENCY_SQUAWKS",
     "normalize_record", "normalize_records",
-    "format_ilp", "questdb_table_ddl", "heat_cells_table_ddl",
+    "format_ilp", "questdb_table_ddl",
     "QuestDBWriter",
     "questdb_query", "questdb_query_result",
     "downsample_positions", "compact_to_parquet",
     "drop_partition_sql", "hot_cutoff_ts",
     "duckdb_available", "psycopg_available",
-    "cold_history", "cold_heatmap", "cold_playback",
-    "cold_history_count", "cold_history_result", "cold_heatmap_result",
+    "cold_history", "cold_playback",
+    "cold_history_count", "cold_history_result",
     "merge_hot_cold", "route_sources", "routed_history",
     "POSTGRES_SCHEMA_SQL", "PGStore",
     "point_in_polygon", "point_in_geofence", "rings_from_geojson",
@@ -348,28 +348,6 @@ def questdb_table_ddl(table="positions"):
         'receiver SYMBOL CAPACITY 64 CACHE'
         ') TIMESTAMP(ts) PARTITION BY DAY WAL '
         'DEDUP UPSERT KEYS(ts, hex);' % table)
-
-
-def heat_cells_table_ddl(table="heat_cells"):
-    """Idempotent CREATE TABLE for the heatmap rollup: one row per
-    (hour bucket, fine 0.01-degree cell) with all/military/
-    emergency position counts, finalized from `positions` by
-    INSERT ... SELECT (see app._heat_rollup_finalize_bucket).
-    Dedup upsert on (ts, ila, ilo) makes re-finalizing a bucket
-    idempotent -- a timed-out finalize can simply be retried.
-    Narrow numeric columns only: a 24 h heatmap aggregation scans
-    these instead of the wide full-rate positions table, whose
-    group-by over a day of global traffic timed out inside the
-    QuestDB container's memory limit. Daily partitions align
-    retention pruning with the hot layer."""
-    if not _IDENT_RE.match(str(table)):
-        raise ValueError("invalid table name: %r" % (table,))
-    return (
-        'CREATE TABLE IF NOT EXISTS %s ('
-        'ts TIMESTAMP, ila INT, ilo INT, '
-        'n_all LONG, n_mil LONG, n_emg LONG'
-        ') TIMESTAMP(ts) PARTITION BY DAY WAL '
-        'DEDUP UPSERT KEYS(ts, ila, ilo);' % table)
 
 
 class QuestDBWriter:
@@ -975,52 +953,6 @@ def cold_history(cold_dir, start, end, bbox=None, hex=None, klass=None,
 def cold_playback(cold_dir, start, end, bbox=None, limit=200000):
     """Playback is history in time order; same graceful semantics."""
     return cold_history(cold_dir, start, end, bbox=bbox, limit=limit)
-
-
-def cold_heatmap_result(cold_dir, start, end, cell_deg=0.1, bbox=None,
-                        klass=None, kind=None, limit_cells=20000):
-    """{cells, truncated, error}: aggregated [{lat, lon, count}]
-    at each cell's south-west corner (matching the SQLite
-    heatmap), hottest first capped at limit_cells."""
-    out = {"cells": [], "truncated": False, "error": None}
-    if not _finite(start) or not _finite(end):
-        out["error"] = "bad time range"
-        return out
-    try:
-        # Same clamp as the API point cap: a negative limit used
-        # to slice cells[:-n] and report truncated, a non-numeric
-        # one raised out of the routed-read fallback path.
-        limit_cells = max(1, min(500000, int(limit_cells)))
-    except (TypeError, ValueError, OverflowError):
-        out["error"] = "bad limit"
-        return out
-    cell = float(cell_deg) if _finite(cell_deg) and cell_deg > 0 else 0.1
-    sql = ("SELECT floor(lat / ?) * ? AS lat,"
-           " floor(lon / ?) * ? AS lon, count(*) AS count"
-           " FROM read_parquet(?, hive_partitioning=false)"
-           " WHERE ts >= ? AND ts <= ?")
-    # Placeholders are positional and the cell params precede the
-    # glob in the SQL text, so params are built in textual order.
-    params = [cell] * 4 + ["@GLOB@"]
-    where = [float(start), float(end)]
-    sql += _cold_where(start, end, bbox, None, klass, kind, where)
-    sql += " GROUP BY 1, 2 ORDER BY count DESC LIMIT ?"
-    rows, err = _cold_query_result(
-        cold_dir, sql, params + where + [limit_cells + 1],
-        start, end, glob_first=False)
-    if err:
-        out["error"] = err
-        return out
-    out["truncated"] = len(rows) > limit_cells
-    out["cells"] = rows[:limit_cells]
-    return out
-
-
-def cold_heatmap(cold_dir, start, end, cell_deg=0.1, bbox=None,
-                 klass=None):
-    """Aggregated [{lat, lon, count}] at cell south-west corners."""
-    return cold_heatmap_result(cold_dir, start, end, cell_deg,
-                               bbox, klass)["cells"]
 
 
 # ------------------------------------------------------------- query router

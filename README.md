@@ -33,7 +33,7 @@ Tuned for a normal x86_64/arm64 Ubuntu server rather than a Pi:
 graphs1090/collectd stats on, tar1090 self-update on, aircraft
 database (registration/type) enabled in the local JSON, healthchecks
 on, log rotation capped, generous memory limits (2 GB ultrafeeder,
-1 GB globalmap, raised for history/heatmap, 2 GB questdb, 1 GB
+1 GB globalmap, raised for history, 2 GB questdb, 1 GB
 postgis), and faster merger polling (local 1 s, FlyItaly 10 s; the
 adsb.fi snapshot stays at its 30 s rate limit).
 
@@ -260,12 +260,12 @@ The global map (`:8081`) includes:
   altitude colour), labels (content:
   callsign/registration/type/altitude/combinations; from-zoom;
   declutter), receiver rings and receiver markers separately,
-  terminator, METAR, heatmap, corridors, prediction cone,
+  terminator, METAR, corridors, prediction cone,
   Plane-Alert badges, watchlist ring, interesting markers,
   rare/first-seen markers, stale-aircraft fade, low-zoom
   clustering, and marker colour by altitude, aircraft category,
   or data source (emergencies always red).
-- **Playback and heatmap** from recorded history (see History
+- **Playback** from recorded history (see History
   below). Playback is time-bucketed sampled across the whole
   window when over its point cap (no oldest-first truncation
   dropping the newest data), and the panel says how many of how
@@ -284,8 +284,8 @@ The global map (`:8081`) includes:
   (widebody/narrowbody/regional/turboprop/bizjet/GA/helicopter/
   military/glider), replaceable with your own SVGs (see Custom
   plane icons below).
-- **History:** positions recorded to local SQLite for playback and
-  heatmap, plus the QuestDB/Parquet/PostGIS storage layers
+- **History:** positions recorded to local SQLite for playback,
+  plus the QuestDB/Parquet/PostGIS storage layers
   (full-rate hot window, long-term cold archive, geofences/events;
   see Storage architecture below).
 - **Stats:** source/health status at `/api/health`, and
@@ -532,7 +532,7 @@ history DB and degrades gracefully if history is disabled.
 **Ease of life**:
 
 - **Keyboard shortcuts** — `/` search, `m` military, `e`
-  emergencies, `h` heatmap, `t` trails, `l` labels, `r` rings,
+  emergencies, `t` trails, `l` labels, `r` rings,
   `f` filters menu, `y` layers menu, `?` help, Ctrl/Cmd+K command
   palette.
 - **Saved views** — named map position + filters + layers +
@@ -701,39 +701,12 @@ defaults to `HISTORY_OTHER_INTERVAL_S` (60) kept
 `HISTORY_OTHER_RETENTION_DAYS` days (7), since the global union is
 mostly civil traffic and that is what made the database grow.
 Each class can be disabled with `HISTORY_MILITARY_ENABLE=false` /
-`HISTORY_OTHER_ENABLE=false`. This powers playback and the
-heatmap (Leaflet.heat rendering with radius/blur/intensity/point-cap
-sliders in Layers; filterable to all / military / emergency
-aircraft — emergency
-uses the squawk recorded with each position, so it only covers
-data recorded after that column was added; an aircraft that starts
-squawking an emergency code is recorded immediately and then at the
-faster military interval while it lasts, so short emergencies are
-not lost to the civil sampling interval). There is no detail
-dropdown: aggregation always starts at a fine 0.01° cell (~1.1 km)
-at every zoom, so Leaflet.heat's radius/blur set the appearance
-instead of cell blocks. The cell only coarsens (doubling, counts
-preserved exactly) when the fine cells cannot fit the point cap
-(default 250,000, adjustable 1,000–500,000 with the Heatmap point
-cap slider in Layers, persisted in the browser; the server clamps
-any request to a hard maximum of 500,000), and the Layers note
-says when that happened (`adapted`, with the cell size used) or
-when even the coarsest cell truncates to the hottest cells
-(`truncated`) — zoom in or raise the cap for finer/full
-coverage. Points are weighted Leaflet.heat points, intensity
-log-normalised against the hottest cell. With routed reads on
-the heatmap is QuestDB-hot-only by default (cold is
-downsampled), served from an hourly fine-cell rollup when it
-covers the window; the Layers cold toggle, source note,
-`fallback_reason` and the rollup are described under Routed
-reads below. Note the payload size
-at high caps: ~2.2 MB at 100,000 points, ~11 MB at the 500,000
-maximum, with matching browser rendering cost -- the default
-250,000 is already heavy on modest hardware. The Leaflet.heat + simpleheat
-plugin is vendored as `globalmap/leaflet-heat.js` (BSD-2-Clause,
-© Volodymyr Agafonkin; license in the file header), not loaded
-from a CDN. The database runs in WAL mode with SQL-side heatmap
-aggregation, so recording no longer stalls map polls.
+`HISTORY_OTHER_ENABLE=false`. This powers playback. An aircraft
+that starts squawking an emergency code is recorded immediately
+and then at the
+faster military interval while it lasts, so short emergencies
+are not lost to the civil sampling interval. The database
+runs in WAL mode, so recording no longer stalls map polls.
 
 The container runs as `nobody` (uid/gid 65534), so the host
 directory must be writable by 65534 or recording fails:
@@ -743,8 +716,8 @@ mkdir -p data/globalmap
 sudo chown -R 65534:65534 data/globalmap
 ```
 
-Set `HISTORY_ENABLE=false` to stop recording (playback/heatmap
-then only cover whatever is already stored — or routed
+Set `HISTORY_ENABLE=false` to stop recording (playback
+then only covers whatever is already stored — or routed
 QuestDB/Parquet when `STORAGE_READS=true`, below). The database files
 are git-ignored; scheduled backups land in
 `data/globalmap/backups/` (see above).
@@ -778,11 +751,8 @@ fallback (below).
   reads: with STORAGE_READS=true, history/playback,
          per-aircraft track and history CSV export route
          across QuestDB (hot window) + DuckDB over Parquet
-         (cold), and the heatmap routes across QuestDB hot
-         only unless "Include cold (downsampled) data" is
-         ticked in Layers, falling back to SQLite if a needed
-         layer is down/disabled. STORAGE_READS=false = all
-         SQLite.
+         (cold), falling back to SQLite if a needed layer
+         is down/disabled. STORAGE_READS=false = all SQLite.
 ```
 
 | Layer | Tool | Job | Data lives in |
@@ -870,38 +840,16 @@ the cap keeping first/last) and history CSV export
 sampled — with `X-History-Source/-Count/-Returned/-Truncated`
 headers; `limit` up to 200000) read hot+cold, split at the
 hot-retention cutoff with the point cap allocated across layers
-by matching count. The heatmap (`/api/heatmap`, aggregated per
-layer and merged, all/military/emergency kinds, fine 0.01°
-cells coarsening only to fit the point cap,
-adaptation/truncation flagged) is the exception: it reads
-QuestDB **hot only by default**, because cold civil data is
-downsampled on compaction and would skew heat intensity
-against full-rate hot cells. Tick **Include cold
-(downsampled) data** in Layers (persisted in the browser and
-carried in share links as `heatcold=1`; API: `cold=1`) to merge
-Parquet cold for the part of the window older than the hot
-cutoff. Hot-only with a window reaching before the cutoff is
-clipped to the cutoff and the Layers note says so
-(`clipped`/`effective_from` in the payload; a window entirely
-before the cutoff serves empty, never silently older SQLite
-data). The payload `scope` names the segments that actually
-ran (`hot`/`cold`/`hot+cold`/`sqlite`), so a hot-only window
-with the cold toggle on still reports `hot`. Responses carry
-`source` (`storage`/`sqlite`), `count`, `returned`, `truncated`
-and `sampled` (heatmap: `scope`, `clipped`, `adapted`) so a
-capped or sampled result cannot masquerade as complete. If a
-needed layer is disabled or errors, the read falls back to
-SQLite instead of serving empty/partial storage results; so
-does a routed segment that comes back empty while SQLite still
-has rows for that segment (fresh/empty storage must not mask
-SQLite history). An empty routed result with no SQLite rows
-behind it is served as empty. Heatmap SQLite fallbacks carry
-`fallback_reason` (`storage_reads_off`, `questdb_disabled`,
-`cold_disabled`, `questdb_error`, `questdb_circuit_open`,
-`cold_error`, `empty_segment_sqlite_has_rows`, …) and the Layers note spells
-it out — "Source: SQLite history" therefore says whether
-`STORAGE_READS` is off, a layer is down/disabled (check
-`/api/storage`), or an empty routed segment sent it to SQLite.
+by matching count. Responses carry `source`
+(`storage`/`sqlite`), `count`, `returned`, `truncated` and
+`sampled` so a capped or sampled result cannot masquerade
+as complete. If a needed layer is disabled or errors, the
+read falls back to SQLite instead of serving empty/partial
+storage results; so does a routed segment that comes back
+empty while SQLite still has rows for that segment
+(fresh/empty storage must not mask SQLite history). An
+empty routed result with no SQLite rows behind it is
+served as empty.
 
 **Graceful degradation and the SQLite fallback.** Each layer has
 an enable flag (`QUESTDB_ENABLE`, `POSTGRES_ENABLE`,
@@ -914,8 +862,8 @@ rest works; cold reads just cover less history. History reads
 stay on SQLite while `STORAGE_READS=false` (the default) while
 the new layers fill and soak; flip it to `true` to route
 history/playback, per-aircraft track and CSV export reads
-across hot + cold (heatmap hot-only unless its cold toggle is
-on), and back to `false` any time to fall back. If a needed storage layer is down or
+across hot + cold, and back to `false` any time to
+fall back. If a needed storage layer is down or
 disabled, routed history falls back to SQLite instead of
 serving empty results.
 Note the enable flags tell globalmap not to use a layer; the
@@ -924,57 +872,15 @@ QuestDB's RAM), `docker compose stop questdb` — it comes back on
 the next full `docker compose up -d`, since globalmap depends on
 it (without a health condition).
 
-**Routed-query load.** Routed QuestDB reads (heatmap,
-history, trail) are serialized in globalmap and circuit-broken:
+**Routed-query load.** Routed QuestDB reads (history,
+trail) are serialized in globalmap and circuit-broken:
 after a timeout/connection failure they pause (60 s, doubling to
-300 s) and serve the SQLite fallback with
-`fallback_reason=questdb_circuit_open` instead of every refresh
-launching another hanging full-partition scan. The heatmap also
-pre-coarsens its aggregation cell for wide views so the group
-set QuestDB builds stays within ~2× the fetch cap (regional
-views keep the fine 0.01° cell; `adapted` reports coarsening),
-and `positions.hex` carries a bitmap index (added to existing
+300 s) and serve the SQLite fallback instead of every refresh
+launching another hanging full-partition scan. `positions.hex`
+carries a bitmap index (added to existing
 tables at startup) so per-aircraft lookups don't scan whole
 partitions. Fallback log lines are throttled to one per 5 min
 per cause with a suppressed count.
-
-**Heatmap rollup.** With `STORAGE_READS=true` (and
-`HEATMAP_ROLLUP_ENABLE=true`, the default), whole hours of a
-heatmap window are served from a pre-aggregated rollup instead
-of grouping a day of full-rate positions per refresh: a QuestDB
-`heat_cells` table holds one row per (hour, fine 0.01° cell)
-with all/military/emergency counts, finalized server-side by
-`INSERT ... SELECT` about two minutes after each hour ends.
-On first enable it backfills the hot-retention window newest
-hour first (the 24 h heatmap completes first; progress in
-`/api/storage` under `heat_rollup` and in the Layers note),
-and until a window's hours are all finalized that window
-direct-scans raw positions exactly as before. Counting
-semantics are unchanged — every full-rate position counts once,
-the partial hours at the window edges are still queried
-directly from raw positions so there is no bucket-boundary
-approximation in time, and wide-view coarsening is exact
-merging of fine cells, never a coarser base cell, so regional
-views stay at the fine 0.01° cell. The one approximation is
-spatial: rollup cells intersecting the viewport edge are
-counted whole (~1.1 km cells) where the direct query counts
-only points inside the viewport. The payload reports `rollup`
-(`used`, `complete`, `pending_buckets`, `backfilled_from`);
-the cold toggle still merges Parquet for the pre-cutoff part
-exactly as above, and a rollup read failure falls back to a
-direct QuestDB scan before ever dropping to SQLite. Storage:
-distinct fine cells per hour at global scale is the driver
-(order of a few hundred thousand rows/hour, narrow numeric
-columns, daily partitions pruned with the hot-retention
-window) — measure `data/questdb` growth on your server;
-`HEATMAP_ROLLUP_ENABLE=false` disables building and serving
-the rollup (direct scans only). The rollup needs SQLite
-history enabled for its finalized-bucket bookkeeping (one tiny
-row per hour in `history.db`); if the QuestDB volume is reset
-or `heat_cells` partitions are dropped, a caught-up probe
-notices the bookkeeping no longer matches the table, forgets
-it, and backfills again instead of silently serving only the
-partial edge hours.
 
 **Resources.** QuestDB is a JVM service: ~1–2 GB RAM comfortable
 (2G container limit in compose, `QUESTDB_MEMORY` in `.env`),
@@ -1250,7 +1156,6 @@ docker-compose.yml      ultrafeeder + globalmap + questdb + postgis,
 globalmap/app.py        merger + API (stdlib, plus storage.py deps)
 globalmap/storage.py    QuestDB/Parquet-DuckDB/PostGIS storage layers
 globalmap/index.html    Leaflet map (tiles/CDN loaded by the browser)
-globalmap/leaflet-heat.js  vendored Leaflet.heat + simpleheat (BSD-2-Clause)
 globalmap/style.css     all map styling (linked from index.html)
 globalmap/assets/iconpack/  bundled per-type SVG icon pack
 globalmap/Dockerfile    python:3.11-slim + pinned duckdb/psycopg,

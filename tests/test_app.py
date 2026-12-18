@@ -209,8 +209,6 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(len(pts), 2)
         self.assertEqual(len(self.hist.query(hex_id="abc123")), 2)
         self.assertEqual(len(self.hist.query(bbox=(39, -75, 40.5, -73))), 1)
-        heat = self.hist.heatmap(frm=0, to=3000, cell=1.0)
-        self.assertEqual(sum(c["count"] for c in heat["cells"]), 2)
         removed = self.hist.prune(now=2000 + 31 * 86400)
         self.assertEqual(removed, 2)
         self.assertEqual(self.hist.rows(), 0)
@@ -230,33 +228,12 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(removed, 1)
         self.assertEqual(len(self.hist.query(frm=0, to=2000)), 2)
 
-    def test_heatmap_negative_coordinates_floor(self):
-        self.hist.record([self.rec(lat=-0.2, lon=-0.2)], now=1000)
-        heat = self.hist.heatmap(frm=0, to=2000, cell=1.0)
-        self.assertEqual(heat["cells"],
-                         [{"lat": -1.0, "lon": -1.0, "count": 1}])
-
-    def test_heatmap_kind_filter(self):
-        mil = dict(self.rec(hex_id="ae0001", lat=41.0), dbFlags=1)
-        emg = dict(self.rec(hex_id="abc777", lat=42.0), squawk="7700")
-        civ = self.rec(hex_id="abc999", lat=43.0)
-        self.assertEqual(self.hist.record([mil, emg, civ], now=1000), 3)
-        total = lambda kind: sum(
-            c["count"] for c in
-            self.hist.heatmap(frm=0, to=2000, cell=1.0,
-                              kind=kind)["cells"])
-        self.assertEqual((total("all"), total("military"),
-                          total("emergency")), (3, 1, 1))
-        with self.assertRaises(ValueError):
-            self.hist.heatmap(kind="bogus")
-
     def test_emergency_squawk_records_immediately_and_faster(self):
         civ = dict(self.rec(hex_id="abc777"), squawk="1200")
         emg = dict(civ, squawk="7700")
         self.assertEqual(self.hist.record([civ], now=1000), 1)
         # 5 s later the squawk flips: recorded at once, not after the
-        # 60 s civil interval, or short emergencies never reach the
-        # emergency heatmap.
+        # 60 s civil interval, or short emergencies are lost.
         self.assertEqual(self.hist.record(
             [dict(emg, _pos_time=1005)], now=1005), 1)
         # Still emergency 5 s on: throttled, but at the 10 s military
@@ -265,100 +242,9 @@ class HistoryTest(unittest.TestCase):
             [dict(emg, _pos_time=1010)], now=1010), 0)
         self.assertEqual(self.hist.record(
             [dict(emg, _pos_time=1016)], now=1016), 1)
-        total = sum(c["count"] for c in self.hist.heatmap(
-            frm=0, to=2000, cell=1.0, kind="emergency")["cells"])
-        self.assertEqual(total, 2)
-
-    def test_heatmap_reports_truncation(self):
-        rows = [(1000.0, "abc123", float(i), -74.0, 10000, "",
-                 "local", 0, "") for i in range(20001)]
-        with self.hist._lock:
-            self.hist._conn.executemany(
-                "INSERT INTO positions (ts,hex,lat,lon,alt,flight,source,military,squawk)"
-                " VALUES (?,?,?,?,?,?,?,?,?)", rows)
-            self.hist._conn.commit()
-        heat = self.hist.heatmap(frm=0, to=2000, cell=1.0, cap=20000)
-        self.assertTrue(heat["truncated"])
-        self.assertEqual(len(heat["cells"]), 20000)
-        coarse = self.hist.heatmap(frm=0, to=2000, cell=100000.0)
-        self.assertFalse(coarse["truncated"])
-        # Adjustable point cap: lower cap truncates earlier,
-        # higher cap (clamped to the 500,000 hard maximum)
-        # returns everything; payload reports the cap used.
-        low = self.hist.heatmap(frm=0, to=2000, cell=1.0, cap=5000)
-        self.assertTrue(low["truncated"])
-        self.assertEqual(len(low["cells"]), 5000)
-        self.assertEqual(low["cap"], 5000)
-        high = self.hist.heatmap(frm=0, to=2000, cell=1.0,
-                                 cap=10 ** 9)
-        self.assertFalse(high["truncated"])
-        self.assertEqual(len(high["cells"]), 20001)
-        self.assertEqual(high["cap"], app.HEATMAP_MAX_CAP)
-        self.assertEqual(app._heatmap_cap("20000"), 20000)
-        self.assertEqual(app._heatmap_cap(0), 1)
-        with self.assertRaises(ValueError):
-            app._heatmap_cap("bogus")
-
-    def _payload(self, cap=20000, bbox=None):
-        old_hist, old_routed = app.history, app._routed_heatmap
-        app.history = self.hist
-        app._routed_heatmap = lambda *a, **k: None
-        try:
-            return app._heatmap_payload(bbox, 0, 2000, "all", cap)
-        finally:
-            app.history, app._routed_heatmap = old_hist, old_routed
-
-    def _insert_positions(self, coords):
-        rows = [(1000.0, "abc123", lat, lon, 10000, "",
-                 "local", 0, "") for lat, lon in coords]
-        with self.hist._lock:
-            self.hist._conn.executemany(
-                "INSERT INTO positions (ts,hex,lat,lon,alt,flight,"
-                "source,military,squawk) VALUES (?,?,?,?,?,?,?,?,?)",
-                rows)
-            self.hist._conn.commit()
-
-    def test_heatmap_payload_fine_by_default(self):
-        # No detail choice: aggregation is the fine 0.01 cell at
-        # every zoom, so Leaflet.heat blur dominates appearance.
-        self._insert_positions([(40.001, -74.001),
-                                (40.009, -74.009),
-                                (40.011, -74.001)])
-        # Regional view: fine cell kept. (Wide/global views
-        # pre-coarsen -- see test_questdb_timeout.)
-        data = self._payload(bbox=(39.0, -75.0, 41.0, -73.0))
-        self.assertEqual(data["cell"], app.HEATMAP_FINE_CELL)
-        self.assertEqual(data["fine_cell"], 0.01)
-        self.assertFalse(data["adapted"])
-        self.assertFalse(data["truncated"])
-        self.assertEqual(len(data["points"]), 2)
-        self.assertNotIn("cells", data)
-        self.assertEqual(data["max_count"], 2)
-
-    def test_heatmap_payload_merges_down_exactly_to_cap(self):
-        # Complete fine set over the point cap merges into
-        # doubling bins with counts preserved, never truncated.
-        self._insert_positions(
-            [(40.0 + i * 0.01, -74.0) for i in range(100)])
-        data = self._payload(cap=10)
-        self.assertTrue(data["adapted"])
-        self.assertFalse(data["truncated"])
-        self.assertGreater(data["cell"], app.HEATMAP_FINE_CELL)
-        self.assertLessEqual(len(data["points"]), 10)
-        self.assertNotIn("cells", data)
-        self.assertEqual(data["cap"], 10)
-
-    def test_heatmap_payload_retries_coarser_when_fetch_truncates(self):
-        # Fine cells beyond even the fetch cap: retry at double
-        # the cell until the set is complete, then merge to cap.
-        self._insert_positions(
-            [(-80.0 + (i // 200) * 0.01, -100.0 + (i % 200) * 0.01)
-             for i in range(25000)])
-        data = self._payload(cap=10)
-        self.assertTrue(data["adapted"])
-        self.assertFalse(data["truncated"])
-        self.assertLessEqual(len(data["points"]), 10)
-        self.assertNotIn("cells", data)
+        pts = self.hist.query(frm=0, to=2000)
+        self.assertEqual(
+            len([q for q in pts if q["squawk"] == "7700"]), 2)
 
     def test_snapshot_limit_keeps_military_and_emergency(self):
         import time as _t
@@ -416,7 +302,7 @@ class EnrichmentTest(unittest.TestCase):
             "origin": {"iata_code": "EWR", "icao_code": "KEWR",
                        "name": "Newark", "municipality": "Newark"},
             "destination": {"iata_code": "LHR", "icao_code": "EGLL",
-                            "name": "Heathrow", "municipality": "London"}}}})
+                            "name": "London", "municipality": "London"}}}})
         self.assertEqual(route["origin"]["iata"], "EWR")
         self.assertIn("stale", route["note"])
         self.assertIsNone(app.parse_route({"response": {}}))
@@ -851,7 +737,7 @@ class PhotoImageHttpTest(unittest.TestCase):
 
     def test_bad_query_params_rejected(self):
         # nan/inf/zero used to slip through float() and produce
-        # invalid JSON ({"cell": NaN}) or a 502 from the heatmap.
+        # invalid JSON ({"cell": NaN}) or a 502.
         for path in ("/api/aircraft?bbox=nan,nan,nan,nan",
                      "/api/history?from=nan&to=inf"):
             status, _, _ = self._get(path)
@@ -1001,7 +887,7 @@ class FrontendPersistenceTest(unittest.TestCase):
         # throw inside restoreState() before init(), bricking the page;
         # an out-of-range iconScale produced 2800px icons.
         start = self.html.index("function restoreState")
-        body = self.html[start:self.html.index("const heatLayer", start)]
+        body = self.html[start:self.html.index("const terminatorLayer", start)]
         self.assertIn("Math.abs(v.lat) <= 90", body)
         self.assertIn("Math.abs(v.lon) <= 180", body)
         self.assertIn("Math.min(2.5, Math.max(0.5, state.iconScale))", body)
@@ -1013,47 +899,6 @@ class FrontendPersistenceTest(unittest.TestCase):
         self.assertIn(
             'map.on("moveend", () => { if (!suppressMove) saveState(); });',
             self.html)
-
-    def test_heatmap_leaflet_heat_race_guard_and_truncation_note(self):
-        # Leaflet.heat (vendored) renders server-aggregated weighted
-        # points on one canvas; a slow earlier response must not
-        # overwrite a newer filter/view, truncation stays reported,
-        # and overlapping refreshes queue instead of stacking.
-        self.assertIn("L.heatLayer([],", self.html)
-        self.assertIn('src="leaflet-heat.js"', self.html)
-        self.assertIn("heatLayer.setLatLngs(points)", self.html)
-        self.assertIn("heatInFlight", self.html)
-        self.assertIn("if (seq !== heatSeq", self.html)
-        self.assertIn('id="heatNote"', self.html)
-        self.assertIn("data.truncated", self.html)
-        self.assertNotIn("heatRenderer", self.html)
-        for slider in ("heatRadius", "heatBlur", "heatIntensity",
-                       "heatCap"):
-            self.assertIn('id="%s"' % slider, self.html)
-        # Detail dropdown removed; server adapts cell to cap and
-        # the note reports adaptation instead of asking for a
-        # coarser detail. Old saved views/share links carrying
-        # heatDetail are ignored (not in CONTROL_IDS, not read).
-        self.assertNotIn('id="heatDetail"', self.html)
-        self.assertNotIn('"heatDetail"', self.html)
-        self.assertIn("data.adapted", self.html)
-        self.assertNotIn("pick a coarser detail", self.html)
-
-    def test_heatmap_points_weighted_centres(self):
-        data = app._heatmap_points({
-            "cell": 0.5, "kind": "all", "truncated": False,
-            "cells": [{"lat": 40.0, "lon": -75.0, "count": 100},
-                      {"lat": 41.0, "lon": 179.75, "count": 1},
-                      {"lat": "bad", "lon": 0, "count": 5}]})
-        self.assertEqual(data["max_count"], 100)
-        self.assertEqual(len(data["points"]), 2)
-        self.assertEqual(data["points"][0][:2], [40.25, -74.75])
-        self.assertEqual(data["points"][0][2], 1.0)
-        self.assertTrue(0 < data["points"][1][2] < 0.2)
-        self.assertTrue(-180 <= data["points"][1][1] < 180)
-        empty = app._heatmap_points({"cell": 0.5, "cells": []})
-        self.assertEqual(empty["points"], [])
-        self.assertEqual(empty["max_count"], 0)
 
     def test_ui_restructure_panels_and_detail(self):
         # 2026-12-15 UI restructure: settings left (rearrangeable,
@@ -1123,13 +968,10 @@ class FrontendPersistenceTest(unittest.TestCase):
         self.assertFalse(app.WATCHLIST_RE.match("A1~B2"))
 
     def test_feature_off_layers_do_not_fetch_or_draw(self):
-        # Restored-on METAR/heatmap with the feature disabled used to
+        # Restored-on METAR with the feature disabled used to
         # fetch and draw anyway, with the checkbox disabled.
         self.assertIn('!$("lMetar").checked || !config.features.metar',
                       self.html)
-        # Heatmap gates on its own feature flag now (routed
-        # storage can serve it with SQLite history disabled).
-        self.assertIn('!config.features.heatmap', self.html)
 
 
 class StorageAuditRegressionTest(unittest.TestCase):

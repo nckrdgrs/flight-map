@@ -242,7 +242,7 @@ class RoutedHistoryTest(unittest.TestCase):
             storage_reads=True, hot_retention_days=14)
         self.saved = {name: getattr(app, name) for name in
                       ("_hot_count", "_hot_fetch", "_cold_count",
-                       "_cold_fetch", "_routed_heatmap")}
+                       "_cold_fetch")}
 
     def tearDown(self):
         app.storage_cfg = self.old_cfg
@@ -313,40 +313,6 @@ class RoutedHistoryTest(unittest.TestCase):
     def test_storage_reads_off_is_sqlite(self):
         app.storage_cfg = storage.StorageConfig(storage_reads=False)
         self.assertIsNone(app._routed_history(None, 0, 100, 10))
-        self.assertIsNone(app._routed_heatmap(None, 0, 100, 0.5))
-
-    def test_routed_heatmap_merges_hot_and_cold(self):
-        now = time.time()
-        old = storage.cold_heatmap_result
-        old_q = storage.questdb_query_result
-        self.addCleanup(setattr, storage, "cold_heatmap_result", old)
-        self.addCleanup(setattr, storage, "questdb_query_result",
-                        old_q)
-        storage.cold_heatmap_result = lambda *a, **k: {
-            "cells": [{"lat": 40.0, "lon": -74.0, "count": 5}],
-            "truncated": False, "error": None}
-        storage.questdb_query_result = lambda *a, **k: (
-            [{"lat": 40.0, "lon": -74.0, "count": 7},
-             {"lat": 41.0, "lon": -74.0, "count": 1}], None)
-        out = app._routed_heatmap(None, now - 20 * 86400, now,
-                                  1.0, "military",
-                                  include_cold=True)
-        self.assertEqual(out["source"], "storage")
-        cells = {(c["lat"], c["lon"]): c["count"]
-                 for c in out["cells"]}
-        self.assertEqual(cells[(40.0, -74.0)], 12)
-        self.assertEqual(cells[(41.0, -74.0)], 1)
-        self.assertFalse(out["truncated"])
-
-    def test_routed_heatmap_error_falls_back(self):
-        now = time.time()
-        old_q = storage.questdb_query_result
-        self.addCleanup(setattr, storage, "questdb_query_result",
-                        old_q)
-        storage.questdb_query_result = lambda *a, **k: (
-            [], "connection refused")
-        self.assertIsNone(app._routed_heatmap(
-            None, now - 3600, now, 0.5, "all"))
 
 
 class ColdResultTest(unittest.TestCase):

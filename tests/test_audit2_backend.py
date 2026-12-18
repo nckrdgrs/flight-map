@@ -67,9 +67,6 @@ class ColdGlobTest(unittest.TestCase):
             result = storage.cold_history_result(tmp, start, end)
             self.assertIsNone(result["error"])
             self.assertEqual(len(result["rows"]), 2)
-            heat = storage.cold_heatmap_result(tmp, start, end)
-            self.assertIsNone(heat["error"])
-            self.assertEqual(sum(c["count"] for c in heat["cells"]), 2)
 
 
 class RoutingGapTest(unittest.TestCase):
@@ -134,24 +131,6 @@ class RoutedPartialEmptyTest(unittest.TestCase):
         app._hot_count = lambda *a, **k: (5, None)
         self.assertIsNone(
             app._routed_history(None, old - 60, now, 100))
-
-    def test_heatmap_one_empty_layer_falls_back(self):
-        now = time.time()
-        old = now - 20 * 86400
-        self.hist.record([rec(ts=old)], now=old)
-        saved = (storage.cold_heatmap_result,
-                 storage.questdb_query_result)
-        storage.cold_heatmap_result = lambda *a, **k: {
-            "cells": [], "truncated": False, "error": None}
-        storage.questdb_query_result = lambda *a, **k: (
-            [{"lat": 40.0, "lon": -74.0, "count": 3}], None)
-        try:
-            self.assertIsNone(
-                app._routed_heatmap(None, old - 60, now, 1.0,
-                                    include_cold=True))
-        finally:
-            (storage.cold_heatmap_result,
-             storage.questdb_query_result) = saved
 
     def test_empty_layer_without_sqlite_rows_serves(self):
         now = time.time()

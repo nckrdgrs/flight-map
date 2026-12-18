@@ -42,62 +42,28 @@ class CircuitBreakerTest(unittest.TestCase):
         app._quest_query(self.cfg, "SELECT bogus")
         self.assertFalse(app._quest_breaker_open())
 
-    def test_heatmap_fallback_reason_circuit_open(self):
+    def test_routed_history_circuit_open_fails_fast(self):
+        # Routed history, not just _quest_query directly: a
+        # timeout opens the breaker and the next refresh falls
+        # back to SQLite (None) without sending another scan.
         saved_cfg, saved_hist = app.storage_cfg, app.history
         app.storage_cfg = storage.StorageConfig(
             questdb_enable=True, cold_enable=True,
             storage_reads=True, hot_retention_days=14)
         app.history = None
         storage.questdb_query_result = lambda *a, **k: (
-            [], "TimeoutError: timed out")
+            self.calls.append(1) or
+            ([], "TimeoutError: timed out"))
         try:
             now = time.time()
-            reason = {}
-            out = app._routed_heatmap(
-                None, now - 3600, now, 0.32, reason_out=reason)
-            self.assertIsNone(out)
-            self.assertEqual(reason["fallback_reason"],
-                             "questdb_error")
-            # Second refresh: breaker open, no query sent.
-            reason = {}
-            out = app._routed_heatmap(
-                None, now - 3600, now, 0.32, reason_out=reason)
-            self.assertIsNone(out)
-            self.assertEqual(reason["fallback_reason"],
-                             "questdb_circuit_open")
+            self.assertIsNone(app._routed_history(
+                None, now - 3600, now, 100))
+            self.assertTrue(app._quest_breaker_open())
+            self.assertIsNone(app._routed_history(
+                None, now - 3600, now, 100))
+            self.assertEqual(len(self.calls), 1)  # no second scan
         finally:
             app.storage_cfg, app.history = saved_cfg, saved_hist
-
-
-class InitialCellTest(unittest.TestCase):
-    def test_global_view_precoarsens(self):
-        cell = app._heatmap_initial_cell(
-            (-85.0, -180.0, 85.0, 180.0), 500000)
-        self.assertGreater(cell, app.HEATMAP_FINE_CELL)
-        possible = (170.0 / cell) * (360.0 / cell)
-        self.assertLessEqual(possible, 1000000)
-
-    def test_regional_view_keeps_fine(self):
-        self.assertEqual(
-            app._heatmap_initial_cell(
-                (39.0, -75.0, 41.0, -73.0), 500000),
-            app.HEATMAP_FINE_CELL)
-
-    def test_no_bbox_is_global(self):
-        self.assertGreater(app._heatmap_initial_cell(None, 500000),
-                           app.HEATMAP_FINE_CELL)
-
-    def test_antimeridian_span(self):
-        # 10 deg wide across the antimeridian, not 350.
-        self.assertEqual(
-            app._heatmap_initial_cell(
-                (35.0, 175.0, 45.0, -175.0), 500000),
-            app.HEATMAP_FINE_CELL)
-
-    def test_small_cap_coarsens_more(self):
-        big = app._heatmap_initial_cell(None, 500000)
-        small = app._heatmap_initial_cell(None, 20000)
-        self.assertGreater(small, big)
 
 
 class BrokenPipeTest(unittest.TestCase):
