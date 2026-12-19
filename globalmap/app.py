@@ -79,7 +79,7 @@ ADSBFI_URL = os.environ.get("ADSBFI_SNAPSHOT_URL",
 ADSBFI_POLL_S = _env_float("ADSBFI_POLL_S", 30)
 FIA_KEY = os.environ.get("FIA_API_KEY", "").strip()
 FIA_URL = os.environ.get(
-    "FIA_URL", "https://api.flyitalyadsb.com/v2/lat/0/lon/0/dist/20040")
+    "FIA_URL", "https://api.flyitalyadsb.com/v2/lat/0/lon/0/dist/1000")
 FIA_POLL_S = _env_float("FIA_POLL_S", 30)
 EXPIRE_S = _env_float("EXPIRE_S", 90)
 USER_AGENT = "flight-map-merger/2.0 (personal feeder map; +https://github.com/)"
