@@ -6,6 +6,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "globalmap"))
 import app  # noqa: E402
+import geo  # noqa: E402
+import icons  # noqa: E402
+import watchlists  # noqa: E402
+import alerts  # noqa: E402
+import historydb  # noqa: E402
 import config  # noqa: E402
 import airspace  # noqa: E402
 import net  # noqa: E402
@@ -66,11 +71,11 @@ class MergeTest(unittest.TestCase):
 
 class BboxTest(unittest.TestCase):
     def test_normal_and_antimeridian(self):
-        self.assertTrue(app.in_bbox(40, -74, (30, -80, 50, -70)))
-        self.assertFalse(app.in_bbox(40, 0, (30, -80, 50, -70)))
-        self.assertTrue(app.in_bbox(0, 179, (-10, 170, 10, -170)))
-        self.assertTrue(app.in_bbox(0, -179, (-10, 170, 10, -170)))
-        self.assertFalse(app.in_bbox(0, 0, (-10, 170, 10, -170)))
+        self.assertTrue(geo.in_bbox(40, -74, (30, -80, 50, -70)))
+        self.assertFalse(geo.in_bbox(40, 0, (30, -80, 50, -70)))
+        self.assertTrue(geo.in_bbox(0, 179, (-10, 170, 10, -170)))
+        self.assertTrue(geo.in_bbox(0, -179, (-10, 170, 10, -170)))
+        self.assertFalse(geo.in_bbox(0, 0, (-10, 170, 10, -170)))
 
 
 class SnapshotTest(unittest.TestCase):
@@ -131,8 +136,8 @@ class SbsTest(unittest.TestCase):
 
 class AlertTest(unittest.TestCase):
     def setUp(self):
-        app.recent_alerts.clear()
-        app._alert_last.clear()
+        alerts.recent_alerts.clear()
+        alerts._alert_last.clear()
         self._lat, self._lon = config.RECEIVER_LAT, config.RECEIVER_LON
         config.RECEIVER_LAT, config.RECEIVER_LON = 40.0, -74.0
 
@@ -146,27 +151,27 @@ class AlertTest(unittest.TestCase):
         return base
 
     def test_emergency_squawk_and_cooldown(self):
-        fired = app.evaluate_alerts(self.rec(squawk="7700"), now=1000)
+        fired = alerts.evaluate_alerts(self.rec(squawk="7700"), now=1000)
         self.assertEqual(len(fired), 1)
         self.assertEqual(fired[0]["rule"], "emergency-7700")
         # within cooldown: deduped
-        self.assertEqual(app.evaluate_alerts(
+        self.assertEqual(alerts.evaluate_alerts(
             self.rec(squawk="7700"), now=1000 + config.ALERT_COOLDOWN_S - 1), [])
         # after cooldown: fires again
-        self.assertEqual(len(app.evaluate_alerts(
+        self.assertEqual(len(alerts.evaluate_alerts(
             self.rec(squawk="7700"), now=1000 + config.ALERT_COOLDOWN_S + 1)), 1)
 
     def test_military_only_near(self):
-        near = app.evaluate_alerts(self.rec(dbFlags=1), now=2000)
+        near = alerts.evaluate_alerts(self.rec(dbFlags=1), now=2000)
         self.assertEqual([a["rule"] for a in near], ["military"])
         far = self.rec(dbFlags=1, lat=0.0, lon=0.0, hex="def456")
-        self.assertEqual(app.evaluate_alerts(far, now=2000), [])
+        self.assertEqual(alerts.evaluate_alerts(far, now=2000), [])
 
     def test_watchlist(self):
         old = config.ALERT_WATCHLIST
         config.ALERT_WATCHLIST = {"UAL123"}
         try:
-            fired = app.evaluate_alerts(self.rec(), now=3000)
+            fired = alerts.evaluate_alerts(self.rec(), now=3000)
             self.assertEqual([a["rule"] for a in fired], ["watchlist"])
         finally:
             config.ALERT_WATCHLIST = old
@@ -175,9 +180,9 @@ class AlertTest(unittest.TestCase):
         alert = {"ts": 0, "hex": "abc123", "flight": "UAL123",
                  "rule": "emergency-7700", "message": "UAL123 squawking 7700",
                  "lat": 1, "lon": 2}
-        self.assertIn("content", app.build_webhook_payload("discord", alert))
-        self.assertIn("message", app.build_webhook_payload("ntfy", alert))
-        generic = app.build_webhook_payload("generic", alert)
+        self.assertIn("content", alerts.build_webhook_payload("discord", alert))
+        self.assertIn("message", alerts.build_webhook_payload("ntfy", alert))
+        generic = alerts.build_webhook_payload("generic", alert)
         self.assertEqual(generic["event"], "flight_alert")
 
     def test_alerts_feature_on_without_webhook(self):
@@ -197,7 +202,7 @@ class HistoryTest(unittest.TestCase):
     def setUp(self):
         import tempfile, os
         self.dir = tempfile.mkdtemp()
-        self.hist = app.History(os.path.join(self.dir, "h.db"), True)
+        self.hist = historydb.History(os.path.join(self.dir, "h.db"), True)
         self.assertTrue(self.hist.enabled)
 
     def rec(self, hex_id="abc123", ts=1000.0, lat=40.0, lon=-74.0):
@@ -280,15 +285,15 @@ class HistoryTest(unittest.TestCase):
 
     def test_bbox_normalizes_past_antimeridian(self):
         bbox = app.parse_bbox({"bbox": ["-10,150,10,210"]})
-        self.assertTrue(app.in_bbox(0, -170, bbox))
-        self.assertTrue(app.in_bbox(0, 170, bbox))
-        self.assertFalse(app.in_bbox(0, 0, bbox))
+        self.assertTrue(geo.in_bbox(0, -170, bbox))
+        self.assertTrue(geo.in_bbox(0, 170, bbox))
+        self.assertFalse(geo.in_bbox(0, 0, bbox))
         world = app.parse_bbox({"bbox": ["-90,-200,90,200"]})
-        self.assertTrue(app.in_bbox(0, -179, world))
+        self.assertTrue(geo.in_bbox(0, -179, world))
 
     def test_disabled_and_unwritable(self):
-        self.assertFalse(app.History("/nonexistent-dir/x.db", False).enabled)
-        bad = app.History("/proc/cannot/write.db", True)
+        self.assertFalse(historydb.History("/nonexistent-dir/x.db", False).enabled)
+        bad = historydb.History("/proc/cannot/write.db", True)
         self.assertFalse(bad.enabled)
         self.assertEqual(bad.query(), [])
 
@@ -344,7 +349,7 @@ class EnrichmentTest(unittest.TestCase):
 class StatsTest(unittest.TestCase):
     def test_haversine(self):
         # 1 degree of latitude ~ 60 nm
-        self.assertAlmostEqual(app.haversine_nm(40, -74, 41, -74), 60, delta=1)
+        self.assertAlmostEqual(geo.haversine_nm(40, -74, 41, -74), 60, delta=1)
 
     def test_stats_rate(self):
         self.assertEqual(app.parse_stats_rate(
@@ -368,37 +373,37 @@ class StatsTest(unittest.TestCase):
 
 class IconTest(unittest.TestCase):
     def test_category_exact_prefix_military_unknown(self):
-        self.assertEqual(app.category_for_type("B77W"), "widebody")
-        self.assertEqual(app.category_for_type("a359"), "widebody")
-        self.assertEqual(app.category_for_type("B738"), "narrowbody")
-        self.assertEqual(app.category_for_type("E195"), "regional")
-        self.assertEqual(app.category_for_type("AT76"), "turboprop")
-        self.assertEqual(app.category_for_type("GLF6"), "bizjet")
-        self.assertEqual(app.category_for_type("C172"), "ga")
-        self.assertEqual(app.category_for_type("H145"), "helicopter")
-        self.assertEqual(app.category_for_type("F35"), "military")
-        self.assertEqual(app.category_for_type("GLID"), "glider")
+        self.assertEqual(icons.category_for_type("B77W"), "widebody")
+        self.assertEqual(icons.category_for_type("a359"), "widebody")
+        self.assertEqual(icons.category_for_type("B738"), "narrowbody")
+        self.assertEqual(icons.category_for_type("E195"), "regional")
+        self.assertEqual(icons.category_for_type("AT76"), "turboprop")
+        self.assertEqual(icons.category_for_type("GLF6"), "bizjet")
+        self.assertEqual(icons.category_for_type("C172"), "ga")
+        self.assertEqual(icons.category_for_type("H145"), "helicopter")
+        self.assertEqual(icons.category_for_type("F35"), "military")
+        self.assertEqual(icons.category_for_type("GLID"), "glider")
         # prefix fallbacks for unlisted variants
-        self.assertEqual(app.category_for_type("B779"), "widebody")
-        self.assertEqual(app.category_for_type("A35X"), "widebody")
-        self.assertEqual(app.category_for_type("E19X"), "regional")
-        self.assertEqual(app.category_for_type("CRJX"), "regional")
+        self.assertEqual(icons.category_for_type("B779"), "widebody")
+        self.assertEqual(icons.category_for_type("A35X"), "widebody")
+        self.assertEqual(icons.category_for_type("E19X"), "regional")
+        self.assertEqual(icons.category_for_type("CRJX"), "regional")
         # military flag only when type unknown; known type wins
-        self.assertEqual(app.category_for_type("ZZZZ", dbflags=1), "military")
-        self.assertEqual(app.category_for_type(None, dbflags=1), "military")
-        self.assertEqual(app.category_for_type("B738", dbflags=1), "narrowbody")
-        self.assertEqual(app.category_for_type("ZZZZ"), "fallback")
-        self.assertEqual(app.category_for_type(None), "fallback")
+        self.assertEqual(icons.category_for_type("ZZZZ", dbflags=1), "military")
+        self.assertEqual(icons.category_for_type(None, dbflags=1), "military")
+        self.assertEqual(icons.category_for_type("B738", dbflags=1), "narrowbody")
+        self.assertEqual(icons.category_for_type("ZZZZ"), "fallback")
+        self.assertEqual(icons.category_for_type(None), "fallback")
 
     def test_bundled_icons_exist_and_resolve(self):
         # Bundled pack is the fallback source; category silhouettes
         # (globalmap/icons/) are gone.
         for name in ("fallback", "b738", "a320"):
-            path = app.resolve_icon(name, custom_dir="/nonexistent")
+            path = icons.resolve_icon(name, custom_dir="/nonexistent")
             self.assertIsNotNone(path, name)
             self.assertTrue(path.endswith(
                 os.path.join("assets", "iconpack", name + ".svg")), path)
-        self.assertIsNone(app.resolve_icon(
+        self.assertIsNone(icons.resolve_icon(
             "widebody", custom_dir="/nonexistent"))
 
     def test_custom_overrides_builtin_and_type_file(self):
@@ -408,20 +413,20 @@ class IconTest(unittest.TestCase):
             fh.write("<svg>custom wide</svg>")
         with open(os.path.join(custom, "b738.svg"), "w") as fh:
             fh.write("<svg>custom 737</svg>")
-        self.assertEqual(app.resolve_icon("widebody", custom_dir=custom),
+        self.assertEqual(icons.resolve_icon("widebody", custom_dir=custom),
                          os.path.join(custom, "widebody.svg"))
-        self.assertEqual(app.resolve_icon("b738", custom_dir=custom),
+        self.assertEqual(icons.resolve_icon("b738", custom_dir=custom),
                          os.path.join(custom, "b738.svg"))
         # untouched type still resolves from the bundled pack, and
         # a user fallback.svg overrides the bundled one
-        self.assertTrue(app.resolve_icon("a320", custom_dir=custom)
+        self.assertTrue(icons.resolve_icon("a320", custom_dir=custom)
                         .endswith(os.path.join(
                             "assets", "iconpack", "a320.svg")))
         with open(os.path.join(custom, "fallback.svg"), "w") as fh:
             fh.write("<svg>custom fallback</svg>")
-        self.assertEqual(app.resolve_icon("fallback", custom_dir=custom),
+        self.assertEqual(icons.resolve_icon("fallback", custom_dir=custom),
                          os.path.join(custom, "fallback.svg"))
-        manifest = app.icons_manifest(custom_dir=custom)
+        manifest = icons.icons_manifest(custom_dir=custom)
         self.assertEqual(manifest["custom"],
                          ["b738", "fallback", "widebody"])
         self.assertEqual(manifest["types"]["B738"], "b738")
@@ -429,8 +434,8 @@ class IconTest(unittest.TestCase):
     def test_traversal_and_bad_names_rejected(self):
         for bad in ("../app", "..%2fapp", "/etc/passwd", "a/b", "a\\b",
                     "", ".hidden", "wide body", "widebody.svg"):
-            self.assertIsNone(app.resolve_icon(bad, custom_dir="/tmp"), bad)
-        self.assertIsNone(app.resolve_icon("nosuchicon", custom_dir="/tmp"))
+            self.assertIsNone(icons.resolve_icon(bad, custom_dir="/tmp"), bad)
+        self.assertIsNone(icons.resolve_icon("nosuchicon", custom_dir="/tmp"))
 
     def test_manifest_per_typecode_or_fallback(self):
         import tempfile, os
@@ -438,7 +443,7 @@ class IconTest(unittest.TestCase):
         for name in ("b738", "a320", "zz99"):
             with open(os.path.join(custom, name + ".svg"), "w") as fh:
                 fh.write("<svg/>")
-        manifest = app.icons_manifest(custom_dir=custom)
+        manifest = icons.icons_manifest(custom_dir=custom)
         # user <typecode>.svg wins, else bundled pack, else fallback
         self.assertEqual(manifest["types"]["B738"], "b738")
         self.assertEqual(manifest["types"]["A320"], "a320")
@@ -474,20 +479,20 @@ class InstallIconPackTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             pack, dest = Path(tmp) / "pack", Path(tmp) / "dest"
             pack.mkdir(); dest.mkdir()
-            for family in app.ICON_PACK_ALIASES:
+            for family in icons.ICON_PACK_ALIASES:
                 (pack / (family + ".svg")).write_text(
                     '<svg><g fill="#000000"><path d="M0 0"/></g></svg>')
             self.run_installer(pack, dest)
             # every typecode the app maps a family to got its own
             # converted <typecode>.svg; family originals are kept
-            for family, types in app.ICON_PACK_ALIASES.items():
+            for family, types in icons.ICON_PACK_ALIASES.items():
                 self.assertTrue((dest / (family + ".svg")).exists(), family)
                 for t in types.split():
                     path = dest / (t.lower() + ".svg")
                     self.assertTrue(path.exists(), t)
                     self.assertIn("currentColor", path.read_text(), t)
                     self.assertNotIn("#000000", path.read_text(), t)
-            manifest = app.icons_manifest(custom_dir=str(dest))
+            manifest = icons.icons_manifest(custom_dir=str(dest))
             self.assertEqual(manifest["types"]["B738"], "b738")
             self.assertEqual(manifest["types"]["A21N"], "a21n")
             self.assertEqual(manifest["types"]["C172"], "c172")
@@ -771,8 +776,8 @@ class MalformedUpstreamTest(unittest.TestCase):
 
     def setUp(self):
         airspace.aircraft.clear(); airspace.trails.clear()
-        airspace.pending_fields.clear(); app._alert_last.clear()
-        app.recent_alerts.clear()
+        airspace.pending_fields.clear(); alerts._alert_last.clear()
+        alerts.recent_alerts.clear()
 
     def test_bad_positions_rejected_bad_fields_dropped(self):
         import json, math
@@ -838,18 +843,18 @@ class MalformedUpstreamTest(unittest.TestCase):
         self.assertEqual(airspace.pending_fields, {})
 
     def test_alert_cooldown_entries_expire(self):
-        app._alert_last[("abc123", "emergency-7700")] = 1000.0
+        alerts._alert_last[("abc123", "emergency-7700")] = 1000.0
         merge.expire(now=1000.0 + config.ALERT_COOLDOWN_S)
-        self.assertEqual(app._alert_last, {})
+        self.assertEqual(alerts._alert_last, {})
 
     def test_dict_flight_cannot_crash_alerts_or_history(self):
         import os, tempfile
         rec = {"hex": "abc123", "flight": {"x": 1}, "r": ["N1"],
                "lat": 40.0, "lon": -74.0, "squawk": "7700",
                "_source": "local", "_pos_time": 1000.0}
-        fired = app.evaluate_alerts(rec, now=1000)
+        fired = alerts.evaluate_alerts(rec, now=1000)
         self.assertEqual([a["rule"] for a in fired], ["emergency-7700"])
-        hist = app.History(os.path.join(tempfile.mkdtemp(), "h.db"), True)
+        hist = historydb.History(os.path.join(tempfile.mkdtemp(), "h.db"), True)
         self.assertEqual(hist.record([rec], now=1000), 1)
         self.assertEqual(hist.query(frm=0, to=2000)[0]["flight"], "")
 
@@ -968,11 +973,11 @@ class FrontendPersistenceTest(unittest.TestCase):
         # Feeds carry non-ICAO hexes as ~a1b2c3; the star posts the
         # full hex and alert matching compares it whole, so the
         # entry validator must accept the tilde form.
-        self.assertTrue(app.WATCHLIST_RE.match("~A1B2C3"))
-        self.assertTrue(app.WATCHLIST_RE.match("A1B2C3"))
-        self.assertFalse(app.WATCHLIST_RE.match("~"))
-        self.assertFalse(app.WATCHLIST_RE.match("~~A1B2C3"))
-        self.assertFalse(app.WATCHLIST_RE.match("A1~B2"))
+        self.assertTrue(watchlists.WATCHLIST_RE.match("~A1B2C3"))
+        self.assertTrue(watchlists.WATCHLIST_RE.match("A1B2C3"))
+        self.assertFalse(watchlists.WATCHLIST_RE.match("~"))
+        self.assertFalse(watchlists.WATCHLIST_RE.match("~~A1B2C3"))
+        self.assertFalse(watchlists.WATCHLIST_RE.match("A1~B2"))
 
     def test_feature_off_layers_do_not_fetch_or_draw(self):
         # Restored-on METAR with the feature disabled used to
@@ -1008,12 +1013,12 @@ class StorageAuditRegressionTest(unittest.TestCase):
             app.storage_cfg = old_cfg
 
     def test_icon_alias_covers_all_known_types(self):
-        manifest = app.icons_manifest(custom_dir="/nonexistent")
-        missing = [t for t in app.TYPE_CATEGORY
+        manifest = icons.icons_manifest(custom_dir="/nonexistent")
+        missing = [t for t in icons.TYPE_CATEGORY
                    if manifest["types"].get(t) == "fallback"]
         self.assertEqual(missing, [])
         # bundle 4: the 36 family-only types now have exact icons
-        family_only = [t for t in app.TYPE_CATEGORY
+        family_only = [t for t in icons.TYPE_CATEGORY
                        if manifest["types"].get(t) != t.lower()]
         self.assertEqual(family_only, [])
         self.assertEqual(manifest["types"]["C172"], "c172")

@@ -13,6 +13,8 @@ from http.server import ThreadingHTTPServer
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent
                        / "globalmap"))
 import app  # noqa: E402
+import watchlists  # noqa: E402
+import alerts  # noqa: E402
 import config  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -23,14 +25,14 @@ CSS = (ROOT / "globalmap" / "style.css").read_text()
 class WatchlistIsolation(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.old = (config.WATCHLIST_FILE, app._watchlists,
+        self.old = (config.WATCHLIST_FILE, watchlists._watchlists,
                     config.ALERT_WATCHLIST)
         config.WATCHLIST_FILE = os.path.join(self.tmp.name, "wl.json")
-        app._watchlists = None
+        watchlists._watchlists = None
         config.ALERT_WATCHLIST = set()
 
     def tearDown(self):
-        (config.WATCHLIST_FILE, app._watchlists,
+        (config.WATCHLIST_FILE, watchlists._watchlists,
          config.ALERT_WATCHLIST) = self.old
         self.tmp.cleanup()
 
@@ -39,7 +41,7 @@ class MigrationTest(WatchlistIsolation):
     def test_legacy_bare_list_migrates_to_default(self):
         pathlib.Path(config.WATCHLIST_FILE).write_text(
             json.dumps(["abc123", "N12345", "bad entry!", "abc123"]))
-        payload = app.watchlist_payload()
+        payload = watchlists.watchlist_payload()
         self.assertEqual(payload["default_list_id"], "default")
         self.assertEqual(len(payload["lists"]), 1)
         self.assertEqual(payload["lists"][0]["name"], "Watchlist")
@@ -52,7 +54,7 @@ class MigrationTest(WatchlistIsolation):
             json.loads(pathlib.Path(config.WATCHLIST_FILE).read_text()),
             ["abc123", "N12345", "bad entry!", "abc123"])
         # ...the next save writes format v2.
-        app.watchlist_add_entry("UAL123")
+        watchlists.watchlist_add_entry("UAL123")
         saved = json.loads(pathlib.Path(config.WATCHLIST_FILE).read_text())
         self.assertEqual(saved["version"], 2)
         self.assertEqual(saved["lists"][0]["entries"],
@@ -60,7 +62,7 @@ class MigrationTest(WatchlistIsolation):
 
     def test_corrupt_file_falls_back_to_empty_default(self):
         pathlib.Path(config.WATCHLIST_FILE).write_text("{not json")
-        payload = app.watchlist_payload()
+        payload = watchlists.watchlist_payload()
         self.assertEqual(payload["lists"][0]["entries"], [])
 
     def test_v2_roundtrip_and_bad_rows_skipped(self):
@@ -74,7 +76,7 @@ class MigrationTest(WatchlistIsolation):
                 {"id": "x", "name": "tankers", "entries": []},
                 "junk",
             ]}))
-        payload = app.watchlist_payload()
+        payload = watchlists.watchlist_payload()
         self.assertEqual([l["id"] for l in payload["lists"]],
                          ["tankers"])
         self.assertEqual(payload["default_list_id"], "tankers")
@@ -83,73 +85,73 @@ class MigrationTest(WatchlistIsolation):
 
 class CrudTest(WatchlistIsolation):
     def test_create_rename_enable_default_delete(self):
-        lid = app.watchlist_create("Tankers")
+        lid = watchlists.watchlist_create("Tankers")
         self.assertEqual(lid, "tankers")
         with self.assertRaises(ValueError):
-            app.watchlist_create("tankers")      # duplicate name
+            watchlists.watchlist_create("tankers")      # duplicate name
         with self.assertRaises(ValueError):
-            app.watchlist_create("   ")
+            watchlists.watchlist_create("   ")
         with self.assertRaises(ValueError):
-            app.watchlist_create("x" * 61)
-        app.watchlist_add_entry("ae1234", lid)
-        app.watchlist_update(lid, name="Refuelers", enabled=False,
+            watchlists.watchlist_create("x" * 61)
+        watchlists.watchlist_add_entry("ae1234", lid)
+        watchlists.watchlist_update(lid, name="Refuelers", enabled=False,
                              default=True)
-        payload = app.watchlist_payload()
+        payload = watchlists.watchlist_payload()
         lst = [l for l in payload["lists"] if l["id"] == lid][0]
         self.assertEqual(lst["name"], "Refuelers")
         self.assertFalse(lst["enabled"])
         self.assertEqual(payload["default_list_id"], lid)
         # Disabled list entries do not match.
-        self.assertNotIn("AE1234", app.watchlist_all())
-        app.watchlist_update(lid, enabled=True)
-        self.assertIn("AE1234", app.watchlist_all())
+        self.assertNotIn("AE1234", watchlists.watchlist_all())
+        watchlists.watchlist_update(lid, enabled=True)
+        self.assertIn("AE1234", watchlists.watchlist_all())
         # Deleting the default moves default to a remaining list.
-        app.watchlist_delete(lid)
-        payload = app.watchlist_payload()
+        watchlists.watchlist_delete(lid)
+        payload = watchlists.watchlist_payload()
         self.assertEqual(payload["default_list_id"], "default")
         with self.assertRaises(ValueError):
-            app.watchlist_delete("default")      # only list left
+            watchlists.watchlist_delete("default")      # only list left
         with self.assertRaises(KeyError):
-            app.watchlist_delete("nope")
+            watchlists.watchlist_delete("nope")
         with self.assertRaises(KeyError):
-            app.watchlist_update("nope", enabled=True)
+            watchlists.watchlist_update("nope", enabled=True)
 
     def test_entries_per_list_and_env_builtin(self):
         config.ALERT_WATCHLIST = {"ENV123"}
-        lid = app.watchlist_create("Military")
-        app.watchlist_add_entry("abc123")            # default list
-        app.watchlist_add_entry("def456", lid)
-        app.watchlist_add_entry("def456", lid)       # idempotent
-        payload = app.watchlist_payload()
+        lid = watchlists.watchlist_create("Military")
+        watchlists.watchlist_add_entry("abc123")            # default list
+        watchlists.watchlist_add_entry("def456", lid)
+        watchlists.watchlist_add_entry("def456", lid)       # idempotent
+        payload = watchlists.watchlist_payload()
         self.assertNotIn("watchlist", payload)
         self.assertEqual(payload["lists"][0]["entries"], ["ABC123"])
         self.assertEqual(payload["lists"][1]["entries"], ["DEF456"])
         self.assertNotIn("env_watchlist", payload)
         self.assertTrue(payload["env_list"]["builtin"])
         self.assertEqual(payload["env_list"]["entries"], ["ENV123"])
-        self.assertIn("ENV123", app.watchlist_all())
+        self.assertIn("ENV123", watchlists.watchlist_all())
         # Env entries are not persisted into the file.
         saved = pathlib.Path(config.WATCHLIST_FILE).read_text()
         self.assertNotIn("ENV123", saved)
         # Remove from one list only; remove with no list_id
         # removes from the default list only.
-        app.watchlist_add_entry("abc123", lid)
-        app.watchlist_remove_entry("abc123", lid)
-        self.assertIn("ABC123", app.watchlist_all())
-        app.watchlist_add_entry("abc123", lid)
-        app.watchlist_remove_entry("abc123")
-        self.assertIn("ABC123", app.watchlist_all())  # still in lid
-        app.watchlist_remove_entry("abc123", lid)
-        self.assertNotIn("ABC123", app.watchlist_all())
+        watchlists.watchlist_add_entry("abc123", lid)
+        watchlists.watchlist_remove_entry("abc123", lid)
+        self.assertIn("ABC123", watchlists.watchlist_all())
+        watchlists.watchlist_add_entry("abc123", lid)
+        watchlists.watchlist_remove_entry("abc123")
+        self.assertIn("ABC123", watchlists.watchlist_all())  # still in lid
+        watchlists.watchlist_remove_entry("abc123", lid)
+        self.assertNotIn("ABC123", watchlists.watchlist_all())
         with self.assertRaises(ValueError):
-            app.watchlist_add_entry("bad entry")
+            watchlists.watchlist_add_entry("bad entry")
         with self.assertRaises(KeyError):
-            app.watchlist_add_entry("abc123", "nope")
+            watchlists.watchlist_add_entry("abc123", "nope")
 
     def test_disabled_list_does_not_alert(self):
-        lid = app.watchlist_create("Off list")
-        app.watchlist_add_entry("N12345", lid)
-        app.watchlist_update(lid, enabled=False)
+        lid = watchlists.watchlist_create("Off list")
+        watchlists.watchlist_add_entry("N12345", lid)
+        watchlists.watchlist_update(lid, enabled=False)
         old = (config.RECEIVER_LAT, config.RECEIVER_LON)
         config.RECEIVER_LAT, config.RECEIVER_LON = 40.0, -74.0
         try:
@@ -157,10 +159,10 @@ class CrudTest(WatchlistIsolation):
             rec = {"hex": "abc123", "lat": 41.0, "lon": -74.0,
                    "flight": "", "r": "N12345", "squawk": "1200",
                    "dbFlags": 0, "_pos_time": time.time()}
-            rules = [n for n, _ in app.alert_rules_for(rec)]
+            rules = [n for n, _ in alerts.alert_rules_for(rec)]
             self.assertNotIn("watchlist", rules)
-            app.watchlist_update(lid, enabled=True)
-            rules = [n for n, _ in app.alert_rules_for(rec)]
+            watchlists.watchlist_update(lid, enabled=True)
+            rules = [n for n, _ in alerts.alert_rules_for(rec)]
             self.assertIn("watchlist", rules)
         finally:
             config.RECEIVER_LAT, config.RECEIVER_LON = old
@@ -173,9 +175,9 @@ class CrudTest(WatchlistIsolation):
         pathlib.Path(blocker).write_text("x")
         config.WATCHLIST_FILE = os.path.join(blocker, "wl.json")
         with self.assertRaises(Exception):
-            app.watchlist_create("Tankers")
+            watchlists.watchlist_create("Tankers")
         self.assertEqual(
-            [l["name"] for l in app.watchlist_payload()["lists"]],
+            [l["name"] for l in watchlists.watchlist_payload()["lists"]],
             ["Watchlist"])
 
 

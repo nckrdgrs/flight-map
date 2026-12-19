@@ -19,13 +19,21 @@ import xml.etree.ElementTree as ET
 ROOT = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "globalmap"))
 import app  # noqa: E402
+import icons  # noqa: E402
+import alerts  # noqa: E402
+import historydb  # noqa: E402
 import config  # noqa: E402
+import planealert  # noqa: E402
+import watchlists  # noqa: E402
 import airspace  # noqa: E402
 
 
 def _home(name):
     """Module that owns a name a test swaps out and restores."""
-    return config if hasattr(config, name) else app
+    for mod in (config, alerts, watchlists, planealert):
+        if hasattr(mod, name):
+            return mod
+    return app
 
 HTML = (ROOT / "globalmap" / "index.html").read_text()
 README = (ROOT / "README.md").read_text()
@@ -63,7 +71,7 @@ class Isolation(unittest.TestCase):
             self.tmp.name, "alert-tuning.json")
         config.INTERESTING_TUNING_FILE = os.path.join(
             self.tmp.name, "interesting-tuning.json")
-        app._alert_tuning = None
+        alerts._alert_tuning = None
         app._interesting_tuning = None
         config.RECEIVER_LAT, config.RECEIVER_LON = 40.0, -74.0
         config.ALERT_WEBHOOK_URL = ""
@@ -75,9 +83,9 @@ class Isolation(unittest.TestCase):
         airspace.trails.clear()
         app._prev_squawk.clear()
         app._interesting_last.clear()
-        app._event_alert_last.clear()
-        app.recent_alerts.clear()
-        self.hist = app.History(os.path.join(self.tmp.name, "h.db"))
+        alerts._event_alert_last.clear()
+        alerts.recent_alerts.clear()
+        self.hist = historydb.History(os.path.join(self.tmp.name, "h.db"))
         self.assertTrue(self.hist.enabled)
         app.history = self.hist
 
@@ -87,7 +95,7 @@ class Isolation(unittest.TestCase):
         airspace.aircraft.clear()
         airspace.trails.clear()
         app._interesting_last.clear()
-        app.recent_alerts.clear()
+        alerts.recent_alerts.clear()
         self.tmp.cleanup()
 
     def insert(self, ts, hex_id, lat, lon=-74.0, source="local",
@@ -145,21 +153,21 @@ class CoverageCompareTest(Isolation):
                for i in range(36)]
         prev = [dict(x) for x in cur]
         cur[3] = {"bearing_deg": 30, "max_nm": 5.0, "count": 2}
-        dead = app.dead_sectors(cur, prev)
+        dead = historydb.coverage.dead_sectors(cur, prev)
         self.assertEqual(len(dead), 1)
         self.assertEqual(dead[0]["kind"], "regressed")
         self.assertEqual(dead[0]["bearing_deg"], 30)
         self.assertGreater(dead[0]["drop_pct"], 90)
         # Same shape without a previous period: notch, not regressed.
-        dead = app.dead_sectors(cur, None)
+        dead = historydb.coverage.dead_sectors(cur, None)
         self.assertEqual([d["kind"] for d in dead], ["notch"])
         # Always-quiet sector (sparse previous) must not flag.
         prev[3] = {"bearing_deg": 30, "max_nm": 150.0, "count": 3}
         self.assertEqual(
-            [d for d in app.dead_sectors(cur, prev)
+            [d for d in historydb.coverage.dead_sectors(cur, prev)
              if d["kind"] == "regressed"], [])
         # Healthy polar: nothing.
-        self.assertEqual(app.dead_sectors(prev, prev), [])
+        self.assertEqual(historydb.coverage.dead_sectors(prev, prev), [])
 
 
 class DeadSectorAlertTest(Isolation):
@@ -173,22 +181,22 @@ class DeadSectorAlertTest(Isolation):
         status = app.coverage_dead_sector_check(now=BASE)
         self.assertFalse(status["fired"])
         self.assertIn("false", status["reason"])
-        self.assertEqual(len(app.recent_alerts), 0)
+        self.assertEqual(len(alerts.recent_alerts), 0)
 
     def test_opt_in_fires_once_then_cooldown(self):
         self.seed_dead()
         config.COVERAGE_DEAD_SECTOR_ALERT_ENABLE = True
         status = app.coverage_dead_sector_check(now=BASE)
         self.assertTrue(status["fired"], status)
-        self.assertEqual(len(app.recent_alerts), 1)
-        alert = app.recent_alerts[0]
+        self.assertEqual(len(alerts.recent_alerts), 1)
+        alert = alerts.recent_alerts[0]
         self.assertEqual(alert["rule"], "coverage-dead-sector")
         self.assertIn("0°", alert["message"])
         # Cooldown: immediate recheck does not re-fire.
         status = app.coverage_dead_sector_check(now=BASE + 60)
         self.assertFalse(status["fired"])
         self.assertEqual(status["reason"], "cooldown")
-        self.assertEqual(len(app.recent_alerts), 1)
+        self.assertEqual(len(alerts.recent_alerts), 1)
         # After the cooldown it can fire again.
         status = app.coverage_dead_sector_check(now=BASE + 90000)
         self.assertTrue(status["fired"], status)
@@ -196,18 +204,18 @@ class DeadSectorAlertTest(Isolation):
     def test_alert_tuning_rule_silences(self):
         self.seed_dead()
         config.COVERAGE_DEAD_SECTOR_ALERT_ENABLE = True
-        tuning = app._default_tuning()
+        tuning = alerts._default_tuning()
         tuning["rules"]["coverage"]["enabled"] = False
-        app.save_alert_tuning(tuning)
+        alerts.save_alert_tuning(tuning)
         status = app.coverage_dead_sector_check(now=BASE, force=True)
         self.assertFalse(status["fired"])
         self.assertIn("tuning", status["reason"])
-        self.assertEqual(len(app.recent_alerts), 0)
+        self.assertEqual(len(alerts.recent_alerts), 0)
 
     def test_webhook_text_has_no_dead_link_without_hex(self):
         alert = {"message": "Coverage dead sector", "hex": "",
                  "rule": "coverage-dead-sector"}
-        text = app.build_webhook_payload("generic", alert)["text"]
+        text = alerts.build_webhook_payload("generic", alert)["text"]
         self.assertNotIn("icao=", text)
         self.assertNotIn("()", text)
 
@@ -220,7 +228,7 @@ class InterestingTuningTest(Isolation):
         # suppression falls back to the alert cooldown
         self.assertEqual(
             payload["effective"]["repeat_suppression_s"],
-            app.alert_cooldown_s("interesting"))
+            alerts.alert_cooldown_s("interesting"))
         self.assertEqual(set(payload["kinds"]),
                          set(app.INTERESTING_KINDS))
 
@@ -283,11 +291,11 @@ class InterestingTuningTest(Isolation):
         r = rec(ts=BASE, alt_baro=1000, gs=80, baro_rate=-5000)
         airspace.aircraft["abc123"] = r
         out = app.interesting_aircraft(now=BASE)
-        self.assertEqual(len(app.recent_alerts), 1)
+        self.assertEqual(len(alerts.recent_alerts), 1)
         self.assertEqual(out["items"][0]["suppressed_kinds"], [])
         # Same kinds again inside the window: suppressed, no alert.
         out = app.interesting_aircraft(now=BASE + 60)
-        self.assertEqual(len(app.recent_alerts), 1)
+        self.assertEqual(len(alerts.recent_alerts), 1)
         self.assertEqual(
             set(out["items"][0]["suppressed_kinds"]),
             {"low-and-slow", "rapid-descent"})
@@ -295,12 +303,12 @@ class InterestingTuningTest(Isolation):
         app._prev_squawk["abc123"] = "1200"
         r["squawk"] = "7700"
         out = app.interesting_aircraft(now=BASE + 120)
-        self.assertEqual(len(app.recent_alerts), 2)
+        self.assertEqual(len(alerts.recent_alerts), 2)
         self.assertIn("squawk-change", out["items"][0]["kinds"])
-        self.assertIn("score", app.recent_alerts[0]["message"])
+        self.assertIn("score", alerts.recent_alerts[0]["message"])
         # After the window, repeats alert again.
         app.interesting_aircraft(now=BASE + 4000)
-        self.assertEqual(len(app.recent_alerts), 3)
+        self.assertEqual(len(alerts.recent_alerts), 3)
 
 
 class IconCoverageTest(Isolation):
@@ -317,8 +325,8 @@ class IconCoverageTest(Isolation):
             self.assertNotIn("<script", text.lower(), code)
             self.assertEqual(
                 oct(path.stat().st_mode)[-3:], "644", code)
-        manifest = app.icons_manifest(custom_dir="/nonexistent")
-        for typ in app.TYPE_CATEGORY:
+        manifest = icons.icons_manifest(custom_dir="/nonexistent")
+        for typ in icons.TYPE_CATEGORY:
             self.assertEqual(manifest["types"][typ], typ.lower(),
                              typ)
 

@@ -33,7 +33,9 @@ RUN pip install --no-cache-dir --root-user-action=ignore \
 # --chmod so the non-root user can read the files regardless of the
 # permissions they had in the build context / zip.
 COPY --chmod=0644 app.py config.py airspace.py net.py merge.py feeds.py \
+     geo.py planealert.py icons.py classify.py watchlists.py alerts.py \
      storage.py index.html style.css ./
+COPY --chmod=0644 historydb/*.py ./historydb/
 # Bundled per-type icon pack (user overrides live in /data/icons
 # and win over these; see README "Custom plane icons").
 COPY --chmod=0644 assets/iconpack/ ./assets/iconpack/

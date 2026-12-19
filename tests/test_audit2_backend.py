@@ -14,6 +14,11 @@ from pathlib import Path
 ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "globalmap"))
 import app  # noqa: E402
+import planealert  # noqa: E402
+import icons  # noqa: E402
+import watchlists  # noqa: E402
+import alerts  # noqa: E402
+import historydb  # noqa: E402
 import config  # noqa: E402
 import airspace  # noqa: E402
 import storage  # noqa: E402
@@ -21,7 +26,10 @@ import storage  # noqa: E402
 
 def _home(name):
     """Module that owns a name a test swaps out and restores."""
-    return config if hasattr(config, name) else app
+    for mod in (config, alerts, watchlists, planealert):
+        if hasattr(mod, name):
+            return mod
+    return app
 
 BASE = 1700000000.0          # 2023-11-14T22:13:20Z
 
@@ -122,7 +130,7 @@ class RoutedPartialEmptyTest(unittest.TestCase):
         app.storage_cfg = storage.StorageConfig(
             questdb_enable=True, cold_enable=True,
             storage_reads=True, hot_retention_days=14)
-        self.hist = app.History(os.path.join(self.tmp.name, "h.db"))
+        self.hist = historydb.History(os.path.join(self.tmp.name, "h.db"))
         app.history = self.hist
 
     def tearDown(self):
@@ -181,7 +189,7 @@ class SamplingCapTest(unittest.TestCase):
         app.storage_cfg = storage.StorageConfig(
             questdb_enable=True, cold_enable=True,
             storage_reads=True, hot_retention_days=14)
-        app.history = app.History(os.path.join(tmp.name, "h.db"))
+        app.history = historydb.History(os.path.join(tmp.name, "h.db"))
         now = time.time()
         app._cold_count = lambda *a, **k: (100000, None)
         app._hot_count = lambda *a, **k: (100000, None)
@@ -258,23 +266,23 @@ class Isolation(unittest.TestCase):
             self.tmp.name, "alert-tuning.json")
         config.INTERESTING_TUNING_FILE = os.path.join(
             self.tmp.name, "interesting-tuning.json")
-        app._alert_tuning = None
+        alerts._alert_tuning = None
         app._interesting_tuning = None
         config.RECEIVER_LAT, config.RECEIVER_LON = 40.0, -74.0
         config.ALERT_WEBHOOK_URL = ""
         app.pg_store = None
         config.INTERESTING_WEBHOOK = False
         config.PLANE_ALERT_ALERT_ENABLE = False
-        app.plane_alert = None
-        app._watchlists = app._default_watchlist_state()
+        planealert.plane_alert = None
+        watchlists._watchlists = watchlists._default_watchlist_state()
         config.ALERT_WATCHLIST = set()
         airspace.aircraft.clear()
         airspace.trails.clear()
         app._prev_squawk.clear()
         app._interesting_last.clear()
-        app._event_alert_last.clear()
-        app.recent_alerts.clear()
-        self.hist = app.History(os.path.join(self.tmp.name, "h.db"))
+        alerts._event_alert_last.clear()
+        alerts.recent_alerts.clear()
+        self.hist = historydb.History(os.path.join(self.tmp.name, "h.db"))
         app.history = self.hist
 
     def tearDown(self):
@@ -283,7 +291,7 @@ class Isolation(unittest.TestCase):
         airspace.aircraft.clear()
         airspace.trails.clear()
         app._interesting_last.clear()
-        app.recent_alerts.clear()
+        alerts.recent_alerts.clear()
         self.tmp.cleanup()
 
 
@@ -294,7 +302,7 @@ class InterestingPlaneAlertTest(Isolation):
 
             def lookup(self, hex_id):
                 return {"category": "Dictators", "tags": []}
-        app.plane_alert = FakePA()
+        planealert.plane_alert = FakePA()
         config.INTERESTING_WEBHOOK = True
 
     def test_mixed_kind_below_min_without_pa_points(self):
@@ -307,7 +315,7 @@ class InterestingPlaneAlertTest(Isolation):
         out = app.interesting_aircraft(now=BASE)
         self.assertEqual(len(out["items"]), 1)
         self.assertIn("plane-alert", out["items"][0]["kinds"])
-        self.assertEqual(len(app.recent_alerts), 0)
+        self.assertEqual(len(alerts.recent_alerts), 0)
 
     def test_mixed_kind_fires_without_pa_detail(self):
         self._setup_pa()
@@ -315,8 +323,8 @@ class InterestingPlaneAlertTest(Isolation):
                                      baro_rate=-5000)
         out = app.interesting_aircraft(now=BASE)
         self.assertEqual(len(out["items"]), 1)
-        self.assertEqual(len(app.recent_alerts), 1)
-        msg = app.recent_alerts[0]["message"]
+        self.assertEqual(len(alerts.recent_alerts), 1)
+        msg = alerts.recent_alerts[0]["message"]
         self.assertNotIn("Plane-Alert", msg)
         self.assertNotIn("Dictators", msg)
 
@@ -324,19 +332,19 @@ class InterestingPlaneAlertTest(Isolation):
         config.INTERESTING_WEBHOOK = True
         # Explicit interesting cooldown already consumed by a
         # prior event alert: _fire_event_alert will suppress.
-        app.save_alert_tuning(
+        alerts.save_alert_tuning(
             {"rules": {"interesting": {"cooldown_s": 3600}}},
             now=BASE)
-        app._event_alert_last[("abc123", "interesting")] = BASE
+        alerts._event_alert_last[("abc123", "interesting")] = BASE
         airspace.aircraft["abc123"] = rec(alt_baro=1000, gs=80,
                                      baro_rate=-5000)
         app.interesting_aircraft(now=BASE + 10)
-        self.assertEqual(len(app.recent_alerts), 0)
+        self.assertEqual(len(alerts.recent_alerts), 0)
         self.assertNotIn(("abc123", "low-and-slow"),
                          app._interesting_last)
         # After the cooldown the alert fires and stamps.
         app.interesting_aircraft(now=BASE + 4000)
-        self.assertEqual(len(app.recent_alerts), 1)
+        self.assertEqual(len(alerts.recent_alerts), 1)
         self.assertIn(("abc123", "low-and-slow"),
                       app._interesting_last)
 
@@ -350,7 +358,7 @@ class WebhookSanitizeTest(unittest.TestCase):
                              " or www.evil.example or evil.example"
                              " <@&999> <@111> @everyone @here"),
                  "lat": 1, "lon": 2}
-        payload = app.build_webhook_payload("generic", alert)
+        payload = alerts.build_webhook_payload("generic", alert)
         blob = json.dumps(payload)
         for bad in ("discord.gg", "evil.example", "<@&999>",
                     "<@111>", "@everyone", "@here", "<@123456>"):
@@ -358,47 +366,47 @@ class WebhookSanitizeTest(unittest.TestCase):
         # Original alert dict untouched.
         self.assertIn("discord.gg", alert["message"])
         for fmt in ("discord", "ntfy"):
-            text = json.dumps(app.build_webhook_payload(fmt, alert))
+            text = json.dumps(alerts.build_webhook_payload(fmt, alert))
             self.assertNotIn("discord.gg", text, fmt)
             self.assertNotIn("<@&999>", text, fmt)
 
 
 class PlaneAlertTildeTest(Isolation):
     def test_tilde_hex_never_matches(self):
-        pa = app.PlaneAlertDB.__new__(app.PlaneAlertDB)
+        pa = planealert.PlaneAlertDB.__new__(planealert.PlaneAlertDB)
         pa.enabled = True
         pa.entries = {"abc123": {"category": "X"},
                       "0abc12": {"category": "Y"}}
         import threading
         pa._lock = threading.Lock()
-        app.plane_alert = pa
-        self.assertIsNotNone(app.plane_alert_lookup("abc123"))
-        self.assertIsNotNone(app.plane_alert_lookup("ABC12"))
-        self.assertIsNone(app.plane_alert_lookup("~abc123"))
-        self.assertIsNone(app.plane_alert_lookup("~0abc12"))
+        planealert.plane_alert = pa
+        self.assertIsNotNone(planealert.plane_alert_lookup("abc123"))
+        self.assertIsNotNone(planealert.plane_alert_lookup("ABC12"))
+        self.assertIsNone(planealert.plane_alert_lookup("~abc123"))
+        self.assertIsNone(planealert.plane_alert_lookup("~0abc12"))
         self.assertIsNone(pa.lookup("~abc123"))
         # CSV normalization still zero-fills / strips ~.
-        entries = app.parse_plane_alert_csv(
+        entries = planealert.parse_plane_alert_csv(
             "icao,category\n~abc12,Test\n")
         self.assertIn("0abc12", entries)
 
 
 class ShortHexWatchMuteTest(Isolation):
     def test_watchlist_short_hex_alias(self):
-        app._watchlists = app._default_watchlist_state({"ABC12"})
-        self.assertIn("0ABC12", app.watchlist_all())
-        self.assertIn("ABC12", app.watchlist_all())  # callsign form
-        rules = [r for r, _ in app.alert_rules_for(
+        watchlists._watchlists = watchlists._default_watchlist_state({"ABC12"})
+        self.assertIn("0ABC12", watchlists.watchlist_all())
+        self.assertIn("ABC12", watchlists.watchlist_all())  # callsign form
+        rules = [r for r, _ in alerts.alert_rules_for(
             rec(hex_id="0abc12"))]
         self.assertIn("watchlist", rules)
 
     def test_mute_short_hex(self):
-        app.save_alert_tuning(
+        alerts.save_alert_tuning(
             {"mutes": [{"hex": "abc12", "rule": "military"}]},
             now=BASE)
-        self.assertTrue(app.alert_muted("0abc12", "military",
+        self.assertTrue(alerts.alert_muted("0abc12", "military",
                                         now=BASE))
-        self.assertFalse(app.alert_muted("abc123", "military",
+        self.assertFalse(alerts.alert_muted("abc123", "military",
                                          now=BASE))
 
 
@@ -417,7 +425,7 @@ class IconsPrecedenceTest(unittest.TestCase):
             Path(tmp, "b738.svg").write_text("<svg/>")
             Path(tmp, "icons.json").write_text(
                 json.dumps({"B738": "a320"}))  # a320 is bundled
-            manifest = app.icons_manifest(custom_dir=tmp)
+            manifest = icons.icons_manifest(custom_dir=tmp)
             self.assertEqual(manifest["types"]["B738"], "b738")
 
     def test_icons_json_user_file_still_wins(self):
@@ -426,7 +434,7 @@ class IconsPrecedenceTest(unittest.TestCase):
             Path(tmp, "myfile.svg").write_text("<svg/>")
             Path(tmp, "icons.json").write_text(
                 json.dumps({"B738": "myfile"}))
-            manifest = app.icons_manifest(custom_dir=tmp)
+            manifest = icons.icons_manifest(custom_dir=tmp)
             self.assertEqual(manifest["types"]["B738"], "myfile")
 
 
@@ -473,11 +481,11 @@ class VisitorTest(Isolation):
 class TuningUnknownFieldTest(Isolation):
     def test_unknown_top_level_rejected(self):
         with self.assertRaises(ValueError):
-            app.validate_alert_tuning({"radius": 5}, now=BASE)
+            alerts.validate_alert_tuning({"radius": 5}, now=BASE)
         with self.assertRaises(ValueError):
             app.validate_interesting_tuning({"minscore": 5})
         # Frontend payload shapes still validate.
-        app.validate_alert_tuning({
+        alerts.validate_alert_tuning({
             "radius_nm": 10, "cooldown_s": None,
             "pass_radius_nm": None, "pass_eta_min": None,
             "rules": {}, "mutes": []}, now=BASE)
