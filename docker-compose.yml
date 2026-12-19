@@ -5,9 +5,10 @@
 #   FLIGHT_MAP_STORE=/path/to/flight-map-store
 #
 #   ultrafeeder - decodes your RTL-SDR, serves the local tar1090 map,
-#                 feeds five community aggregators (adsb.lol, adsb.fi,
-#                 airplanes.live, FlyItalyADSB, ADS-B Exchange; feeding
-#                 unlocks their global data access; see README.md)
+#                 feeds eight community aggregators (adsb.lol, adsb.fi,
+#                 airplanes.live, FlyItalyADSB, ADS-B Exchange,
+#                 theairtraffic.com, planetrack.ai, planedata.io;
+#                 feeding unlocks their global data access; see README)
 #   globalmap   - merges local + adsb.fi snapshot + FlyItalyADSB (plus
 #                 optional extra sources) into one world map
 #   questdb     - hot storage: full-rate positions, 14-day retention
@@ -126,8 +127,8 @@ services:
       - "${GLOBALMAP_PORT:-8081}:8081"
     environment:
       # Optional. Without it the map still gets local + adsb.fi data.
-      # Feeder Pro (free once FlyItalyADSB sees your feed) or paid Pro
-      # is required for the whole-world radius request.
+      # The query is a 1000 km radius (the feeder API maximum)
+      # centred on READSB_LAT/LON.
       FIA_API_KEY: ${FIA_API_KEY:-}
       # CARTO basemap key (dark/light styles); free at
       # carto.com/basemaps/apikey. Browser-visible in tile URLs.

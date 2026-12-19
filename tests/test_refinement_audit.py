@@ -136,14 +136,23 @@ class DocsConfigTest(unittest.TestCase):
             self.assertIn(var, ENV_EXAMPLE, var)
 
     def test_shipped_modes(self):
-        for path in ROOT.rglob("*"):
-            if path.is_file() and "__pycache__" not in str(path):
-                mode = path.stat().st_mode & 0o777
-                if path.suffix in (".sh", ".py") and \
-                        "scripts" in path.parts:
-                    self.assertEqual(mode, 0o755, str(path))
-                else:
-                    self.assertEqual(mode, 0o644, str(path))
+        # Modes as git stores them: the working tree's modes depend
+        # on umask/checkout and .git/ holds executable hook samples.
+        import shutil
+        import subprocess
+        if not shutil.which("git") or not (ROOT / ".git").exists():
+            self.skipTest("not a git checkout")
+        out = subprocess.run(["git", "ls-files", "-s"], cwd=ROOT,
+                             capture_output=True, text=True,
+                             check=True).stdout
+        for line in out.splitlines():
+            meta, path = line.split("\t", 1)
+            mode = meta.split()[0]
+            p = pathlib.PurePosixPath(path)
+            if p.suffix in (".sh", ".py") and p.parts[0] == "scripts":
+                self.assertEqual(mode, "100755", path)
+            else:
+                self.assertEqual(mode, "100644", path)
 
 
 if __name__ == "__main__":

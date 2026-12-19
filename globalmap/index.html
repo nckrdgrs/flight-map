@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Global flight map</title>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -599,7 +600,8 @@
   </table>
   <div class="muted">Shortcuts don't fire while typing in a field. Click to close.</div>
 </div></div>
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
 <script>
 "use strict";
 
@@ -1692,7 +1694,6 @@ function iconStaleBucket(ac, opts) {
 }
 function iconFor(ac, opts) {
   opts = opts || {};
-  const rot = (typeof ac.track === "number") ? ac.track : 0;
   const name = iconNameFor(ac);
   ensureIcon(name);
   const size = iconSizeFor(name, ac);
@@ -1717,7 +1718,7 @@ function iconFor(ac, opts) {
     .split("{{color}}").join(color);
   const html = '<div class="' + cls + '" style="width:' + size + 'px;height:' +
     size + 'px;color:' + color + '">' +
-    '<div class="plane-glyph" style="transform:rotate(' + rot + 'deg)">' +
+    '<div class="plane-glyph" style="transform:' + glyphRotation(ac) + '">' +
     svg + "</div>" +
     (showPa ? '<span class="pa-badge" title="Plane-Alert listed">!</span>' : "") +
     (showWatch ? '<span class="ac-badge watch-badge" title="Watchlisted">★</span>' : "") +
@@ -1740,8 +1741,26 @@ function iconKeyFor(ac, opts) {
           rareHexes.has(String(ac.hex || "").toLowerCase()) &&
             $("lRareMarkers").checked,
           labelsVisible() && !opts.labelHidden ? displayLabel(ac) : "",
-          iconStaleBucket(ac, opts),
-          Math.round(((ac.track || 0) % 360) / 5)].join("|");
+          iconStaleBucket(ac, opts)].join("|");
+}
+/* Heading is not part of the icon key: rebuilding the whole SVG
+   icon each time a turning aircraft crossed a 5-degree step was the
+   main source of DOM churn. The glyph's rotation is set in place
+   instead (on every poll, and when Leaflet (re)creates the element
+   on add, whose HTML may carry an older heading). */
+function glyphRotation(ac) {
+  /* 0.1 deg steps: the browser serialises style.transform to 3
+     decimals, so unrounded headings never compared equal and
+     every glyph was rewritten on every poll. */
+  const t = (typeof ac.track === "number" && isFinite(ac.track)) ? ac.track : 0;
+  return "rotate(" + Math.round(t * 10) / 10 + "deg)";
+}
+function applyRotation(e) {
+  const el = e.marker.getElement();
+  const glyph = el && el.querySelector(".plane-glyph");
+  if (!glyph) return;
+  const rot = glyphRotation(e.ac);
+  if (glyph.style.transform !== rot) glyph.style.transform = rot;
 }
 function refreshIcons() {
   for (const e of entries.values()) {
@@ -1750,6 +1769,7 @@ function refreshIcons() {
     if (k !== e.iconKey) {
       e.iconKey = k; e.marker.setIcon(iconFor(e.ac, opts));
     }
+    applyRotation(e);
   }
 }
 /* Age buckets cross thresholds between polls (and if the merger
@@ -2335,10 +2355,23 @@ function animate(ts) {
   lastFrame = ts;
   if (playback.active) return;
   const now = Date.now();
+  /* Only markers on screen (plus a margin) are eased: the poll's
+     padded bbox keeps ~40% more markers on the layer than are in
+     view. Off-screen ones catch up when they come into view (the
+     >0.5 deg snap below covers long absences, e.g. after a pan). The selected and
+     followed aircraft always animate (cone, centering). */
+  const vb = map.getBounds().pad(0.1);
+  const vS = vb.getSouth(), vN = vb.getNorth(),
+        vW = vb.getWest(), vE = vb.getEast();
+  const off = (lat, lng) => lat < vS || lat > vN || lng < vW || lng > vE;
   for (const e of entries.values()) {
     if (!e.visible) continue;
-    const p = extrapolated(e, now);
     const cur = e.marker.getLatLng();
+    const p = extrapolated(e, now);
+    /* Skip only when both the drawn and the target position are
+       off screen: an aircraft flying into view must still move. */
+    if (off(cur.lat, cur.lng) && off(p[0], p[1]) &&
+        e.ac.hex !== selectedHex && e.ac.hex !== followHex) continue;
     // Smooth toward the target instead of snapping: poll updates and
     // source switches (fresh local vs 30 s snapshot) otherwise make
     // markers jump. Snap only when far off (new/teleported track).
@@ -3635,6 +3668,7 @@ $("lTrailAltColor").addEventListener("change", () => {
 function bindAircraftMarker(entry) {
   /* No Leaflet popup: clicking opens the right-side detail panel. */
   entry.marker.on("click", () => openAircraftDetail(entry.ac));
+  entry.marker.on("add", () => applyRotation(entry));
 }
 
 /* ---------- live aircraft poll ---------- */
@@ -3676,6 +3710,7 @@ async function refreshAircraft() {
       if (k !== e.iconKey) {
         e.iconKey = k; e.marker.setIcon(iconFor(ac, opts));
       }
+      applyRotation(e);
       // No snap here: animate() eases the marker to the new position.
     }
     for (const [hex, e] of entries) {
