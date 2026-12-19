@@ -6,8 +6,9 @@ trading your local feed for the aggregators' combined feeds. This
 package does both halves:
 
 - **ultrafeeder** decodes your RTL-SDR, serves a local tar1090 map,
-  and feeds five networks — adsb.lol, adsb.fi, airplanes.live,
-  FlyItalyADSB, and ADS-B Exchange (ADS-B + MLAT). Feeding is what
+  and feeds eight networks — adsb.lol, adsb.fi, airplanes.live,
+  FlyItalyADSB, ADS-B Exchange, theairtraffic.com, planetrack.ai,
+  and planedata.io (ADS-B + MLAT). Feeding is what
   unlocks their global data. To stop feeding any one network,
   delete its `adsb,...` and `mlat,...` lines from
   `ULTRAFEEDER_CONFIG` in `docker-compose.yml` and restart
@@ -15,7 +16,8 @@ package does both halves:
   `feed.adsbexchange.com` lines (ports 30004 and 31090).
 - **globalmap** merges your local full-rate data with the adsb.fi
   feeder snapshot (every aircraft, 2x/minute) and, if you add a key,
-  FlyItalyADSB's whole-world API, deduplicated by ICAO hex with
+  FlyItalyADSB's API (1000 km around your receiver),
+  deduplicated by ICAO hex with
   freshest-position-wins. Optional extra sources (ADSBHub, adsb.lol,
   airplanes.live) can be switched on in `.env`. Python, stdlib plus
   DuckDB/psycopg for the storage layers below.
@@ -148,9 +150,10 @@ Then open:
   shows local aircraft only. Give it a few minutes after first feed.
 - FlyItalyADSB is optional: get a free key at flyitalyadsb.com, put
   it in `.env` as `FIA_API_KEY`, and `docker compose up -d` again.
-  The whole-world request needs feeder Pro (free once they see your
-  feed) or a paid Pro plan; a plain free key gets a 403 for that
-  radius and the source shows as errored, harmlessly.
+  The request covers 1000 km around `READSB_LAT/LON`, the most
+  feeder API access allows. That needs feeder Pro (free once they
+  see your feed) or a paid Pro plan; a plain free key may get a 403
+  and the source shows as errored, harmlessly.
 - Storage: `docker compose ps` should show questdb and postgis
   healthy within a minute or so of first start (QuestDB is a JVM
   and takes a little while). If postgis is restart-looping, check
@@ -275,7 +278,7 @@ The global map (`:8081`) includes:
 - **Alerts** to a webhook for watched/interesting aircraft nearby
   (off by default; see Alerts below).
 - **Sources:** local receiver, adsb.fi snapshot, FlyItalyADSB
-  whole-world API (with key), plus optional ADSBHub, adsb.lol, and
+  API, 1000 km around the receiver (with key), plus optional ADSBHub, adsb.lol, and
   airplanes.live sources (see Extra sources below), all merged by
   ICAO hex with freshest-position-wins.
 - **Enrichment:** aircraft photo (cached locally, see Photo cache
@@ -1163,7 +1166,7 @@ Notes and caveats:
 | ADSBHub aggregated feed | Continuous SBS (30003-format) TCP stream of all members' data | Real time | Their terms allow publishing/commercial use. Access is IP-whitelisted; you must share at least one station. |
 | adsb.lol API | Feeder key: 7,200 req/day (vs 500 anonymous); feeder re-api has an "all" query (experimental) | Per request | ODbL 1.0: attribution + share-alike for derived databases. |
 | airplanes.live API | Feeder-only API access (point/radius queries) | Per request | Non-commercial; key by approval. |
-| FlyItalyADSB API | Feeders get Pro limits free: whole world in one request, 300 req/min, 10M/month, 90-day tracks | Per request, ~0.8 s freshness | CC BY-SA 4.0, commercial use allowed with attribution + share-alike. ~3,200 direct receivers, but merges ADSBHub/OGN and exchanges data with adsb.lol. |
+| FlyItalyADSB API | Feeders get Pro limits free: up to 1000 km radius per request, 300 req/min, 10M/month, 90-day tracks | Per request, ~0.8 s freshness | CC BY-SA 4.0, commercial use allowed with attribution + share-alike. ~3,200 direct receivers, but merges ADSBHub/OGN and exchanges data with adsb.lol. |
 | Airframes API | Feeder Pro free if a station feeds 20+ days in a rolling 30: 50,000 req/day, 90-day history, WebSocket 2 connections at 20 msg/s (filtered; full firehose is Enterprise). Own stations stream free on any plan. | REST + stream | Datalink only (ACARS/VDL2/HFDL/SATCOM/AIS, 876 active stations). Does **not** ingest ADS-B/UAT — that goes to partner networks. Needs a separate VHF/HF receiver; one RTL-SDR cannot do 1090 MHz and VHF at once. Bulk redistribution/commercial use needs a plan that allows it. |
 
 ### Which network has the most coverage?

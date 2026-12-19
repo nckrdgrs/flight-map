@@ -9,7 +9,7 @@ Sources, merged by ICAO hex with freshest-position-wins:
   local     - your own readsb/tar1090 aircraft.json (full rate, ~1 s)
   adsbhub   - ADSBHub reciprocal SBS stream (ADSBHUB_ENABLE, needs
               account + IP whitelist; see README)
-  flyitaly  - FlyItalyADSB whole-world API (FIA_API_KEY; feeder Pro)
+  flyitaly  - FlyItalyADSB API, 1000 km around receiver (FIA_API_KEY)
   adsblol   - adsb.lol viewport query around receiver (ADSB_LOL_ENABLE)
   airplanes - airplanes.live viewport query (AIRPLANES_LIVE_ENABLE)
   adsbfi    - adsb.fi feeder snapshot, 2x/minute, feeder-IP bound
@@ -78,8 +78,12 @@ ADSBFI_URL = os.environ.get("ADSBFI_SNAPSHOT_URL",
                             "https://opendata.adsb.fi/api/v2/snapshot")
 ADSBFI_POLL_S = _env_float("ADSBFI_POLL_S", 30)
 FIA_KEY = os.environ.get("FIA_API_KEY", "").strip()
-FIA_URL = os.environ.get(
-    "FIA_URL", "https://api.flyitalyadsb.com/v2/lat/0/lon/0/dist/1000")
+# Explicit FIA_URL wins; otherwise the query is centred on the
+# receiver (READSB_LAT/LON) at the feeder API's maximum radius.
+# A lat/0/lon/0 centre is open ocean in the Gulf of Guinea and
+# returns ~nothing.
+FIA_URL = os.environ.get("FIA_URL", "").strip()
+FIA_DIST_KM = 1000  # feeder API access allows up to 1000 km
 FIA_POLL_S = _env_float("FIA_POLL_S", 30)
 EXPIRE_S = _env_float("EXPIRE_S", 90)
 USER_AGENT = "flight-map-merger/2.0 (personal feeder map; +https://github.com/)"
@@ -521,6 +525,40 @@ def normalize(payload, source, received_at):
         yield hex_id, rec
 
 
+# Fields that change during a flight. When a winning record omits
+# one, the previous value is carried forward only while it is
+# recent: an unbounded carry kept e.g. a cleared 7700 squawk, or a
+# stale speed/altitude, from another source alive indefinitely.
+VOLATILE_FIELDS = ("alt_baro", "alt_geom", "gs", "track", "baro_rate",
+                   "squawk")
+VOLATILE_CARRY_S = _env_float("VOLATILE_CARRY_S", 60)
+
+
+def _stamp_fields(rec, keys, ts):
+    """Record when each volatile field in `keys` was last reported."""
+    ft = dict(rec.get("_ft") or {})
+    for k in keys:
+        if k in VOLATILE_FIELDS:
+            ft[k] = ts
+    rec["_ft"] = ft
+
+
+def _carry_forward(rec, old):
+    """Fill fields the new record lacks from the old one; volatile
+    fields only while their last report is within VOLATILE_CARRY_S."""
+    old_ft = old.get("_ft") or {}
+    ft = rec["_ft"]
+    for k, v in old.items():
+        if k in rec:
+            continue
+        if k in VOLATILE_FIELDS:
+            reported = old_ft.get(k, old.get("_pos_time", 0))
+            if rec["_pos_time"] - reported > VOLATILE_CARRY_S:
+                continue
+            ft[k] = reported
+        rec[k] = v
+
+
 def _record_trail(rec):
     pts = trails.setdefault(rec["hex"], [])
     if not pts or rec["_pos_time"] - pts[-1][2] >= 5:
@@ -538,13 +576,16 @@ def merge(records):
             if old is None or rec["_pos_time"] > old["_pos_time"] + 0.5 or (
                     abs(rec["_pos_time"] - old["_pos_time"]) <= 0.5
                     and priority_of(rec["_source"]) > priority_of(old["_source"])):
-                if old:
-                    for k, v in old.items():
-                        rec.setdefault(k, v)
+                _stamp_fields(rec, list(rec), rec["_pos_time"])
                 pend = pending_fields.pop(hex_id, None)
                 if pend:
                     for k, v in pend[1].items():
-                        rec.setdefault(k, v)
+                        if k not in rec:
+                            rec[k] = v
+                            if k in VOLATILE_FIELDS:
+                                rec["_ft"][k] = pend[0]
+                if old:
+                    _carry_forward(rec, old)
                 aircraft[hex_id] = rec
                 _record_trail(rec)
                 accepted.append(rec)
@@ -576,6 +617,7 @@ def merge_partial(hex_id, fields, source, ts):
         old = aircraft.get(hex_id)
         if old is not None:
             old.update(cleaned)
+            _stamp_fields(old, cleaned, ts)
             rec = dict(old)
         else:
             # Timestamped so expire() can drop partials for aircraft
@@ -5780,7 +5822,7 @@ def poller(name, url, interval, headers=None):
                     msg += " (snapshot unlocks once adsb.fi sees your feed" \
                            " from this public IP)"
                 if name == "flyitaly" and exc.code == 403:
-                    msg += " (whole-world radius needs feeder Pro / Pro key)"
+                    msg += " (1000 km radius needs feeder Pro / Pro key)"
                 if name == "airplanes" and exc.code in (401, 403):
                     msg += " (airplanes.live API is feeder-only / approval)"
             with lock:
@@ -5791,6 +5833,19 @@ def poller(name, url, interval, headers=None):
                     "last_ok_at": prev.get("last_ok_at")}
             print("%s poll failed: %s" % (name, msg), flush=True)
         time.sleep(max(1.0, interval - (time.time() - started)))
+
+
+def fia_request_url(lat=None, lon=None):
+    """FlyItalyADSB query URL: FIA_URL if set, else centred on the
+    receiver. None when there is no receiver position."""
+    if FIA_URL:
+        return FIA_URL
+    lat = RECEIVER_LAT if lat is None else lat
+    lon = RECEIVER_LON if lon is None else lon
+    if lat is None or lon is None:
+        return None
+    return "https://api.flyitalyadsb.com/v2/lat/%.4f/lon/%.4f/dist/%d" % (
+        lat, lon, FIA_DIST_KM)
 
 
 def build_point_url(base, lat, lon, nm):
@@ -8193,7 +8248,7 @@ def _source_definitions():
         "adsb.fi from this public IP.")
     add("flyitaly", "FlyItalyADSB", "aggregator", bool(FIA_KEY),
         FIA_POLL_S,
-        "Set FIA_API_KEY in .env (whole-world radius needs "
+        "Set FIA_API_KEY in .env (the 1000 km radius needs "
         "feeder Pro).")
     add("adsblol", "adsb.lol", "aggregator", ADSB_LOL_ENABLE,
         ADSB_LOL_POLL_S,
@@ -9591,11 +9646,19 @@ def main():
         threads.append(threading.Thread(
             target=poller, args=("adsbfi", ADSBFI_URL, ADSBFI_POLL_S),
             daemon=True))
-    if FIA_KEY:
+    fia_url = fia_request_url()
+    if FIA_KEY and fia_url:
         threads.append(threading.Thread(
             target=poller,
-            args=("flyitaly", FIA_URL, FIA_POLL_S, {"X-Api-Key": FIA_KEY}),
+            args=("flyitaly", fia_url, FIA_POLL_S, {"X-Api-Key": FIA_KEY}),
             daemon=True))
+    elif FIA_KEY:
+        with lock:
+            source_status["flyitaly"] = {
+                "ok": False, "count": 0,
+                "error": "READSB_LAT/LON not set for globalmap "
+                         "(or set FIA_URL)",
+                "at": time.time()}
     else:
         print("FIA_API_KEY not set; FlyItalyADSB source disabled", flush=True)
     if ADSBHUB_ENABLE:
