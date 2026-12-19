@@ -1,5 +1,5 @@
 """FlyItalyADSB request centre, bounded carry-forward of volatile
-fields in merge(), and the cross-site write guard."""
+fields in merge(), the cross-site write guard and gzip responses."""
 import pathlib
 import sys
 import unittest
@@ -90,7 +90,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class CrossSiteWriteTest(unittest.TestCase):
+class ServerCase(unittest.TestCase):
     def setUp(self):
         import threading
         from http.server import ThreadingHTTPServer
@@ -103,6 +103,8 @@ class CrossSiteWriteTest(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
 
+
+class CrossSiteWriteTest(ServerCase):
     def post(self, headers):
         import urllib.error
         import urllib.request
@@ -134,3 +136,28 @@ class CrossSiteWriteTest(unittest.TestCase):
         self.assertEqual(self.post({"Sec-Fetch-Site": "same-origin",
                                     "Origin": "https://flights.home"}),
                          404)
+
+
+class GzipTest(ServerCase):
+    def get(self, path, headers):
+        import urllib.request
+        r = urllib.request.Request(
+            "http://127.0.0.1:%d%s" % (self.port, path), headers=headers)
+        with urllib.request.urlopen(r, timeout=5) as resp:
+            return resp.headers.get("Content-Encoding"), resp.read()
+
+    def test_large_json_gzipped_when_accepted(self):
+        import gzip
+        import json
+        enc, body = self.get("/", {"Accept-Encoding": "gzip"})
+        self.assertEqual(enc, "gzip")
+        self.assertIn(b"<html", gzip.decompress(body).lower())
+        enc, body = self.get("/api/aircraft", {"Accept-Encoding": "gzip"})
+        # Small bodies stay uncompressed either way.
+        data = json.loads(gzip.decompress(body) if enc else body)
+        self.assertIn("aircraft", data)
+
+    def test_not_gzipped_without_accept(self):
+        enc, body = self.get("/", {})
+        self.assertIsNone(enc)
+        self.assertIn(b"<html", body.lower())

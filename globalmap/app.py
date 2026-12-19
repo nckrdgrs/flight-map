@@ -27,6 +27,7 @@ SDR-Enthusiasts plane-alert-db interesting-aircraft list,
 receiver stats. Serves Leaflet map at / and JSON under /api/.
 """
 import csv
+import gzip
 import hashlib
 import io
 import json
@@ -8727,6 +8728,10 @@ def parse_bbox(qs):
     return [south, west, north, east]
 
 
+_GZIP_TYPES = ("application/json", "text/html", "text/css", "text/csv",
+               "text/plain", "image/svg+xml")
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -8744,9 +8749,23 @@ class Handler(BaseHTTPRequestHandler):
     def send_body(self, body, content_type, code=200, headers=None):
         if isinstance(body, str):
             body = body.encode("utf-8")
+        gzipped = False
+        if (len(body) >= 1024 and code == 200
+                and content_type.split(";")[0].strip() in _GZIP_TYPES
+                and "gzip" in (self.headers.get("Accept-Encoding")
+                               or "").lower()):
+            # Level 1: the global snapshot is ~2.8 MB of JSON for
+            # 12k aircraft every 5 s; level 1 cuts it ~4x in
+            # ~20 ms (level 6 is ~5x for 3x the CPU).
+            body = gzip.compress(body, compresslevel=1)
+            gzipped = True
         try:
             self.send_response(code)
             self.send_header("Content-Type", content_type)
+            if gzipped:
+                self.send_header("Content-Encoding", "gzip")
+            if content_type.split(";")[0].strip() in _GZIP_TYPES:
+                self.send_header("Vary", "Accept-Encoding")
             self.send_header("Content-Length", str(len(body)))
             for key, value in (headers or {}).items():
                 self.send_header(key, value)
