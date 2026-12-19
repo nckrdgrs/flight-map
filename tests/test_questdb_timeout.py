@@ -1,6 +1,7 @@
 import io, os, sys, time, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "globalmap"))
 import app, storage
+import httpapi
 import historydb, hotcold, stores
 
 
@@ -69,7 +70,7 @@ class CircuitBreakerTest(unittest.TestCase):
 
 class BrokenPipeTest(unittest.TestCase):
     def _handler(self, wfile):
-        h = app.Handler.__new__(app.Handler)
+        h = httpapi.Handler.__new__(httpapi.Handler)
         h.wfile = wfile
         h.close_connection = False
         h._headers_buffer = []

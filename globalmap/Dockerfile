@@ -33,9 +33,10 @@ RUN pip install --no-cache-dir --root-user-action=ignore \
 # --chmod so the non-root user can read the files regardless of the
 # permissions they had in the build context / zip.
 # Every module (app.py plus the modules it is split into) and the
-# historydb package; a glob, so a new module cannot be missed.
+# historydb and httpapi packages; globs, so a new module cannot be missed.
 COPY --chmod=0644 *.py index.html style.css ./
 COPY --chmod=0644 historydb/*.py ./historydb/
+COPY --chmod=0644 httpapi/*.py ./httpapi/
 # Bundled per-type icon pack (user overrides live in /data/icons
 # and win over these; see README "Custom plane icons").
 COPY --chmod=0644 assets/iconpack/ ./assets/iconpack/

@@ -11,6 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "globalmap"))
 import app  # noqa: E402
+import httpapi  # noqa: E402
 import trail  # noqa: E402
 import historydb  # noqa: E402
 import config  # noqa: E402
@@ -278,7 +279,7 @@ class TrailAuditRegressionTest(unittest.TestCase):
         now = time.time()
         airspace.trails["~abc12"] = [[40.0, -74.0, now - 60],
                                 [40.1, -73.9, now - 30]]
-        server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), httpapi.Handler)
         thread = threading.Thread(target=server.serve_forever,
                                   daemon=True)
         thread.start()

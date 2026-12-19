@@ -1230,7 +1230,7 @@ docker-compose.yml      ultrafeeder + globalmap + questdb + postgis,
                         plus optional profile services (adsbhub,
                         uat978, airframes, piaware, fr24)
 .env.example            copy to .env and fill in
-globalmap/app.py        HTTP API server + main() wiring
+globalmap/app.py        wiring + main(): singletons, threads, server
 globalmap/config.py     all settings, read once from the environment
 globalmap/airspace.py   shared live state: aircraft, trails, lock
 globalmap/net.py        outbound HTTP + small TTL cache
@@ -1257,6 +1257,8 @@ globalmap/trail.py      selected-trail backfill + GPX/KML/CSV export
 globalmap/photos.py     Planespotters thumbnail cache
 globalmap/wikipedia.py  Wikipedia image fallback
 globalmap/enrichment.py parsers for external lookups
+globalmap/httpapi/      HTTP API: core.py (Handler, route tables) +
+                        static/live/history/exports/settings/lookups
 globalmap/storage.py    QuestDB/Parquet-DuckDB/PostGIS storage layers
 globalmap/index.html    Leaflet map (tiles/CDN loaded by the browser)
 globalmap/style.css     all map styling (linked from index.html)

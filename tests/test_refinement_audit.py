@@ -10,6 +10,7 @@ import unittest
 ROOT = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "globalmap"))
 import app  # noqa: E402
+import httpapi  # noqa: E402
 import enrichment  # noqa: E402
 import stores  # noqa: E402
 import hotcold  # noqa: E402
@@ -217,7 +218,7 @@ class BackendAuditTest(unittest.TestCase):
 
     def test_csv_safe_leading_space_formula(self):
         self.assertEqual(
-            app.Handler._csv_safe({"flight": " =2+5"})["flight"],
+            httpapi.Handler._csv_safe({"flight": " =2+5"})["flight"],
             "' =2+5")
 
     def test_xml_escape_strips_control(self):

@@ -6,6 +6,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "globalmap"))
 import app  # noqa: E402
+import httpapi  # noqa: E402
+import storage  # noqa: E402
 import enrichment  # noqa: E402
 import photos  # noqa: E402
 import stores  # noqa: E402
@@ -196,7 +198,7 @@ class AlertTest(unittest.TestCase):
         old = config.ALERT_WEBHOOK_URL
         config.ALERT_WEBHOOK_URL = ""
         try:
-            features = app.config_payload()["features"]
+            features = httpapi.live.config_payload()["features"]
         finally:
             config.ALERT_WEBHOOK_URL = old
         self.assertTrue(features["alerts"])
@@ -289,11 +291,11 @@ class HistoryTest(unittest.TestCase):
                 airspace.aircraft.clear(); airspace.aircraft.update(saved)
 
     def test_bbox_normalizes_past_antimeridian(self):
-        bbox = app.parse_bbox({"bbox": ["-10,150,10,210"]})
+        bbox = httpapi.common.parse_bbox({"bbox": ["-10,150,10,210"]})
         self.assertTrue(geo.in_bbox(0, -170, bbox))
         self.assertTrue(geo.in_bbox(0, 170, bbox))
         self.assertFalse(geo.in_bbox(0, 0, bbox))
-        world = app.parse_bbox({"bbox": ["-90,-200,90,200"]})
+        world = httpapi.common.parse_bbox({"bbox": ["-90,-200,90,200"]})
         self.assertTrue(geo.in_bbox(0, -179, world))
 
     def test_disabled_and_unwritable(self):
@@ -693,7 +695,7 @@ class PhotoImageHttpTest(unittest.TestCase):
                 "credit": "Planespotters.net"},
             image_fetcher=lambda url: (b"\xff\xd8img", "image/jpeg", "jpg"))
         photos.photo_cache.get("abc123", now=1000)
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), httpapi.Handler)
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever,
                                        daemon=True)
@@ -865,8 +867,8 @@ class MalformedUpstreamTest(unittest.TestCase):
 
     def test_parse_bbox_rejects_nonfinite(self):
         with self.assertRaises(ValueError):
-            app.parse_bbox({"bbox": ["nan,0,1,2"]})
-        self.assertEqual(app.parse_bbox({"bbox": ["-10,170,10,-170"]}),
+            httpapi.common.parse_bbox({"bbox": ["nan,0,1,2"]})
+        self.assertEqual(httpapi.common.parse_bbox({"bbox": ["-10,170,10,-170"]}),
                          [-10.0, 170.0, 10.0, -170.0])
 
     def test_download_image_rejects_non_http_schemes(self):
@@ -995,7 +997,7 @@ class StorageAuditRegressionTest(unittest.TestCase):
     """2026-12-16 storage/iconpack audit fixes."""
 
     def test_flagged_hexes_wiring(self):
-        cfg = app._storage.StorageConfig(
+        cfg = storage.StorageConfig(
             cold_flagged_hexes=("ABC123", "~def456"))
         flagged = stores._flagged_hexes(cfg)
         self.assertIn("abc123", flagged)
@@ -1004,7 +1006,7 @@ class StorageAuditRegressionTest(unittest.TestCase):
     def test_routed_points_fallback_on_questdb_error(self):
         old_cfg = stores.storage_cfg
         try:
-            stores.storage_cfg = app._storage.StorageConfig(
+            stores.storage_cfg = storage.StorageConfig(
                 questdb_enable=True, cold_enable=True,
                 storage_reads=True,
                 questdb_http_addr="127.0.0.1:1",

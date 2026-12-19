@@ -11,6 +11,7 @@ import xml.etree.ElementTree as ET
 sys.path.insert(
     0, os.path.join(os.path.dirname(__file__), "..", "globalmap"))
 import app  # noqa: E402
+import httpapi  # noqa: E402
 import airports  # noqa: E402
 import config  # noqa: E402
 
@@ -88,29 +89,29 @@ class ParseTests(unittest.TestCase):
         dockerfile = (ROOT / "globalmap" / "Dockerfile").read_text()
         self.assertIn("COPY --chmod=0644 assets/heliport.svg",
                       dockerfile)
-        self.assertEqual(app.HELIPORT_ICON_FALLBACK.decode().strip(),
+        self.assertEqual(httpapi.static.HELIPORT_ICON_FALLBACK.decode().strip(),
                          text.strip())
-        orig = app.HELIPORT_ICON
+        orig = httpapi.static.HELIPORT_ICON
         try:
-            app.HELIPORT_ICON = ROOT / "globalmap" / "assets" / "nope.svg"
-            self.assertEqual(app.heliport_icon_bytes(),
-                             app.HELIPORT_ICON_FALLBACK)
+            httpapi.static.HELIPORT_ICON = ROOT / "globalmap" / "assets" / "nope.svg"
+            self.assertEqual(httpapi.static.heliport_icon_bytes(),
+                             httpapi.static.HELIPORT_ICON_FALLBACK)
         finally:
-            app.HELIPORT_ICON = orig
+            httpapi.static.HELIPORT_ICON = orig
 
     def test_icon_fallback_when_file_unreadable(self):
         # Embedded fallback matches the bundled file and is
         # served instead of raising when the file cannot be read.
         path = ROOT / "globalmap" / "assets" / "airport.svg"
-        self.assertEqual(app.AIRPORT_ICON_FALLBACK.decode().strip(),
+        self.assertEqual(httpapi.static.AIRPORT_ICON_FALLBACK.decode().strip(),
                          path.read_text().strip())
-        orig = app.AIRPORT_ICON
+        orig = httpapi.static.AIRPORT_ICON
         try:
-            app.AIRPORT_ICON = ROOT / "globalmap" / "assets" / "nope.svg"
-            self.assertEqual(app.airport_icon_bytes(),
-                             app.AIRPORT_ICON_FALLBACK)
+            httpapi.static.AIRPORT_ICON = ROOT / "globalmap" / "assets" / "nope.svg"
+            self.assertEqual(httpapi.static.airport_icon_bytes(),
+                             httpapi.static.AIRPORT_ICON_FALLBACK)
         finally:
-            app.AIRPORT_ICON = orig
+            httpapi.static.AIRPORT_ICON = orig
 
 
 class DBTests(unittest.TestCase):
@@ -328,11 +329,11 @@ class AuditRegressionTests(unittest.TestCase):
         # parse_qs drops blank values; types= (no types checked /
         # empty zoom intersection) used to become "all types".
         self.db._apply(airports.parse_airports_csv(CSV), 123.0)
-        qs = app._parse_query(
+        qs = httpapi.common._parse_query(
             "bbox=39,-75,41,-73&types=&limit=1000")
         self.assertEqual(qs["types"], [""])
 
-        class Stub(app.Handler):
+        class Stub(httpapi.Handler):
             def __init__(self):
                 self.out = None
 
@@ -351,10 +352,10 @@ class AuditRegressionTests(unittest.TestCase):
             # bbox= is malformed, not whole-world.
             with self.assertRaises(ValueError):
                 h.handle_airports(
-                    app._parse_query("bbox=&types=heliport"))
+                    httpapi.common._parse_query("bbox=&types=heliport"))
             # Inverted latitude is malformed, not silently empty.
             with self.assertRaises(ValueError):
-                app.parse_bbox({"bbox": ["41,-75,39,-73"]})
+                httpapi.common.parse_bbox({"bbox": ["41,-75,39,-73"]})
         finally:
             airports.airports_db = orig
 

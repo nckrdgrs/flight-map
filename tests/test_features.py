@@ -8,6 +8,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "globalmap"))
 import app  # noqa: E402
+import httpapi  # noqa: E402
+import urllib.request  # noqa: E402
 import wikipedia  # noqa: E402
 import stores  # noqa: E402
 import analysis  # noqa: E402
@@ -379,7 +381,7 @@ class AuditFixesTest(unittest.TestCase):
         self.assertIsNone(out[1]["lat"])
 
     def test_csv_formula_cells_prefixed(self):
-        row = app.Handler._csv_safe(
+        row = httpapi.Handler._csv_safe(
             {"flight": "=2+5", "r": "@SUM(1)", "t": "B738", "gs": 250})
         self.assertEqual(row["flight"], "'=2+5")
         self.assertEqual(row["r"], "'@SUM(1)")
@@ -419,7 +421,7 @@ class AuditFixesTest(unittest.TestCase):
         old_file, old_ui = config.WATCHLIST_FILE, watchlists._watchlists
         config.WATCHLIST_FILE = os.path.join(self.tmp.name, "wl.json")
         watchlists._watchlists = watchlists._default_watchlist_state()
-        server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), httpapi.Handler)
         port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
@@ -728,14 +730,14 @@ class Audit20261216Tests(unittest.TestCase):
                 return self
             def __exit__(self, *a):
                 pass
-        saved = app.urllib.request.urlopen
-        app.urllib.request.urlopen = lambda req, timeout=None: FakeResp()
+        saved = urllib.request.urlopen
+        urllib.request.urlopen = lambda req, timeout=None: FakeResp()
         try:
             with self.assertRaises(ValueError):
                 net.fetch_text("https://example.com/x",
                                max_bytes=100000)
         finally:
-            app.urllib.request.urlopen = saved
+            urllib.request.urlopen = saved
 
     def test_interesting_webhook_plane_alert_only_opt_in(self):
         with tempfile.TemporaryDirectory() as td:

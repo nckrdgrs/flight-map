@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 ROOT = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "globalmap"))
 import app  # noqa: E402
+import httpapi  # noqa: E402
 import enrichment  # noqa: E402
 import stores  # noqa: E402
 import analysis  # noqa: E402
@@ -198,7 +199,7 @@ class DetailDepthTest(TuningIsolation):
 
     def test_detail_endpoint(self):
         historydb.history = self.make_history()
-        h = object.__new__(app.Handler)
+        h = object.__new__(httpapi.Handler)
         sent = []
         h.send_json = lambda obj, code=200: sent.append((obj, code))
         h.route("/api/detail/abc123", {})
@@ -346,7 +347,7 @@ class AlertTuningTest(TuningIsolation):
             "ntfy", alert)["title"])
 
     def test_alert_tuning_endpoint(self):
-        h = object.__new__(app.Handler)
+        h = object.__new__(httpapi.Handler)
         sent = []
         h.send_json = lambda obj, code=200: sent.append((obj, code))
         h.route("/api/alert-tuning", {})
@@ -495,7 +496,7 @@ class GeofencePolishTest(TuningIsolation):
         self.assertEqual([e["geofence_id"] for e in events], [3])
 
     def test_geofence_write_rejects_unknown_class_flag(self):
-        h = object.__new__(app.Handler)
+        h = object.__new__(httpapi.Handler)
         sent = []
         h.send_json = lambda obj, code=200: sent.append((obj, code))
         h.handle_geofence_write(

@@ -1,0 +1,128 @@
+"""Index page, stylesheet and icons (bundled/custom aircraft
+SVGs, the airport/heliport glyphs, the /api/icons manifest)."""
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+import icons
+
+
+# ---------------------------------------------------------------- HTTP
+# globalmap/ (this package's parent): index.html, style.css and
+# assets/ sit beside app.py, as before the move into server/.
+APP_DIR = Path(__file__).parent.parent
+INDEX = APP_DIR / "index.html"
+
+
+STYLE = APP_DIR / "style.css"
+
+
+AIRPORT_ICON = APP_DIR / "assets" / "airport.svg"
+
+
+# Embedded copy of assets/airport.svg: if the bundled file is
+# unreadable in the image (directory-mode slip, 2026-12-18),
+# serve this instead of 502ing the airport layer.
+AIRPORT_ICON_FALLBACK = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="currentColor" role="img" aria-label="Airport">
+  <title>Airport</title>
+  <!-- Crossed runways as filled rectangles with square ends:
+       diagonal 03/21 and horizontal 07/25. -->
+  <path d="M8.2 52.2 L13.8 57.8 L57.8 11.8 L52.2 6.2 Z"/>
+  <rect x="5" y="36" width="54" height="8"/>
+  <!-- Small control tower in the upper-left quadrant. -->
+  <path d="M15 7h13l-2.2 6H17.2z"/>
+  <path d="M19.6 13h3.8l1.1 13h-6z"/>
+  <path d="M15.5 26h12v4h-12z"/>
+</svg>""".encode()
+
+
+HELIPORT_ICON = APP_DIR / "assets" / "heliport.svg"
+
+
+# Embedded copy of assets/heliport.svg, same fallback rationale.
+HELIPORT_ICON_FALLBACK = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="currentColor" role="img" aria-label="Heliport">
+  <title>Heliport</title>
+  <!-- Square helipad outline with square corners, matching the
+       airport icon's rectangular geometry. -->
+  <path fill-rule="evenodd" d="M6 6h52v52H6zM13 13v38h38V13z"/>
+  <!-- Helipad H marking as filled rectangles. -->
+  <rect x="20" y="19" width="7" height="26"/>
+  <rect x="37" y="19" width="7" height="26"/>
+  <rect x="20" y="28.5" width="24" height="7"/>
+</svg>""".encode()
+
+
+_icon_warned = set()
+
+
+def _icon_bytes(path, fallback):
+    try:
+        return path.read_bytes()
+    except OSError as exc:
+        if path.name not in _icon_warned:
+            _icon_warned.add(path.name)
+            print("%s unreadable (%s); serving embedded "
+                  "fallback" % (path.name, exc), flush=True)
+        return fallback
+
+
+def airport_icon_bytes():
+    return _icon_bytes(AIRPORT_ICON, AIRPORT_ICON_FALLBACK)
+
+
+def heliport_icon_bytes():
+    return _icon_bytes(HELIPORT_ICON, HELIPORT_ICON_FALLBACK)
+
+
+class StaticRoutes:
+    """Static routes, mixed into server.core.Handler
+    (handlers take (self, path, qs) for GET/DELETE and
+    (self, path, body) for POST/PUT; see Handler.dispatch)."""
+
+    def get_index(self, path, qs):
+        # GET / or /index.html
+        self.send_body(INDEX.read_bytes(), "text/html; charset=utf-8")
+
+    def get_style_css(self, path, qs):
+        # GET /style.css
+        # no-cache: index.html is served uncached, so a
+        # rebuild's new HTML must not pair with up to an
+        # hour of stale CSS from the same URL.
+        self.send_body(STYLE.read_bytes(),
+                       "text/css; charset=utf-8", 200,
+                       {"Cache-Control": "no-cache"})
+
+    def get_runway_icon(self, path, qs):
+        # GET /airport.svg or /heliport.svg
+        self.send_body(airport_icon_bytes()
+                       if path == "/airport.svg"
+                       else heliport_icon_bytes(),
+                       "image/svg+xml", 200,
+                       {"Cache-Control": "public, max-age=3600",
+                        "Content-Security-Policy":
+                            "default-src 'none'; sandbox",
+                        "X-Content-Type-Options": "nosniff"})
+
+    def get_icons(self, path, qs):
+        # GET /api/icons
+        self.send_json(icons.icons_manifest())
+
+    def get_icon_svg(self, path, qs):
+        # GET path.startswith("/icons/") and path.endswith(".svg")
+        self.handle_icon(path)
+
+    def handle_icon(self, path):
+        name = urllib.parse.unquote(path[len("/icons/"):-len(".svg")])
+        file_path = icons.resolve_icon(name)
+        if not file_path:
+            self.send_body("not found", "text/plain", 404)
+            return
+        with open(file_path, "rb") as fh:
+            body = fh.read()
+        # User SVGs are untrusted: never let a direct navigation
+        # to /icons/x.svg run script in this origin.
+        self.send_body(body, "image/svg+xml", 200,
+                       {"Cache-Control": "public, max-age=3600",
+                        "Content-Security-Policy": "default-src 'none'; sandbox",
+                        "X-Content-Type-Options": "nosniff"})

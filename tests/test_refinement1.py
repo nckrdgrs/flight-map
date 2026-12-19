@@ -9,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "globalmap"))
 import app  # noqa: E402
+import httpapi  # noqa: E402
 import stores  # noqa: E402
 import hotcold  # noqa: E402
 import feedhealth  # noqa: E402
@@ -361,7 +362,7 @@ class HandlerTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def handler(self):
-        h = object.__new__(app.Handler)
+        h = object.__new__(httpapi.Handler)
         h.sent = []
         h.send_json = lambda obj, code=200: h.sent.append((obj, code))
         h.send_body = lambda body, ctype, code=200, headers=None: \
