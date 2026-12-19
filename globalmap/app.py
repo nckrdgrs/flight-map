@@ -8764,6 +8764,28 @@ class Handler(BaseHTTPRequestHandler):
     def send_json(self, obj, code=200):
         self.send_body(json.dumps(obj), "application/json", code)
 
+    def reject_cross_site(self):
+        """Refuse writes a browser sent on behalf of another site.
+
+        No login: any client on the network can still write. This
+        only stops a web page from some other origin, open in a
+        browser that can reach this server, from silently changing
+        watchlists/geofences/tuning (the body is parsed as JSON
+        whatever its Content-Type, so a cross-site "simple" POST
+        would otherwise work). Non-browser clients send neither
+        header and are allowed."""
+        site = (self.headers.get("Sec-Fetch-Site") or "").lower()
+        if site:
+            blocked = site not in ("same-origin", "none")
+        else:
+            origin = self.headers.get("Origin")
+            blocked = bool(origin) and (
+                urlparse(origin).netloc.lower()
+                != (self.headers.get("Host") or "").lower())
+        if blocked:
+            self.send_json({"error": "cross-site write refused"}, 403)
+        return blocked
+
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
@@ -9124,6 +9146,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_body("not found", "text/plain", 404)
 
     def do_POST(self):
+        if self.reject_cross_site():
+            return
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         try:
@@ -9181,6 +9205,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_body("not found", "text/plain", 404)
 
     def do_PUT(self):
+        if self.reject_cross_site():
+            return
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         try:
@@ -9411,6 +9437,8 @@ class Handler(BaseHTTPRequestHandler):
                         "geofences": _fences_public(fences)})
 
     def do_DELETE(self):
+        if self.reject_cross_site():
+            return
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         qs = parse_qs(parsed.query)

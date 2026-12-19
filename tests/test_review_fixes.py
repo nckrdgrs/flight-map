@@ -1,5 +1,5 @@
-"""FlyItalyADSB request centre and bounded carry-forward of
-volatile fields in merge()."""
+"""FlyItalyADSB request centre, bounded carry-forward of volatile
+fields in merge(), and the cross-site write guard."""
 import pathlib
 import sys
 import unittest
@@ -88,3 +88,49 @@ class CarryForwardTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CrossSiteWriteTest(unittest.TestCase):
+    def setUp(self):
+        import threading
+        from http.server import ThreadingHTTPServer
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever,
+                         daemon=True).start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def post(self, headers):
+        import urllib.error
+        import urllib.request
+        # Unknown path: an allowed write reaches routing (404); a
+        # refused one stops at the guard (403). Nothing is changed.
+        r = urllib.request.Request(
+            "http://127.0.0.1:%d/api/nope" % self.port, data=b"{}",
+            method="POST", headers=headers)
+        try:
+            with urllib.request.urlopen(r, timeout=5) as resp:
+                return resp.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    def test_plain_client_allowed(self):
+        self.assertEqual(self.post({}), 404)
+
+    def test_same_origin_browser_allowed(self):
+        self.assertEqual(self.post({"Sec-Fetch-Site": "same-origin"}), 404)
+        host = "127.0.0.1:%d" % self.port
+        self.assertEqual(self.post({"Origin": "http://" + host}), 404)
+
+    def test_cross_site_refused(self):
+        self.assertEqual(self.post({"Sec-Fetch-Site": "cross-site"}), 403)
+        self.assertEqual(self.post({"Origin": "http://evil.example"}), 403)
+
+    def test_reverse_proxy_same_origin_allowed(self):
+        # Proxy rewrote Host; browser still says same-origin.
+        self.assertEqual(self.post({"Sec-Fetch-Site": "same-origin",
+                                    "Origin": "https://flights.home"}),
+                         404)
