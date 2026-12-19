@@ -2710,11 +2710,12 @@ function animate(ts) {
       const dx = pt.x - size.x / 2, dy = pt.y - size.y / 2;
       if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
         const alpha = 1 - Math.exp(-interval / 350);
-        /* panBy(animate:false) is synchronous: suppressMove
-           covers its movestart. Opening a time window here
-           swallowed real wheel-zoom/keyboard-pan exits.
-           followCenteringMove lets programmaticMove tell this
-           moveend apart from its own move's end. */
+        /* panBy(animate:false) is synchronous: followCenteringMove
+           marks its movestart as follow's own (the exit handlers
+           skip it) and lets programmaticMove tell this moveend
+           apart from its own move's end; suppressMove keeps it out
+           of the saved view. Opening a time window here instead
+           swallowed real wheel-zoom/keyboard-pan exits. */
         suppressMove = true;
         followCenteringMove = true;
         try { map.panBy([dx * alpha, dy * alpha], {animate: false}); }
@@ -2751,34 +2752,52 @@ function programmaticMove(fn, ms) {
   const windowMs = ms || 900;
   followProgrammaticUntil = Date.now() + windowMs;
   suppressMove = true;
-  let closed = false;
-  const onZoomEnd = () => {
-    if (followCenteringMove) return;
-    map.off("zoomend", onZoomEnd);
-    if (seq === programmaticMoveSeq) followProgrammaticUntil = 0;
-  };
-  const onMoveEnd = () => {
-    if (followCenteringMove) return;
+  /* End events count only after this move's own movestart/
+     zoomstart. A move that interrupts one still animating (search-
+     follow: setFollow's panTo, then setView) first receives the
+     interrupted animation's moveend, synchronously inside fn();
+     taking that as our end closed the window before Leaflet began
+     the zoom animation on the next frame, so its zoomstart read as
+     a manual zoom and exited follow at once. An end seen before
+     any start is held; if the move still has not started by the
+     next frame, it was a no-op (e.g. panTo the current centre),
+     and the window closes then. */
+  let closed = false, started = false, earlyEnd = false;
+  const onStart = () => { if (!followCenteringMove) started = true; };
+  const detach = () => {
+    map.off("movestart", onStart);
+    map.off("zoomstart", onStart);
     map.off("moveend", onMoveEnd);
     map.off("zoomend", onZoomEnd);
+  };
+  const finish = () => {
+    detach();
     if (seq === programmaticMoveSeq && !closed) {
       closed = true;
       followProgrammaticUntil = 0;
       suppressMove = false;
     }
   };
+  function onZoomEnd() {
+    if (followCenteringMove) return;
+    if (!started) { earlyEnd = true; return; }
+    map.off("zoomend", onZoomEnd);
+    if (seq === programmaticMoveSeq) followProgrammaticUntil = 0;
+  }
+  function onMoveEnd() {
+    if (followCenteringMove) return;
+    if (!started) { earlyEnd = true; return; }
+    finish();
+  }
+  map.on("movestart", onStart);
+  map.on("zoomstart", onStart);
   map.on("zoomend", onZoomEnd);
   map.on("moveend", onMoveEnd);
   try { fn(); } finally {
-    setTimeout(() => {
-      map.off("moveend", onMoveEnd);
-      map.off("zoomend", onZoomEnd);
-      if (seq === programmaticMoveSeq && !closed) {
-        closed = true;
-        followProgrammaticUntil = 0;
-        suppressMove = false;
-      }
-    }, windowMs);
+    requestAnimationFrame(() => {
+      if (!started && earlyEnd) finish();
+    });
+    setTimeout(finish, windowMs);
   }
 }
 function followFrameOn() {
@@ -2875,13 +2894,19 @@ $("stopFollow").addEventListener("click", () => setFollow(null));
    button clearing immediately (syncFollowUI). movestart covers
    drag and keyboard pan; zoomstart covers wheel/pinch/buttons/
    double-click/box zoom. Our own moves are inside the
-   programmatic window and ignored. */
+   programmatic window and ignored.
+   Follow's own centering (animate() panBy) fires movestart too and
+   is not a manual move: without the followCenteringMove check,
+   follow ended the first time the aircraft drifted 2 px off
+   centre. */
 map.on("dragstart", exitFollow);
 map.on("movestart", () => {
-  if (followHex && Date.now() > followProgrammaticUntil) exitFollow();
+  if (followHex && !followCenteringMove &&
+      Date.now() > followProgrammaticUntil) exitFollow();
 });
 map.on("zoomstart", () => {
-  if (followHex && Date.now() > followProgrammaticUntil) exitFollow();
+  if (followHex && !followCenteringMove &&
+      Date.now() > followProgrammaticUntil) exitFollow();
 });
 /* A resize-extended window (syncRightDock / window resize) has no
    programmaticMove listener to close it: the resize's own

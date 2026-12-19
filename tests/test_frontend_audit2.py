@@ -122,10 +122,14 @@ const map = {
 const fire = ev => { for (const fn of [...(handlers[ev] || [])]) fn(); };
 const timers = [];
 const setTimeout = (fn, ms) => { timers.push({fn, ms}); return timers.length; };
+let frames = [];
+const requestAnimationFrame = fn => { frames.push(fn); };
+const nextFrame = () => { const f = frames; frames = []; f.forEach(fn => fn()); };
 """ + extract_function("programmaticMove") + r"""
 programmaticMove(() => {}, 1600);
 assert(suppressMove && followProgrammaticUntil > Date.now(),
   "window open during move");
+fire("zoomstart"); fire("movestart");
 fire("zoomend");
 assert(followProgrammaticUntil === 0, "zoomend closes follow window");
 assert(suppressMove, "suppress kept until moveend save check");
@@ -133,7 +137,7 @@ fire("moveend");
 assert(!suppressMove, "moveend clears suppression");
 
 /* follow-centering panBy moveend must not close the window */
-programmaticMove(() => {}, 900);
+programmaticMove(() => fire("movestart"), 900);
 followCenteringMove = true; fire("moveend");
 assert(suppressMove && followProgrammaticUntil > Date.now(),
   "centering moveend ignored");
@@ -153,11 +157,46 @@ assert(!suppressMove && followProgrammaticUntil === 0,
 
 /* timer after moveend must not clobber a later suppression */
 programmaticMove(() => {}, 700);
-fire("moveend");
+fire("movestart"); fire("moveend");
 suppressMove = true;
 timers[timers.length - 1].fn();
 assert(suppressMove, "post-moveend timer is a no-op");
+
+/* search-follow: the new move interrupts a running pan, whose
+   moveend fires synchronously inside fn(); Leaflet starts the
+   zoom animation on the next frame. The window must survive
+   until the zoom's own end. */
+suppressMove = false;
+programmaticMove(() => fire("moveend"), 900);
+assert(suppressMove && followProgrammaticUntil > Date.now(),
+  "interrupted animation's moveend does not close the window");
+fire("zoomstart"); fire("movestart");
+nextFrame();
+assert(followProgrammaticUntil > Date.now(),
+  "window still open when the zoom animation starts");
+fire("zoomend");
+assert(followProgrammaticUntil === 0, "zoomend closes window");
+fire("moveend");
+assert(!suppressMove, "moveend clears suppression");
+
+/* a no-op move (panTo the current centre: moveend, no start)
+   closes on the next frame, not after the fallback timer */
+programmaticMove(() => fire("moveend"), 900);
+assert(suppressMove, "held until the next frame");
+nextFrame();
+assert(!suppressMove && followProgrammaticUntil === 0,
+  "no-op move closes on the next frame");
 """)
+
+    def test_follow_centering_is_not_a_manual_move(self):
+        # animate()'s centering panBy fires movestart; the exit
+        # handlers must skip it or follow ends at the first 2 px
+        # of drift.
+        for ev in ("movestart", "zoomstart"):
+            self.assertIn('map.on("%s", () => {\n'
+                          '  if (followHex && !followCenteringMove &&\n'
+                          '      Date.now() > followProgrammaticUntil) '
+                          'exitFollow();' % ev, HTML, ev)
 
     def test_resize_window_closes_on_moveend(self):  # 19
         self.assertIn('map.on("moveend", () => {\n'
