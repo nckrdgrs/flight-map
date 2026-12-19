@@ -169,14 +169,6 @@ details.cat-dragging { opacity: .45; }
    drawAircraftItem / drawAirportCanvas), not styled here. */
 .pa-text { color: #f5b301; font-weight: 600; }
 .mil-text { color: #e040fb; }
-.cluster-badge {
-  width: 34px; height: 34px; border-radius: 50%; cursor: pointer;
-  background: rgba(21,101,192,.88); color: #fff; font-weight: 800;
-  font-size: 12px; line-height: 34px; text-align: center;
-  border: 2px solid rgba(255,255,255,.85);
-  box-shadow: 0 1px 6px rgba(0,0,0,.55);
-}
-.cluster-icon { background: transparent; border: 0; }
 .trail-scrub-tip {
   background: rgba(18,22,28,.94); color: #e8eaed; border: 1px solid #333a44;
   box-shadow: 0 2px 8px rgba(0,0,0,.5); font-size: 12px; white-space: nowrap;

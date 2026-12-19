@@ -1061,12 +1061,32 @@ function restoreState() {
    pointer events, so hover/click still work. */
 map.createPane("airports");
 map.getPane("airports").style.zIndex = 350;
+/* Canvas line layers (all-aircraft trails, corridors, the selected
+   trail's coloured segments) share a pane that ignores the mouse:
+   a Leaflet canvas takes every mouse event over the whole map, so
+   stacked canvases blocked each other (trails on top of METAR
+   killed METAR hover/click, depending on which was enabled first).
+   Corridor tooltips go through installCanvasHits; the selected
+   trail keeps its invisible SVG hover line (SVG always stacks above
+   canvas). Below the overlay pane (400: geofences, cone), as SVG
+   sat above canvas before. */
+map.createPane("trails");
+map.getPane("trails").style.zIndex = 390;
+map.getPane("trails").style.pointerEvents = "none";
+const corridorRenderer = L.canvas({pane: "trails", padding: 0.3});
+const trailRenderer = L.canvas({pane: "trails", padding: 0.3});
+const selectedTrailRenderer = L.canvas({pane: "trails", padding: 0.3});
+/* Aircraft canvas between the overlays (400) and the DOM markers
+   still in the marker pane (600: receiver, geofence vertices, cone
+   time labels): in the marker pane itself, Leaflet's per-marker
+   z-index (= screen y) let markers near the top sink under it. */
+map.createPane("aircraft");
+map.getPane("aircraft").style.zIndex = 550;
 const terminatorLayer = L.layerGroup().addTo(map);
 const ringLayer = L.layerGroup().addTo(map);
 const trailLayer = L.layerGroup().addTo(map);
 const selectedTrailLayer = L.layerGroup().addTo(map);
 const metarLayer = L.layerGroup().addTo(map);
-const clusterLayer = L.layerGroup().addTo(map);
 const corridorLayer = L.layerGroup().addTo(map);
 const predictionLayer = L.layerGroup().addTo(map);
 const geofenceLayer = L.layerGroup().addTo(map);
@@ -1362,6 +1382,30 @@ function drawAircraftItem(layer, ctx, x, y, look, track, item, dpr, now) {
   }
   layer.hits.push(x, y, half + 2, item);
 }
+/* Cluster count badge (same look as the old .cluster-badge):
+   blue disc with white rim and shadow, baked once; count drawn live. */
+function drawClusterBadge(layer, ctx, x, y, c, dpr) {
+  x = Math.round(x); y = Math.round(y);
+  const key = "cluster|" + dpr;
+  let sp = spriteCache.get(key);
+  if (!sp) {
+    sp = document.createElement("canvas");
+    sp.width = sp.height = Math.ceil(46 * dpr);
+    const g = sp.getContext("2d");
+    g.scale(dpr, dpr);
+    g.shadowColor = "rgba(0,0,0,.55)"; g.shadowBlur = 6 * dpr; g.shadowOffsetY = dpr;
+    g.beginPath(); g.arc(23, 23, 16, 0, 2 * Math.PI);
+    g.fillStyle = "rgba(21,101,192,.88)"; g.fill();
+    g.shadowColor = "transparent";
+    g.lineWidth = 2; g.strokeStyle = "rgba(255,255,255,.85)"; g.stroke();
+    spriteCache.set(key, sp);
+  }
+  ctx.drawImage(sp, x - 23, y - 23, 46, 46);
+  ctx.font = "800 12px system-ui, sans-serif";
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillStyle = "#fff"; ctx.fillText(String(c.count), x, y + 0.5);
+  layer.hits.push(x, y, 17, c);
+}
 let pbItems = [];   // playback snapshot: {hex, lat, lon, ac, best, look, labelHidden}
 function drawAircraftCanvas(ctx, b, dpr) {
   const proj = makeProjector();
@@ -1386,6 +1430,12 @@ function drawAircraftCanvas(ctx, b, dpr) {
       one(e, e.marker.lat, e.marker.lng, e.look, false);
   for (const m of pbItems)
     if (m.look) one(m, m.lat, m.lon, m.look, false);
+  if (!playback.active)
+    for (const c of clusterBadges) {
+      const p = proj(c.lat, c.lon);
+      if (p[0] < minX || p[0] > maxX || p[1] < minY || p[1] > maxY) continue;
+      drawClusterBadge(this, ctx, p[0], p[1], c, dpr);
+    }
   for (const item of top) {
     if (item.marker) one(item, item.marker.lat, item.marker.lng, item.look, true);
     else one(item, item.lat, item.lon, item.look, true);
@@ -1394,7 +1444,7 @@ function drawAircraftCanvas(ctx, b, dpr) {
      or a stalled feed); live animate() ticks redraw anyway. */
   if (pulsing && playback.active) this.redraw();
 }
-const aircraftCanvas = new CanvasMarkerLayer({pane: "markerPane",
+const aircraftCanvas = new CanvasMarkerLayer({pane: "aircraft",
                                               draw: drawAircraftCanvas});
 let interestingLoadedAt = 0, rareLoadedAt = 0;
 
@@ -2059,7 +2109,7 @@ setInterval(() => { if (!playback.active) refreshIcons(); }, 15000);
    so a clustered aircraft is still counted and findable.
    Emergencies/military/selected/followed/watchlisted are exempt
    (clusterExempt). Clicking a badge zooms in two levels. */
-let clusterBadges = [];   // [{lat, lon, count}] for screenshot
+let clusterBadges = [];   // [{lat, lon, count, ...}]: canvas + screenshot
 let layoutTimer = null;
 function scheduleMarkerLayout(always) {
   /* Pan changes clustering (grid is in container pixels) and the
@@ -2084,7 +2134,6 @@ function scheduleMarkerLayout(always) {
   }, always ? 50 : 600);
 }
 function refreshMarkerLayout() {
-  clusterLayer.clearLayers();
   clusterBadges = [];
   if (playback.active) return;
   const size = map.getSize();
@@ -2113,20 +2162,12 @@ function refreshMarkerLayout() {
   }
   for (const c of plan.clusters) {
     const latlng = map.containerPointToLatLng([c.x, c.y]);
-    clusterBadges.push({lat: latlng.lat, lon: latlng.lng, count: c.count});
-    const badge = L.marker(latlng, {
-      icon: L.divIcon({className: "cluster-icon",
-        html: '<div class="cluster-badge" title="' + c.count +
-              ' aircraft — click to zoom in">' + c.count + "</div>",
-        iconSize: [34, 34], iconAnchor: [17, 17]}),
-      keyboard: true,
-      title: c.count + " aircraft — click to zoom in",
-    }).addTo(clusterLayer);
-    badge.on("click", () => {
-      /* A deliberate zoom: exits follow via zoomstart, like any
-         manual zoom. */
-      map.setView(latlng, Math.min(map.getZoom() + 2, 10));
-    });
+    /* Drawn on the aircraft canvas (drawClusterBadge); a click
+       zooms in two levels via installCanvasHits. Was ~200 DOM
+       markers at world view, all rebuilt on every poll and pan. */
+    clusterBadges.push({lat: latlng.lat, lon: latlng.lng, count: c.count,
+                        cluster: true,
+                        tip: c.count + " aircraft — click to zoom in"});
   }
   /* Label declutter over the markers actually shown. */
   const declutter = (!$("lLabelDeclutter") ||
@@ -3849,7 +3890,8 @@ function drawSelectedTrail(points) {
     if (seg.length >= 2 && segStyle)
       L.polyline(seg, {color: segStyle.color, weight: 3,
         opacity: segStyle.opacity, dashArray: segStyle.dashArray,
-        interactive: false}).addTo(selectedTrailLayer);
+        interactive: false, renderer: selectedTrailRenderer})
+        .addTo(selectedTrailLayer);
     seg = []; segStyle = null;
   };
   for (let i = 1; i < points.length; i++) {
@@ -3863,13 +3905,16 @@ function drawSelectedTrail(points) {
   }
   flush();
   if (points.length >= 2) {
+    /* The invisible hover line stays SVG (one path): SVG stacks
+       above the canvases, so it gets mouse events directly. */
     const hit = L.polyline(
       points.map(p => [p.lat, p.drawLon]),
       {color: "#000", weight: 16, opacity: 0, interactive: true})
       .addTo(selectedTrailLayer);
     trailScrubMarker = L.circleMarker([points[0].lat, points[0].drawLon], {
       radius: 6, color: "#fff", weight: 2, fillColor: "#111",
-      fillOpacity: 0.9, interactive: false});
+      fillOpacity: 0.9, interactive: false,
+      renderer: selectedTrailRenderer});
     if (!trailScrubTooltip)
       trailScrubTooltip = L.tooltip({direction: "top", offset: [0, -10],
         className: "trail-scrub-tip", opacity: 1});
@@ -4260,8 +4305,8 @@ setInterval(drawTerminator, 5 * 60 * 1000);
 
 /* ---------- trails ---------- */
 /* Up to 1000 trails x 5 fade segments, redrawn every 15 s: one
-   canvas instead of thousands of SVG paths. */
-const trailRenderer = L.canvas({padding: 0.3});
+   canvas (trailRenderer, "trails" pane) instead of thousands of
+   SVG paths. */
 let trailsSeq = 0;
 async function refreshTrails() {
   if (!$("lTrails").checked) return;
@@ -6082,6 +6127,7 @@ function refreshAnalysis() {
 
 /* ----- corridors + prediction cone ----- */
 let corridorsSeq = 0;
+let corridorItems = [];   // {from, to, weight, tip} for hover
 async function refreshCorridors() {
   if (!$("lCorridors") || !$("lCorridors").checked) return;
   const seq = ++corridorsSeq;
@@ -6095,14 +6141,20 @@ async function refreshCorridors() {
       .sort((a, b) => (b.count || 0) - (a.count || 0)).slice(0, 500);
     corridorLayer.clearLayers();
     const max = edges.reduce((m, e) => Math.max(m, e.count || 0), 1);
+    const items = [];
     for (const e of edges) {
       const ratio = Math.log1p(e.count || 0) / Math.log1p(max);
+      const weight = 1 + 5 * ratio;
       L.polyline([e.from, e.to], {color: "#ffb300", interactive: false,
-        weight: 1 + 5 * ratio, opacity: 0.15 + 0.65 * ratio})
-        .bindTooltip((e.count || 0) + " transits").addTo(corridorLayer);
+        weight: weight, opacity: 0.15 + 0.65 * ratio,
+        renderer: corridorRenderer}).addTo(corridorLayer);
+      items.push({from: e.from, to: e.to, weight: weight,
+                  tip: (e.count || 0) + " transits"});
     }
-    /* tooltip needs interactivity; re-enable hit area via invisible twin is
-       overkill — keep lines non-interactive so aircraft stay clickable. */
+    /* Hover tooltip through installCanvasHits (the lines are on a
+       canvas that ignores the mouse, so aircraft stay clickable);
+       with bindTooltip on non-interactive lines it never showed. */
+    corridorItems = items;
   } catch (e) { /* keep old corridors on error */ }
 }
 function destinationPoint(lat, lon, bearingDegVal, distNm) {
@@ -6591,7 +6643,7 @@ function applyStateObject(state, opts) {
     if ($("lMetar").checked) refreshMetar();
   else { metarSeq++; metarLayer.clearLayers(); }
     if ($("lCorridors") && $("lCorridors").checked) refreshCorridors();
-    else corridorLayer.clearLayers();
+    else { corridorLayer.clearLayers(); corridorItems = []; }
     drawPrediction(); drawGeofences();
     $("lTrailOpacityVal").textContent = $("lTrailOpacity").value + "%";
     refreshIcons(); refreshMarkerLayout(); refreshMarkerSets(true);
@@ -7967,7 +8019,7 @@ function wireNewSections() {
   wireInterestingTuning();
   $("lCorridors").addEventListener("change", () => {
     if ($("lCorridors").checked) refreshCorridors();
-    else { corridorsSeq++; corridorLayer.clearLayers(); }
+    else { corridorsSeq++; corridorLayer.clearLayers(); corridorItems = []; }
   });
   $("lPrediction").addEventListener("change", drawPrediction);
   $("watchAdd").addEventListener("click", addWatchlist);
@@ -8093,6 +8145,11 @@ function applyFeatures() {
    airports. Controls, popups, tooltips and the DOM markers still
    in the marker pane (cluster badges, geofence vertices) keep
    their clicks, and geofence drawing is never interrupted. */
+function distToSegment(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
+  const t = len2 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2)) : 0;
+  return Math.hypot(px - ax - t * dx, py - ay - t * dy);
+}
 function installCanvasHits() {
   const el = map.getContainer();
   const coarse = window.matchMedia && matchMedia("(pointer: coarse)").matches;
@@ -8103,16 +8160,35 @@ function installCanvasHits() {
   const find = ev => {
     const pt = map.mouseEventToLayerPoint(ev);
     const ac = aircraftCanvas.hitTest(pt, slop);
-    if (ac) return {kind: "aircraft", item: ac};
+    if (ac) return {kind: ac.cluster ? "cluster" : "aircraft", item: ac};
     const ap = $("lAirports").checked && airportCanvas.hitTest(pt, slop);
     return ap ? {kind: "airport", item: ap} : null;
+  };
+  /* Corridor under the pointer (hover tooltip only, never a
+     click target): nearest segment within its half width + 3 px. */
+  const corridorAt = ev => {
+    if (!corridorItems.length || !$("lCorridors").checked) return null;
+    const pt = map.mouseEventToContainerPoint(ev);
+    let best = null, bestD = Infinity;
+    for (const c of corridorItems) {
+      const a = map.latLngToContainerPoint(c.from),
+            b = map.latLngToContainerPoint(c.to);
+      const d = distToSegment(pt.x, pt.y, a.x, a.y, b.x, b.y);
+      if (d <= c.weight / 2 + 3 + slop && d < bestD) { bestD = d; best = c; }
+    }
+    return best;
   };
   el.addEventListener("click", ev => {
     if (skip(ev) || (map.dragging && map.dragging.moved())) return;
     const hit = find(ev);
     if (!hit) return;
     ev.stopPropagation();
-    if (hit.kind === "airport") {
+    if (hit.kind === "cluster") {
+      /* A deliberate zoom: exits follow via zoomstart, like any
+         manual zoom. */
+      map.setView([hit.item.lat, hit.item.lon],
+                  Math.min(map.getZoom() + 2, 10));
+    } else if (hit.kind === "airport") {
       L.popup().setLatLng([hit.item.lat, hit.item.lon])
         .setContent(hit.item.html).openOn(map);
     } else if (hit.item.best) {
@@ -8129,14 +8205,22 @@ function installCanvasHits() {
     hoverQueued = true;
     requestAnimationFrame(() => {
       hoverQueued = false;
-      const hit = lastMove && !skip(lastMove) &&
-        !el.classList.contains("leaflet-drag-target") && find(lastMove);
+      const ok = lastMove && !skip(lastMove) &&
+        !el.classList.contains("leaflet-drag-target");
+      const hit = ok && find(lastMove);
       el.style.cursor = hit ? "pointer" : "";
-      const ap = hit && hit.kind === "airport" ? hit.item : null;
-      if (ap !== tipFor) {
-        tipFor = ap;
-        if (ap && ap.tip) map.openTooltip(tip.setLatLng([ap.lat, ap.lon])
-                                             .setContent(esc(ap.tip)));
+      /* Tooltip: airport ident / cluster count at the item, or a
+         corridor's transit count at the pointer. */
+      let t = hit && hit.kind !== "aircraft" ? hit.item : null;
+      let at = t && [t.lat, t.lon];
+      if (!hit && ok) {
+        t = corridorAt(lastMove);
+        if (t) at = map.mouseEventToLatLng(lastMove);
+      }
+      if (t !== tipFor || (t && t.from)) {
+        tipFor = t;
+        if (t && t.tip) map.openTooltip(tip.setLatLng(at)
+                                           .setContent(esc(t.tip)));
         else map.closeTooltip(tip);
       }
     });
@@ -8146,6 +8230,11 @@ function installCanvasHits() {
   });
 }
 async function init() {
+  /* Fixed stacking in the "trails" pane, whichever layer the user
+     turns on first: corridors < all trails < selected trail. */
+  corridorRenderer.addTo(map);
+  trailRenderer.addTo(map);
+  selectedTrailRenderer.addTo(map);
   airportCanvas.addTo(map);
   aircraftCanvas.addTo(map);
   installCanvasHits();

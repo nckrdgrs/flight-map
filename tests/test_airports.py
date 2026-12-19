@@ -598,8 +598,8 @@ class FrontendTests(unittest.TestCase):
         self.assertIn('new CanvasMarkerLayer({pane: "airports"', html)
         self.assertIn("const AIRPORT_OPACITY = 0.4", html)
         self.assertIn("ctx.globalAlpha = AIRPORT_OPACITY", html)
-        # aircraft canvas sits in the marker pane, above airports
-        self.assertIn('new CanvasMarkerLayer({pane: "markerPane"', html)
+        # aircraft canvas in its own pane (550), above airports
+        self.assertIn('new CanvasMarkerLayer({pane: "aircraft"', html)
         # Zoom-scaled size: 40% zoomed out, full size by zoom 9.
         self.assertIn("function airportIconScale(zoom)", html)
         self.assertIn("return 0.4 + (zoom - 3) * 0.1;", html)

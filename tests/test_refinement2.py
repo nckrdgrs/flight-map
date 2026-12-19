@@ -215,8 +215,10 @@ class WiringTest(unittest.TestCase):
         # so clustered aircraft are not lost from the UI
         self.assertIn("filter(e => e.passes).length", HTML)
         self.assertIn("filter(e => e.passes && e.ac.pa)", HTML)
-        self.assertIn("cluster-badge", HTML)
+        # badges are drawn on the aircraft canvas; click zooms in
+        self.assertIn("function drawClusterBadge(", HTML)
         self.assertIn("click to zoom in", HTML)
+        self.assertIn('hit.kind === "cluster"', HTML)
 
     def test_no_regression_anchors(self):
         # bundle 1 + core features still wired
