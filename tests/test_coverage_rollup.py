@@ -119,13 +119,13 @@ class CoverageRollupTest(unittest.TestCase):
     def test_settings_distinguish_history_off_and_receiver(self):
         off = historydb.History(os.path.join(self.tmp.name, "off.db"),
                           enabled=False)
-        settings = historydb.coverage_settings(off)
+        settings = historydb.coverage.coverage_settings(off)
         self.assertFalse(settings["available"])
         self.assertFalse(settings["history_open"])
         self.assertTrue(any("READSB_LAT" in r
                             for r in settings["required"]))
         config.RECEIVER_LAT, config.RECEIVER_LON = None, None
-        settings = historydb.coverage_settings(self.hist)
+        settings = historydb.coverage.coverage_settings(self.hist)
         self.assertFalse(settings["available"])
         self.assertFalse(settings["receiver_position_set"])
         self.assertTrue(settings["history_open"])

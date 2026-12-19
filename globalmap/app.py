@@ -28,9 +28,10 @@ receiver stats. Serves Leaflet map at / and JSON under /api/.
 
 Being split into modules (each says what it owns in its docstring):
 config (settings), airspace (shared live state), net (HTTP + cache),
-merge (normalise/merge/expire), feeds (position sources). Other
-modules read moved names through their owner (config.X,
-airspace.aircraft), so tests replace them there.
+merge (normalise/merge/expire), feeds (position sources), geo,
+planealert, icons, classify, watchlists, alerts, historydb (package:
+the History class). Other modules read moved names through their
+owner (config.X, airspace.aircraft), so tests replace them there.
 """
 import csv
 import gzip
@@ -4739,7 +4740,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"receiver": name, "sectors": [],
                                 "dead_sectors": [],
                                 "available_sources": [],
-                                "settings": historydb.coverage_settings(history),
+                                "settings": historydb.coverage.coverage_settings(history),
                                 "error": "history disabled"})
             else:
                 data = history.coverage(
@@ -4770,7 +4771,7 @@ class Handler(BaseHTTPRequestHandler):
             days = min(90.0, max(1.0, days))
             self.send_json(history.rhythm(days) if history
                            else {"buckets": [],
-                                 "settings": historydb.rhythm_settings(None)})
+                                 "settings": historydb.rhythm.rhythm_settings(None)})
         elif path == "/api/interesting":
             self.send_json(interesting_aircraft())
         elif path == "/api/interesting-tuning":
@@ -4799,7 +4800,7 @@ class Handler(BaseHTTPRequestHandler):
                                  "fallback": [], "covered_count": 0,
                                  "days": days, "source": "live-only",
                                  "settings":
-                                     historydb.icon_coverage_settings(None)})
+                                     historydb.reports.icon_coverage_settings(None)})
         elif path == "/api/icon-coverage/export":
             days = float(qs.get("days", ["7"])[0])
             if not math.isfinite(days):
@@ -4814,7 +4815,7 @@ class Handler(BaseHTTPRequestHandler):
                 if history else {"family_only": [],
                                  "fallback": [],
                                  "source": "live-only"}
-            body, ctype, filename = historydb.icon_coverage_export(
+            body, ctype, filename = historydb.reports.icon_coverage_export(
                 data, fmt, days)
             self.send_body(body, ctype, 200,
                            {"Content-Disposition":

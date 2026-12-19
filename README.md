@@ -1236,6 +1236,14 @@ globalmap/airspace.py   shared live state: aircraft, trails, lock
 globalmap/net.py        outbound HTTP + small TTL cache
 globalmap/merge.py      normalise + merge positions, expiry
 globalmap/feeds.py      position sources (pollers, ADSBHub stream)
+globalmap/geo.py        distance / bearing / projection helpers
+globalmap/planealert.py plane-alert-db: parse, cache, lookup
+globalmap/icons.py      icon tables, custom icons, /api/icons
+globalmap/classify.py   aircraft classification (cls field)
+globalmap/watchlists.py named watchlists: storage + CRUD
+globalmap/alerts.py     alert rules, tuning, webhooks, evaluation
+globalmap/historydb/    SQLite history: core.py (History) plus
+                        sightings/coverage/rhythm/reports mixins
 globalmap/storage.py    QuestDB/Parquet-DuckDB/PostGIS storage layers
 globalmap/index.html    Leaflet map (tiles/CDN loaded by the browser)
 globalmap/style.css     all map styling (linked from index.html)

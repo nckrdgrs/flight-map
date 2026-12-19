@@ -153,21 +153,21 @@ class CoverageCompareTest(Isolation):
                for i in range(36)]
         prev = [dict(x) for x in cur]
         cur[3] = {"bearing_deg": 30, "max_nm": 5.0, "count": 2}
-        dead = historydb.dead_sectors(cur, prev)
+        dead = historydb.coverage.dead_sectors(cur, prev)
         self.assertEqual(len(dead), 1)
         self.assertEqual(dead[0]["kind"], "regressed")
         self.assertEqual(dead[0]["bearing_deg"], 30)
         self.assertGreater(dead[0]["drop_pct"], 90)
         # Same shape without a previous period: notch, not regressed.
-        dead = historydb.dead_sectors(cur, None)
+        dead = historydb.coverage.dead_sectors(cur, None)
         self.assertEqual([d["kind"] for d in dead], ["notch"])
         # Always-quiet sector (sparse previous) must not flag.
         prev[3] = {"bearing_deg": 30, "max_nm": 150.0, "count": 3}
         self.assertEqual(
-            [d for d in historydb.dead_sectors(cur, prev)
+            [d for d in historydb.coverage.dead_sectors(cur, prev)
              if d["kind"] == "regressed"], [])
         # Healthy polar: nothing.
-        self.assertEqual(historydb.dead_sectors(prev, prev), [])
+        self.assertEqual(historydb.coverage.dead_sectors(prev, prev), [])
 
 
 class DeadSectorAlertTest(Isolation):

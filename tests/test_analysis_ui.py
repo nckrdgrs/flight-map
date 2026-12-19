@@ -204,13 +204,13 @@ class IconCoverageAuditTest(unittest.TestCase):
                          ("EVIL\tX\nY", now, now, 2),
                          ("@SUM(A1)", now, now, 1)])
         cov = self.hist.icon_coverage(days=7, limit=None)
-        body, ctype, _ = historydb.icon_coverage_export(cov, "csv", 7)
+        body, ctype, _ = historydb.reports.icon_coverage_export(cov, "csv", 7)
         self.assertIn("'=2+5", body)
         self.assertIn("'@SUM(A1)", body)
         self.assertNotIn("\t", body)
         # header + 3 rows, no injected extra lines
         self.assertEqual(len(body.strip().splitlines()), 4)
-        body, ctype, _ = historydb.icon_coverage_export(cov, "txt", 7)
+        body, ctype, _ = historydb.reports.icon_coverage_export(cov, "txt", 7)
         self.assertIn("lifetime visits", body)
         self.assertIn("'=2+5\t", body)
         self.assertEqual(len(body.strip().splitlines()), 3 + 3)
