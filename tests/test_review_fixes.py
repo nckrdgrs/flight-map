@@ -7,6 +7,8 @@ import unittest
 ROOT = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "globalmap"))
 import app  # noqa: E402
+import httpapi  # noqa: E402
+import views  # noqa: E402
 import config  # noqa: E402
 import airspace  # noqa: E402
 import merge  # noqa: E402
@@ -86,7 +88,7 @@ class CarryForwardTest(unittest.TestCase):
 
     def test_private_stamp_not_public(self):
         merge.merge([self.rec("local", 1000, gs=300)])
-        pub = app._public_aircraft(airspace.aircraft["abc123"], now=1000)
+        pub = views._public_aircraft(airspace.aircraft["abc123"], now=1000)
         self.assertNotIn("_ft", pub)
 
 
@@ -98,7 +100,7 @@ class ServerCase(unittest.TestCase):
     def setUp(self):
         import threading
         from http.server import ThreadingHTTPServer
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), httpapi.Handler)
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever,
                          daemon=True).start()

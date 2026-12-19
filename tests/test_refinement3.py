@@ -18,9 +18,17 @@ from datetime import datetime, timezone
 ROOT = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "globalmap"))
 import app  # noqa: E402
+import httpapi  # noqa: E402
+import enrichment  # noqa: E402
+import stores  # noqa: E402
+import analysis  # noqa: E402
+import views  # noqa: E402
 import alerts  # noqa: E402
 import historydb  # noqa: E402
 import config  # noqa: E402
+import trail  # noqa: E402
+import feedhealth  # noqa: E402
+import hotcold  # noqa: E402
 import planealert  # noqa: E402
 import watchlists  # noqa: E402
 import storage  # noqa: E402
@@ -28,7 +36,8 @@ import storage  # noqa: E402
 
 def _home(name):
     """Module that owns a name a test swaps out and restores."""
-    for mod in (config, alerts, watchlists, planealert):
+    for mod in (config, alerts, watchlists, planealert, historydb, stores,
+                hotcold, analysis, feedhealth, trail):
         if hasattr(mod, name):
             return mod
     return app
@@ -76,10 +85,10 @@ class TuningIsolation(unittest.TestCase):
         alerts._alert_tuning_error = ""
         config.RECEIVER_LAT, config.RECEIVER_LON = 40.0, -74.0
         config.ALERT_WEBHOOK_URL = ""
-        app.pg_store = None
+        stores.pg_store = None
         alerts._alert_last.clear()
         alerts._event_alert_last.clear()
-        app._interesting_last.clear()
+        analysis._interesting_last.clear()
         alerts.recent_alerts.clear()
 
     def tearDown(self):
@@ -87,7 +96,7 @@ class TuningIsolation(unittest.TestCase):
             setattr(_home(k), k, v)
         alerts._alert_last.clear()
         alerts._event_alert_last.clear()
-        app._interesting_last.clear()
+        analysis._interesting_last.clear()
         alerts.recent_alerts.clear()
         self.tmp.cleanup()
 
@@ -152,14 +161,14 @@ class DetailDepthTest(TuningIsolation):
         self.assertIsNone(hist.sighting_summary("ffffff"))
 
     def test_detail_depth_merges_postgres_and_degrades(self):
-        app.history = self.make_history()
+        historydb.history = self.make_history()
 
         class FakePG:
             def get_sighting(self, hex_id):
                 return {"hex": hex_id, "first_ts": BASE - 2 * 86400,
                         "last_ts": BASE, "sightings": 1}
-        app.pg_store = FakePG()
-        out = app.detail_depth("ABC123")
+        stores.pg_store = FakePG()
+        out = views.detail_depth("ABC123")
         self.assertEqual(out["hex"], "abc123")
         self.assertEqual(len(out["squawk_history"]), 3)
         sg = out["sightings"]
@@ -169,14 +178,14 @@ class DetailDepthTest(TuningIsolation):
         self.assertEqual(sg["days"], 2)
         self.assertEqual(sg["source"], "sqlite+postgres")
         # Postgres down + history off: empty, never raises
-        app.pg_store = None
-        app.history = None
-        out = app.detail_depth("abc123")
+        stores.pg_store = None
+        historydb.history = None
+        out = views.detail_depth("abc123")
         self.assertEqual(out["squawk_history"], [])
         self.assertIsNone(out["sightings"])
 
     def test_parse_route_airport_coords_validated(self):
-        route = app.parse_route({"response": {"flightroute": {
+        route = enrichment.parse_route({"response": {"flightroute": {
             "callsign": "UAL123",
             "origin": {"iata_code": "EWR", "latitude": 40.69,
                        "longitude": -74.17},
@@ -189,8 +198,8 @@ class DetailDepthTest(TuningIsolation):
         self.assertIn("stale", route["note"])
 
     def test_detail_endpoint(self):
-        app.history = self.make_history()
-        h = object.__new__(app.Handler)
+        historydb.history = self.make_history()
+        h = object.__new__(httpapi.Handler)
         sent = []
         h.send_json = lambda obj, code=200: sent.append((obj, code))
         h.route("/api/detail/abc123", {})
@@ -307,23 +316,23 @@ class AlertTuningTest(TuningIsolation):
         ev = {"ts": BASE, "hex": "abc123", "kind": "geofence_entry",
               "detail": "entered", "lat": 40.0, "lon": -74.0}
         # no explicit geofence cooldown: repeats fire (old behaviour)
-        self.assertIsNotNone(app._fire_event_alert(dict(ev)))
-        self.assertIsNotNone(app._fire_event_alert(
+        self.assertIsNotNone(stores._fire_event_alert(dict(ev)))
+        self.assertIsNotNone(stores._fire_event_alert(
             dict(ev, ts=BASE + 10)))
         # explicit per-rule cooldown gates
         alerts.save_alert_tuning(
             {"rules": {"geofence": {"cooldown_s": 3600}}}, now=BASE)
         alerts._event_alert_last.clear()
-        self.assertIsNotNone(app._fire_event_alert(dict(ev)))
-        self.assertIsNone(app._fire_event_alert(
+        self.assertIsNotNone(stores._fire_event_alert(dict(ev)))
+        self.assertIsNone(stores._fire_event_alert(
             dict(ev, ts=BASE + 10)))
         # mute gates, test-fire bypasses tuning
         alerts.save_alert_tuning(
             {"mutes": [{"hex": "abc123", "rule": "geofence"}]},
             now=BASE)
-        self.assertIsNone(app._fire_event_alert(
+        self.assertIsNone(stores._fire_event_alert(
             dict(ev, ts=BASE + 10000)))
-        alert = app._fire_event_alert(
+        alert = stores._fire_event_alert(
             dict(ev, kind="geofence_test", ts=BASE + 10000),
             test=True, sync=True)
         self.assertTrue(alert["test"])
@@ -338,7 +347,7 @@ class AlertTuningTest(TuningIsolation):
             "ntfy", alert)["title"])
 
     def test_alert_tuning_endpoint(self):
-        h = object.__new__(app.Handler)
+        h = object.__new__(httpapi.Handler)
         sent = []
         h.send_json = lambda obj, code=200: sent.append((obj, code))
         h.route("/api/alert-tuning", {})
@@ -399,38 +408,38 @@ class GeofencePolishTest(TuningIsolation):
     def setUp(self):
         super().setUp()
         self.pg = FakeFencePG()
-        app.pg_store = self.pg
-        app._fences_cache = []
-        app.geofence_tracker = None
+        stores.pg_store = self.pg
+        stores._fences_cache = []
+        stores.geofence_tracker = None
 
     def test_duplicate_and_rename(self):
-        fence, status, error = app.duplicate_geofence(7)
+        fence, status, error = stores.duplicate_geofence(7)
         self.assertEqual((status, error), (200, None))
         self.assertEqual(fence["name"], "home copy")
         copy = self.pg.fences[fence["id"]]
         self.assertEqual(copy["geojson"], SQUARE)
         self.assertEqual(copy["alert_rules"]["classes"], ["military"])
         self.assertTrue(copy["enabled"])
-        fence, status, error = app.rename_geofence(7, "  overhead  ")
+        fence, status, error = stores.rename_geofence(7, "  overhead  ")
         self.assertEqual((status, error), (200, None))
         self.assertEqual(self.pg.fences[7]["name"], "overhead")
         self.assertEqual(self.pg.fences[7]["geojson"], SQUARE)
-        self.assertEqual(app.rename_geofence(7, "  ")[1], 400)
-        self.assertEqual(app.duplicate_geofence(999)[1], 404)
-        app.pg_store = None
-        self.assertEqual(app.duplicate_geofence(7)[1], 503)
+        self.assertEqual(stores.rename_geofence(7, "  ")[1], 400)
+        self.assertEqual(stores.duplicate_geofence(999)[1], 404)
+        stores.pg_store = None
+        self.assertEqual(stores.duplicate_geofence(7)[1], 503)
 
     def test_counts_attached_and_unavailable(self):
-        public = app._fences_public(self.pg.list_geofences())
+        public = stores._fences_public(self.pg.list_geofences())
         self.assertEqual(public[0]["counts"],
                          {"entry": 3, "exit": 2, "last_ts": BASE})
         self.pg._error = "boom"
-        public = app._fences_public(self.pg.list_geofences())
+        public = stores._fences_public(self.pg.list_geofences())
         self.assertIsNone(public[0]["counts"])  # unavailable, not 0
 
     def test_test_webhook_explicit_and_labelled(self):
         # no webhook: nothing sent, says so
-        payload, status = app.test_geofence_webhook(7, now=BASE)
+        payload, status = stores.test_geofence_webhook(7, now=BASE)
         self.assertEqual(status, 200)
         self.assertFalse(payload["ok"])
         self.assertFalse(payload["webhook_configured"])
@@ -446,7 +455,7 @@ class GeofencePolishTest(TuningIsolation):
         alerts.save_alert_tuning(
             {"rules": {"geofence": {"enabled": False}}}, now=BASE)
         try:
-            payload, status = app.test_geofence_webhook(7, now=BASE)
+            payload, status = stores.test_geofence_webhook(7, now=BASE)
         finally:
             alerts.send_webhook = old_send
         self.assertTrue(payload["ok"])
@@ -457,7 +466,7 @@ class GeofencePolishTest(TuningIsolation):
                       sent[0]["message"])
         self.assertEqual(self.pg.events[0][0], "geofence_test")
         self.assertEqual(self.pg.events[0][1]["geofence_id"], 7)
-        self.assertEqual(app.test_geofence_webhook(999)[1], 404)
+        self.assertEqual(stores.test_geofence_webhook(999)[1], 404)
 
     def test_tracker_class_set_semantics(self):
         tracker = storage.GeofenceTracker([
@@ -487,7 +496,7 @@ class GeofencePolishTest(TuningIsolation):
         self.assertEqual([e["geofence_id"] for e in events], [3])
 
     def test_geofence_write_rejects_unknown_class_flag(self):
-        h = object.__new__(app.Handler)
+        h = object.__new__(httpapi.Handler)
         sent = []
         h.send_json = lambda obj, code=200: sent.append((obj, code))
         h.handle_geofence_write(

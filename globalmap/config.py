@@ -40,6 +40,7 @@ FIA_POLL_S = _env_float("FIA_POLL_S", 30)
 EXPIRE_S = _env_float("EXPIRE_S", 90)
 USER_AGENT = "flight-map-merger/2.0 (personal feeder map; +https://github.com/)"
 
+
 def _receiver():
     try:
         lat = float(os.environ.get("READSB_LAT", "") or "nan")
@@ -135,6 +136,7 @@ AIRFRAMES_KEY = os.environ.get("AIRFRAMES_API_KEY", "").strip()
 CARTO_API_KEY = os.environ.get("CARTO_API_KEY", "").strip()
 AIRFRAMES_BASE = os.environ.get("AIRFRAMES_API_BASE",
                                 "https://api.airframes.io/v1").rstrip("/")
+
 
 # Extra local receivers (second site/dongle): semicolon-separated
 # "name|aircraft.json URL|lat|lon" entries; lat/lon optional (needed

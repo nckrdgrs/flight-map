@@ -1230,7 +1230,7 @@ docker-compose.yml      ultrafeeder + globalmap + questdb + postgis,
                         plus optional profile services (adsbhub,
                         uat978, airframes, piaware, fr24)
 .env.example            copy to .env and fill in
-globalmap/app.py        API server + everything not yet split out
+globalmap/app.py        wiring + main(): singletons, threads, server
 globalmap/config.py     all settings, read once from the environment
 globalmap/airspace.py   shared live state: aircraft, trails, lock
 globalmap/net.py        outbound HTTP + small TTL cache
@@ -1244,6 +1244,21 @@ globalmap/watchlists.py named watchlists: storage + CRUD
 globalmap/alerts.py     alert rules, tuning, webhooks, evaluation
 globalmap/historydb/    SQLite history: core.py (History) plus
                         sightings/coverage/rhythm/reports mixins
+globalmap/airports.py   OurAirports layer: parse, cache, bbox queries
+globalmap/stores.py     storage layers: setup, status, writes,
+                        geofences, event alerts
+globalmap/hotcold.py    QuestDB -> Parquet compaction, routed reads
+globalmap/recorder.py   background loop: record, scan, compact, back up
+globalmap/analysis.py   detectors: interesting, passes, corridors,
+                        dead sectors, receiver stats
+globalmap/feedhealth.py feed health + /api/stats
+globalmap/views.py      snapshot, search, detail payloads
+globalmap/trail.py      selected-trail backfill + GPX/KML/CSV export
+globalmap/photos.py     Planespotters thumbnail cache
+globalmap/wikipedia.py  Wikipedia image fallback
+globalmap/enrichment.py parsers for external lookups
+globalmap/httpapi/      HTTP API: core.py (Handler, route tables) +
+                        static/live/history/exports/settings/lookups
 globalmap/storage.py    QuestDB/Parquet-DuckDB/PostGIS storage layers
 globalmap/index.html    Leaflet map (tiles/CDN loaded by the browser)
 globalmap/style.css     all map styling (linked from index.html)

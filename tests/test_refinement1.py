@@ -9,6 +9,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "globalmap"))
 import app  # noqa: E402
+import httpapi  # noqa: E402
+import stores  # noqa: E402
+import hotcold  # noqa: E402
+import feedhealth  # noqa: E402
+import views  # noqa: E402
 import historydb  # noqa: E402
 import airspace  # noqa: E402
 import storage  # noqa: E402
@@ -33,7 +38,7 @@ def rec(hex_id, ts, lat=40.0, lon=-74.0, **kw):
 
 class FeedHealthTest(unittest.TestCase):
     def report(self, status, rows=(), rate=None, defs=None):
-        return app.feed_health_report(
+        return feedhealth.feed_health_report(
             now=NOW, status=status, rows=list(rows),
             messages_rate=rate, definitions=defs or {
                 "local": definition("Local receiver", "receiver",
@@ -130,7 +135,7 @@ class FeedHealthTest(unittest.TestCase):
 
 class SearchTest(unittest.TestCase):
     def setUp(self):
-        app._quest_breaker_reset()
+        hotcold._quest_breaker_reset()
         self.rows = [
             rec("abc123", NOW, flight="UAL123", r="N123UA"),
             rec("def456", NOW - 10, flight="UAL999", r="N999UA",
@@ -141,45 +146,45 @@ class SearchTest(unittest.TestCase):
         ]
 
     def test_exact_prefix_contains_order(self):
-        out = app.search_aircraft("ual123", rows=self.rows, now=NOW)
+        out = views.search_aircraft("ual123", rows=self.rows, now=NOW)
         self.assertEqual(out["results"][0]["hex"], "abc123")
         self.assertEqual(out["results"][0]["match"]["kind"], "exact")
-        out = app.search_aircraft("ual", rows=self.rows, now=NOW)
+        out = views.search_aircraft("ual", rows=self.rows, now=NOW)
         self.assertEqual([r["hex"] for r in out["results"]],
                          ["abc123", "def456", "aaa111"])
         self.assertEqual(out["results"][-1]["match"]["kind"],
                          "contains")
 
     def test_registration_punctuation_and_hex(self):
-        out = app.search_aircraft("n123-ua", rows=self.rows, now=NOW)
+        out = views.search_aircraft("n123-ua", rows=self.rows, now=NOW)
         self.assertEqual(out["results"][0]["match"],
                          {"field": "r", "kind": "exact"})
-        out = app.search_aircraft("DEF456", rows=self.rows, now=NOW)
+        out = views.search_aircraft("DEF456", rows=self.rows, now=NOW)
         self.assertEqual(out["results"][0]["match"]["field"], "hex")
-        out = app.search_aircraft("00ff00", rows=self.rows, now=NOW)
+        out = views.search_aircraft("00ff00", rows=self.rows, now=NOW)
         self.assertEqual(out["results"][0]["hex"], "~00ff00")
 
     def test_bounded_and_empty(self):
-        out = app.search_aircraft("ual", limit=2, rows=self.rows,
+        out = views.search_aircraft("ual", limit=2, rows=self.rows,
                                   now=NOW)
         self.assertEqual(out["total"], 3)
         self.assertEqual(out["returned"], 2)
         self.assertTrue(out["truncated"])
-        self.assertEqual(app.search_aircraft(
+        self.assertEqual(views.search_aircraft(
             "  ", rows=self.rows, now=NOW)["total"], 0)
-        self.assertEqual(app.search_aircraft(
+        self.assertEqual(views.search_aircraft(
             "zzzz", rows=self.rows, now=NOW)["results"], [])
 
 
 class SqliteSamplingTest(unittest.TestCase):
     def setUp(self):
-        app._quest_breaker_reset()
+        hotcold._quest_breaker_reset()
         self.tmp = tempfile.TemporaryDirectory()
         self.hist = historydb.History(os.path.join(self.tmp.name, "h.db"))
-        self.old_history = app.history
-        self.old_cfg = app.storage_cfg
-        app.history = self.hist
-        app.storage_cfg = None
+        self.old_history = historydb.history
+        self.old_cfg = stores.storage_cfg
+        historydb.history = self.hist
+        stores.storage_cfg = None
         # 3 aircraft x 200 minutes.
         for i in range(200):
             for j, hex_id in enumerate(("a00001", "a00002",
@@ -189,12 +194,12 @@ class SqliteSamplingTest(unittest.TestCase):
                 self.hist.record([r], now=r["_pos_time"])
 
     def tearDown(self):
-        app.history = self.old_history
-        app.storage_cfg = self.old_cfg
+        historydb.history = self.old_history
+        stores.storage_cfg = self.old_cfg
         self.tmp.cleanup()
 
     def test_bucketed_playback_spans_whole_window(self):
-        payload = app._history_payload(
+        payload = hotcold._history_payload(
             None, 1000, 1000 + 199 * 60, 300, sampled=True)
         self.assertEqual(payload["source"], "sqlite")
         self.assertEqual(payload["count"], 600)
@@ -208,7 +213,7 @@ class SqliteSamplingTest(unittest.TestCase):
         self.assertLessEqual(len(ts), 300)
 
     def test_single_hex_stride_keeps_first_and_last(self):
-        payload = app._history_payload(
+        payload = hotcold._history_payload(
             None, 1000, 1000 + 199 * 60, 50, hex_id="a00001",
             sampled=True)
         self.assertEqual(payload["count"], 200)
@@ -219,7 +224,7 @@ class SqliteSamplingTest(unittest.TestCase):
         self.assertLessEqual(len(ts), 50)
 
     def test_cap_mode_oldest_first_truncated_flag(self):
-        payload = app._history_payload(
+        payload = hotcold._history_payload(
             None, 1000, 1000 + 199 * 60, 10, sampled=False)
         self.assertFalse(payload["sampled"])
         self.assertTrue(payload["truncated"])
@@ -227,7 +232,7 @@ class SqliteSamplingTest(unittest.TestCase):
         self.assertEqual(payload["points"][0]["ts"], 1000)
 
     def test_under_cap_not_truncated(self):
-        payload = app._history_payload(
+        payload = hotcold._history_payload(
             None, 1000, 1000 + 5 * 60, 5000, sampled=True)
         self.assertFalse(payload["truncated"])
         self.assertFalse(payload["sampled"])
@@ -236,35 +241,35 @@ class SqliteSamplingTest(unittest.TestCase):
 
 class RoutedHistoryTest(unittest.TestCase):
     def setUp(self):
-        app._quest_breaker_reset()
-        self.old_cfg = app.storage_cfg
-        self.old_history = app.history
-        app.storage_cfg = storage.StorageConfig(
+        hotcold._quest_breaker_reset()
+        self.old_cfg = stores.storage_cfg
+        self.old_history = historydb.history
+        stores.storage_cfg = storage.StorageConfig(
             questdb_enable=True, cold_enable=True,
             storage_reads=True, hot_retention_days=14)
-        self.saved = {name: getattr(app, name) for name in
+        self.saved = {name: getattr(hotcold, name) for name in
                       ("_hot_count", "_hot_fetch", "_cold_count",
                        "_cold_fetch")}
 
     def tearDown(self):
-        app.storage_cfg = self.old_cfg
-        app.history = self.old_history
+        stores.storage_cfg = self.old_cfg
+        historydb.history = self.old_history
         for name, fn in self.saved.items():
-            setattr(app, name, fn)
+            setattr(hotcold, name, fn)
 
     def test_allocate_limit_proportional(self):
-        self.assertEqual(sum(app._allocate_limit(100, [900, 100])),
+        self.assertEqual(sum(hotcold._allocate_limit(100, [900, 100])),
                          100)
-        alloc = app._allocate_limit(100, [900, 100])
+        alloc = hotcold._allocate_limit(100, [900, 100])
         self.assertGreater(alloc[0], alloc[1])
-        self.assertEqual(app._allocate_limit(10, [0, 0]), [0, 0])
-        self.assertEqual(app._allocate_limit(10, [3, 4]), [3, 4])
+        self.assertEqual(hotcold._allocate_limit(10, [0, 0]), [0, 0])
+        self.assertEqual(hotcold._allocate_limit(10, [3, 4]), [3, 4])
 
     def test_routed_merge_allocation_and_flags(self):
         now = time.time()
         frm, to = now - 20 * 86400, now
-        app._cold_count = lambda *a, **k: (800, None)
-        app._hot_count = lambda *a, **k: (200, None)
+        hotcold._cold_count = lambda *a, **k: (800, None)
+        hotcold._hot_count = lambda *a, **k: (200, None)
         seen = {}
 
         def cold_fetch(cfg, bbox, f, t, limit, **kw):
@@ -282,9 +287,9 @@ class RoutedHistoryTest(unittest.TestCase):
                              for i in range(limit)],
                     "count": 200, "truncated": True,
                     "sampled": True, "error": None}
-        app._cold_fetch = cold_fetch
-        app._hot_fetch = hot_fetch
-        out = app._routed_history(None, frm, to, 100, sampled=True)
+        hotcold._cold_fetch = cold_fetch
+        hotcold._hot_fetch = hot_fetch
+        out = hotcold._routed_history(None, frm, to, 100, sampled=True)
         self.assertEqual(out["source"], "storage")
         self.assertEqual(out["count"], 1000)
         self.assertTrue(out["truncated"])
@@ -301,20 +306,20 @@ class RoutedHistoryTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         hist = historydb.History(os.path.join(tmp.name, "h.db"))
-        app.history = hist
+        historydb.history = hist
         now = time.time()
         r = rec("abc123", now)
         hist.record([r], now=now)
-        app._hot_count = lambda *a, **k: (0, "questdb down")
-        app._cold_count = lambda *a, **k: (0, None)
-        payload = app._history_payload(None, now - 3600, now + 10,
+        hotcold._hot_count = lambda *a, **k: (0, "questdb down")
+        hotcold._cold_count = lambda *a, **k: (0, None)
+        payload = hotcold._history_payload(None, now - 3600, now + 10,
                                        100, sampled=True)
         self.assertEqual(payload["source"], "sqlite")
         self.assertEqual(payload["returned"], 1)
 
     def test_storage_reads_off_is_sqlite(self):
-        app.storage_cfg = storage.StorageConfig(storage_reads=False)
-        self.assertIsNone(app._routed_history(None, 0, 100, 10))
+        stores.storage_cfg = storage.StorageConfig(storage_reads=False)
+        self.assertIsNone(hotcold._routed_history(None, 0, 100, 10))
 
 
 class ColdResultTest(unittest.TestCase):
@@ -340,24 +345,24 @@ class ColdResultTest(unittest.TestCase):
 
 class HandlerTest(unittest.TestCase):
     def setUp(self):
-        app._quest_breaker_reset()
-        self.old_history = app.history
-        self.old_cfg = app.storage_cfg
+        hotcold._quest_breaker_reset()
+        self.old_history = historydb.history
+        self.old_cfg = stores.storage_cfg
         self.old_aircraft = dict(airspace.aircraft)
-        app.storage_cfg = None
+        stores.storage_cfg = None
         self.tmp = tempfile.TemporaryDirectory()
-        app.history = historydb.History(
+        historydb.history = historydb.History(
             os.path.join(self.tmp.name, "h.db"))
 
     def tearDown(self):
-        app.history = self.old_history
-        app.storage_cfg = self.old_cfg
+        historydb.history = self.old_history
+        stores.storage_cfg = self.old_cfg
         airspace.aircraft.clear()
         airspace.aircraft.update(self.old_aircraft)
         self.tmp.cleanup()
 
     def handler(self):
-        h = object.__new__(app.Handler)
+        h = object.__new__(httpapi.Handler)
         h.sent = []
         h.send_json = lambda obj, code=200: h.sent.append((obj, code))
         h.send_body = lambda body, ctype, code=200, headers=None: \
@@ -378,8 +383,8 @@ class HandlerTest(unittest.TestCase):
         now = time.time()
         for i in range(30):
             r = rec("abc123", now - 1800 + i * 60)
-            app.history._last.pop("abc123", None)
-            app.history.record([r], now=r["_pos_time"])
+            historydb.history._last.pop("abc123", None)
+            historydb.history.record([r], now=r["_pos_time"])
         h = self.handler()
         h.route("/api/history",
                 {"from": [str(now - 3600)], "to": [str(now)],
@@ -393,7 +398,7 @@ class HandlerTest(unittest.TestCase):
     def test_per_aircraft_history_endpoint(self):
         now = time.time()
         r = rec("abc123", now)
-        app.history.record([r], now=now)
+        historydb.history.record([r], now=now)
         h = self.handler()
         h.route("/api/history/abc123",
                 {"from": [str(now - 3600)], "to": [str(now)]})
@@ -406,8 +411,8 @@ class HandlerTest(unittest.TestCase):
         now = time.time()
         for i in range(5):
             r = rec("abc123", now - 300 + i * 60)
-            app.history._last.pop("abc123", None)
-            app.history.record([r], now=r["_pos_time"])
+            historydb.history._last.pop("abc123", None)
+            historydb.history.record([r], now=r["_pos_time"])
         h = self.handler()
         h.send_csv_history({"from": [str(now - 3600)],
                             "to": [str(now)], "limit": ["2"]})
@@ -419,7 +424,7 @@ class HandlerTest(unittest.TestCase):
         self.assertEqual(body.count("\n"), 3)  # header + 2 rows
 
     def test_feed_health_endpoint_without_history(self):
-        app.history = None
+        historydb.history = None
         h = self.handler()
         h.route("/api/feed-health", {})
         obj, _code = h.sent[0]

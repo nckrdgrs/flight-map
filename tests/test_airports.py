@@ -11,6 +11,8 @@ import xml.etree.ElementTree as ET
 sys.path.insert(
     0, os.path.join(os.path.dirname(__file__), "..", "globalmap"))
 import app  # noqa: E402
+import httpapi  # noqa: E402
+import airports  # noqa: E402
 import config  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -40,7 +42,7 @@ def big_csv(n=1001):
 
 class ParseTests(unittest.TestCase):
     def test_parse_filters_closed_balloonport_unpositioned(self):
-        entries = app.parse_airports_csv(CSV)
+        entries = airports.parse_airports_csv(CSV)
         self.assertEqual([e["ident"] for e in entries],
                          ["KJFK", "NZAA", "NFNA", "00A", "HEL1"])
         jfk = entries[0]
@@ -87,36 +89,36 @@ class ParseTests(unittest.TestCase):
         dockerfile = (ROOT / "globalmap" / "Dockerfile").read_text()
         self.assertIn("COPY --chmod=0644 assets/heliport.svg",
                       dockerfile)
-        self.assertEqual(app.HELIPORT_ICON_FALLBACK.decode().strip(),
+        self.assertEqual(httpapi.static.HELIPORT_ICON_FALLBACK.decode().strip(),
                          text.strip())
-        orig = app.HELIPORT_ICON
+        orig = httpapi.static.HELIPORT_ICON
         try:
-            app.HELIPORT_ICON = ROOT / "globalmap" / "assets" / "nope.svg"
-            self.assertEqual(app.heliport_icon_bytes(),
-                             app.HELIPORT_ICON_FALLBACK)
+            httpapi.static.HELIPORT_ICON = ROOT / "globalmap" / "assets" / "nope.svg"
+            self.assertEqual(httpapi.static.heliport_icon_bytes(),
+                             httpapi.static.HELIPORT_ICON_FALLBACK)
         finally:
-            app.HELIPORT_ICON = orig
+            httpapi.static.HELIPORT_ICON = orig
 
     def test_icon_fallback_when_file_unreadable(self):
         # Embedded fallback matches the bundled file and is
         # served instead of raising when the file cannot be read.
         path = ROOT / "globalmap" / "assets" / "airport.svg"
-        self.assertEqual(app.AIRPORT_ICON_FALLBACK.decode().strip(),
+        self.assertEqual(httpapi.static.AIRPORT_ICON_FALLBACK.decode().strip(),
                          path.read_text().strip())
-        orig = app.AIRPORT_ICON
+        orig = httpapi.static.AIRPORT_ICON
         try:
-            app.AIRPORT_ICON = ROOT / "globalmap" / "assets" / "nope.svg"
-            self.assertEqual(app.airport_icon_bytes(),
-                             app.AIRPORT_ICON_FALLBACK)
+            httpapi.static.AIRPORT_ICON = ROOT / "globalmap" / "assets" / "nope.svg"
+            self.assertEqual(httpapi.static.airport_icon_bytes(),
+                             httpapi.static.AIRPORT_ICON_FALLBACK)
         finally:
-            app.AIRPORT_ICON = orig
+            httpapi.static.AIRPORT_ICON = orig
 
 
 class DBTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.cache = os.path.join(self.tmp.name, "airports.json")
-        self.db = app.AirportDB(cache_file=self.cache, enabled=True)
+        self.db = airports.AirportDB(cache_file=self.cache, enabled=True)
         # Fixtures are ~1k rows; the production floor expects a
         # full ~70k-entry airports.csv (tested separately).
         self._min_entries = config.AIRPORTS_MIN_ENTRIES
@@ -140,10 +142,10 @@ class DBTests(unittest.TestCase):
         self.assertEqual(meta["version"], 3)
         self.assertEqual(meta["count"], 1001)
         self.assertEqual(meta["counts"]["small_airport"], 1001)
-        self.assertEqual(set(meta["files"]), set(app.AIRPORT_TYPES))
+        self.assertEqual(set(meta["files"]), set(airports.AIRPORT_TYPES))
         self.assertEqual(meta["attribution"],
                          "OurAirports (public domain)")
-        for typ in app.AIRPORT_TYPES:
+        for typ in airports.AIRPORT_TYPES:
             path = os.path.join(cache_dir, typ + ".json")
             with open(path, encoding="utf-8") as fh:
                 data = json.load(fh)
@@ -158,7 +160,7 @@ class DBTests(unittest.TestCase):
             small = json.load(fh)
         # Entries omit the redundant type field; file name rules.
         self.assertNotIn("type", small["airports"][0])
-        again = app.AirportDB(cache_file=self.cache, enabled=True)
+        again = airports.AirportDB(cache_file=self.cache, enabled=True)
         self.assertEqual(again.status()["count"], 1001)
         self.assertEqual(again.status()["cache_dir"], cache_dir)
         self.assertIsNotNone(again.updated_at)
@@ -177,17 +179,17 @@ class DBTests(unittest.TestCase):
         self.assertEqual(self.db.status()["count"], 1001)
 
     def test_legacy_grouped_cache_splits_into_per_type_files(self):
-        entries = app.parse_airports_csv(CSV)
+        entries = airports.parse_airports_csv(CSV)
         grouped = {t: [{k: v for k, v in e.items() if k != "type"}
                        for e in entries if e["type"] == t]
-                   for t in app.AIRPORT_TYPES}
+                   for t in airports.AIRPORT_TYPES}
         with open(self.cache, "w", encoding="utf-8") as fh:
             json.dump({"version": 2, "updated_at": 789.0,
                        "count": len(entries),
                        "counts": {t: len(v)
                                   for t, v in grouped.items()},
                        "types": grouped}, fh)
-        db = app.AirportDB(cache_file=self.cache, enabled=True)
+        db = airports.AirportDB(cache_file=self.cache, enabled=True)
         self.assertEqual(db.status()["count"], 5)
         self.assertEqual(db.updated_at, 789.0)
         # Split into per-type files; legacy file removed.
@@ -201,17 +203,17 @@ class DBTests(unittest.TestCase):
         with open(os.path.join(cache_dir, "meta.json"),
                   encoding="utf-8") as fh:
             self.assertEqual(json.load(fh)["updated_at"], 789.0)
-        again = app.AirportDB(cache_file=self.cache, enabled=True)
+        again = airports.AirportDB(cache_file=self.cache, enabled=True)
         self.assertEqual(again.status()["count"], 5)
         self.assertEqual(again.updated_at, 789.0)
 
     def test_legacy_flat_cache_migrates_to_per_type_files(self):
-        entries = app.parse_airports_csv(CSV)
+        entries = airports.parse_airports_csv(CSV)
         with open(self.cache, "w", encoding="utf-8") as fh:
             json.dump({"version": 1, "updated_at": 456.0,
                        "count": len(entries),
                        "airports": entries}, fh)
-        db = app.AirportDB(cache_file=self.cache, enabled=True)
+        db = airports.AirportDB(cache_file=self.cache, enabled=True)
         self.assertEqual(db.status()["count"], 5)
         self.assertEqual(db.updated_at, 456.0)
         self.assertEqual(db.status()["type_counts"],
@@ -233,7 +235,7 @@ class DBTests(unittest.TestCase):
         self.assertEqual(
             [e["ident"] for e in large["airports"]],
             ["KJFK", "NZAA"])
-        again = app.AirportDB(cache_file=self.cache, enabled=True)
+        again = airports.AirportDB(cache_file=self.cache, enabled=True)
         self.assertEqual(again.status()["count"], 5)
         got = again.query([39, -75, 41, -73], types=["heliport"])
         self.assertEqual([e["ident"] for e in got["airports"]],
@@ -241,7 +243,7 @@ class DBTests(unittest.TestCase):
         self.assertEqual(got["airports"][0]["type"], "heliport")
 
     def test_query_type_counts(self):
-        self.db._apply(app.parse_airports_csv(CSV), 123.0)
+        self.db._apply(airports.parse_airports_csv(CSV), 123.0)
         got = self.db.query([39, -75, 41, -73],
                             types=["large_airport"])
         self.assertEqual(got["type_counts"]["large_airport"], 2)
@@ -264,13 +266,13 @@ class DBTests(unittest.TestCase):
         with open(os.path.join(cache_dir, "heliport.json"),
                   "w", encoding="utf-8") as fh:
             fh.write("{not json")
-        db = app.AirportDB(cache_file=self.cache, enabled=True)
+        db = airports.AirportDB(cache_file=self.cache, enabled=True)
         self.assertEqual(db.status()["count"], 1001)
         self.assertIsNone(db.updated_at)
         self.assertIn("heliport.json unreadable", db.error)
         # Missing type file behaves the same.
         os.remove(os.path.join(cache_dir, "small_airport.json"))
-        db = app.AirportDB(cache_file=self.cache, enabled=True)
+        db = airports.AirportDB(cache_file=self.cache, enabled=True)
         self.assertEqual(db.status()["count"], 0)
         self.assertIsNone(db.updated_at)
         self.assertIn("small_airport.json missing", db.error)
@@ -281,7 +283,7 @@ class DBTests(unittest.TestCase):
         with open(os.path.join(cache_dir, "meta.json"),
                   "w", encoding="utf-8") as fh:
             fh.write("{not json")
-        db = app.AirportDB(cache_file=self.cache, enabled=True)
+        db = airports.AirportDB(cache_file=self.cache, enabled=True)
         self.assertEqual(db.status()["count"], 1001)
         self.assertIsNone(db.updated_at)
         self.assertIn("meta.json unreadable", db.error)
@@ -289,13 +291,13 @@ class DBTests(unittest.TestCase):
     def test_corrupt_cache_refetches_not_fresh(self):
         with open(self.cache, "w", encoding="utf-8") as fh:
             fh.write("{not json")
-        db = app.AirportDB(cache_file=self.cache, enabled=True)
+        db = airports.AirportDB(cache_file=self.cache, enabled=True)
         self.assertEqual(db.status()["count"], 0)
         self.assertIsNone(db.updated_at)
         self.assertIn("cache load failed", db.status()["error"])
 
     def test_bbox_types_antimeridian_cap(self):
-        self.db._apply(app.parse_airports_csv(CSV), 123.0)
+        self.db._apply(airports.parse_airports_csv(CSV), 123.0)
         got = self.db.query([39, -75, 41, -73])
         self.assertEqual([e["ident"] for e in got["airports"]],
                          ["KJFK", "00A", "HEL1"])
@@ -326,19 +328,19 @@ class AuditRegressionTests(unittest.TestCase):
     def test_blank_types_param_means_none_not_all(self):
         # parse_qs drops blank values; types= (no types checked /
         # empty zoom intersection) used to become "all types".
-        self.db._apply(app.parse_airports_csv(CSV), 123.0)
-        qs = app._parse_query(
+        self.db._apply(airports.parse_airports_csv(CSV), 123.0)
+        qs = httpapi.common._parse_query(
             "bbox=39,-75,41,-73&types=&limit=1000")
         self.assertEqual(qs["types"], [""])
 
-        class Stub(app.Handler):
+        class Stub(httpapi.Handler):
             def __init__(self):
                 self.out = None
 
             def send_json(self, obj, code=200):
                 self.out = (code, obj)
-        orig = app.airports_db
-        app.airports_db = self.db
+        orig = airports.airports_db
+        airports.airports_db = self.db
         try:
             h = Stub()
             h.handle_airports(qs)
@@ -350,12 +352,12 @@ class AuditRegressionTests(unittest.TestCase):
             # bbox= is malformed, not whole-world.
             with self.assertRaises(ValueError):
                 h.handle_airports(
-                    app._parse_query("bbox=&types=heliport"))
+                    httpapi.common._parse_query("bbox=&types=heliport"))
             # Inverted latitude is malformed, not silently empty.
             with self.assertRaises(ValueError):
-                app.parse_bbox({"bbox": ["41,-75,39,-73"]})
+                httpapi.common.parse_bbox({"bbox": ["41,-75,39,-73"]})
         finally:
-            app.airports_db = orig
+            airports.airports_db = orig
 
     def test_elevation_inf_and_duplicate_idents(self):
         csv_text = CSV + (
@@ -365,7 +367,7 @@ class AuditRegressionTests(unittest.TestCase):
             "US-NY,Town,no,,,,\n"
             "11,INF2,large_airport,Huge Elev,43,-74,1e999,NA,US,"
             "US-NY,Town,no,,,,\n")
-        entries = app.parse_airports_csv(csv_text)
+        entries = airports.parse_airports_csv(csv_text)
         idents = [e["ident"] for e in entries]
         self.assertEqual(idents.count("KJFK"), 1)
         # Largest type wins for a duplicated ident.
@@ -431,7 +433,7 @@ class AuditRegressionTests(unittest.TestCase):
         data["airports"][0]["name"] = "New generation"
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(data, fh)
-        db = app.AirportDB(cache_file=self.cache, enabled=True)
+        db = airports.AirportDB(cache_file=self.cache, enabled=True)
         self.assertEqual(db.status()["count"], 1001)
         self.assertIsNone(db.updated_at)
         self.assertIn("mixed cache generations", db.error)
@@ -447,13 +449,13 @@ class AuditRegressionTests(unittest.TestCase):
             meta["updated_at"] = bad
             with open(meta_path, "w", encoding="utf-8") as fh:
                 json.dump(meta, fh)
-            db = app.AirportDB(cache_file=self.cache, enabled=True)
+            db = airports.AirportDB(cache_file=self.cache, enabled=True)
             self.assertEqual(db.status()["count"], 1001)
             self.assertIsNone(db.updated_at, bad)
             self.assertIn("updated_at", db.error)
 
     def test_partial_split_prefers_complete_legacy(self):
-        entries = app.parse_airports_csv(big_csv())
+        entries = airports.parse_airports_csv(big_csv())
         with open(self.cache, "w", encoding="utf-8") as fh:
             json.dump({"version": 1, "updated_at": time.time(),
                        "count": len(entries),
@@ -465,23 +467,23 @@ class AuditRegressionTests(unittest.TestCase):
             json.dump({"version": 3, "type": "large_airport",
                        "updated_at": 1, "count": 0,
                        "airports": []}, fh)
-        db = app.AirportDB(cache_file=self.cache, enabled=True)
+        db = airports.AirportDB(cache_file=self.cache, enabled=True)
         self.assertEqual(db.status()["count"], 1001)
         self.assertIsNone(db.error)
         self.assertFalse(os.path.exists(self.cache))
 
     def test_legacy_count_mismatch_not_fresh(self):
-        entries = app.parse_airports_csv(CSV)
+        entries = airports.parse_airports_csv(CSV)
         with open(self.cache, "w", encoding="utf-8") as fh:
             json.dump({"version": 1, "updated_at": time.time(),
                        "count": 70000, "airports": entries}, fh)
-        db = app.AirportDB(cache_file=self.cache, enabled=True)
+        db = airports.AirportDB(cache_file=self.cache, enabled=True)
         self.assertEqual(db.status()["count"], 5)
         self.assertIsNone(db.updated_at)
         self.assertIn("legacy count", db.error)
         # Split cache on disk must also queue a refresh on the
         # next load, not look fresh via file mtimes.
-        again = app.AirportDB(cache_file=self.cache, enabled=True)
+        again = airports.AirportDB(cache_file=self.cache, enabled=True)
         self.assertEqual(again.status()["count"], 5)
         self.assertIsNone(again.updated_at)
 
@@ -506,7 +508,7 @@ class AuditRegressionTests(unittest.TestCase):
         for t in threads:
             t.join()
         self.assertEqual(sorted(results), [True, True])
-        again = app.AirportDB(cache_file=self.cache, enabled=True)
+        again = airports.AirportDB(cache_file=self.cache, enabled=True)
         self.assertEqual(again.status()["count"], 1001)
         self.assertIsNone(again.error)
         # One generation only, not an A/B interleave.
@@ -525,7 +527,7 @@ class AuditRegressionTests(unittest.TestCase):
         self.assertFalse(os.path.exists(debris))
 
     def test_query_hostile_bbox_and_limit(self):
-        self.db._apply(app.parse_airports_csv(CSV), 123.0)
+        self.db._apply(airports.parse_airports_csv(CSV), 123.0)
         with self.assertRaises(ValueError):
             self.db.query([float("nan"), -75, 41, -73])
         with self.assertRaises(ValueError):
