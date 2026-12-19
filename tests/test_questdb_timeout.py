@@ -1,69 +1,70 @@
 import io, os, sys, time, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "globalmap"))
 import app, storage
+import historydb, hotcold, stores
 
 
 class CircuitBreakerTest(unittest.TestCase):
     def setUp(self):
-        app._quest_breaker_reset()
+        hotcold._quest_breaker_reset()
         self.saved = storage.questdb_query_result
         self.cfg = storage.StorageConfig(questdb_enable=True)
         self.calls = []
 
     def tearDown(self):
         storage.questdb_query_result = self.saved
-        app._quest_breaker_reset()
+        hotcold._quest_breaker_reset()
 
     def test_timeout_opens_breaker_and_fails_fast(self):
         storage.questdb_query_result = lambda *a, **k: (
             self.calls.append(1) or
             ([], "TimeoutError: timed out"))
-        rows, err = app._quest_query(self.cfg, "SELECT 1")
+        rows, err = hotcold._quest_query(self.cfg, "SELECT 1")
         self.assertIn("timed out", err)
-        self.assertTrue(app._quest_breaker_open())
-        rows, err = app._quest_query(self.cfg, "SELECT 1")
+        self.assertTrue(hotcold._quest_breaker_open())
+        rows, err = hotcold._quest_query(self.cfg, "SELECT 1")
         self.assertTrue(err.startswith("circuit open"), err)
         self.assertEqual(len(self.calls), 1)  # no second scan
 
     def test_success_resets_breaker(self):
-        app._quest_breaker.update(
+        hotcold._quest_breaker.update(
             until=time.time() - 1, failures=2,
             last_error="TimeoutError: timed out")
         storage.questdb_query_result = lambda *a, **k: (
             [{"n": 1}], "")
-        rows, err = app._quest_query(self.cfg, "SELECT 1")
+        rows, err = hotcold._quest_query(self.cfg, "SELECT 1")
         self.assertEqual(rows, [{"n": 1}])
-        self.assertFalse(app._quest_breaker_open())
-        self.assertEqual(app._quest_breaker["failures"], 0)
+        self.assertFalse(hotcold._quest_breaker_open())
+        self.assertEqual(hotcold._quest_breaker["failures"], 0)
 
     def test_sql_error_does_not_open_breaker(self):
         storage.questdb_query_result = lambda *a, **k: (
             [], "HTTP 400: bad column")
-        app._quest_query(self.cfg, "SELECT bogus")
-        self.assertFalse(app._quest_breaker_open())
+        hotcold._quest_query(self.cfg, "SELECT bogus")
+        self.assertFalse(hotcold._quest_breaker_open())
 
     def test_routed_history_circuit_open_fails_fast(self):
         # Routed history, not just _quest_query directly: a
         # timeout opens the breaker and the next refresh falls
         # back to SQLite (None) without sending another scan.
-        saved_cfg, saved_hist = app.storage_cfg, app.history
-        app.storage_cfg = storage.StorageConfig(
+        saved_cfg, saved_hist = stores.storage_cfg, historydb.history
+        stores.storage_cfg = storage.StorageConfig(
             questdb_enable=True, cold_enable=True,
             storage_reads=True, hot_retention_days=14)
-        app.history = None
+        historydb.history = None
         storage.questdb_query_result = lambda *a, **k: (
             self.calls.append(1) or
             ([], "TimeoutError: timed out"))
         try:
             now = time.time()
-            self.assertIsNone(app._routed_history(
+            self.assertIsNone(hotcold._routed_history(
                 None, now - 3600, now, 100))
-            self.assertTrue(app._quest_breaker_open())
-            self.assertIsNone(app._routed_history(
+            self.assertTrue(hotcold._quest_breaker_open())
+            self.assertIsNone(hotcold._routed_history(
                 None, now - 3600, now, 100))
             self.assertEqual(len(self.calls), 1)  # no second scan
         finally:
-            app.storage_cfg, app.history = saved_cfg, saved_hist
+            stores.storage_cfg, historydb.history = saved_cfg, saved_hist
 
 
 class BrokenPipeTest(unittest.TestCase):
@@ -96,11 +97,11 @@ class BrokenPipeTest(unittest.TestCase):
 class LogThrottleTest(unittest.TestCase):
     def test_throttles_repeats(self):
         import contextlib
-        app._log_throttle.clear()
+        hotcold._log_throttle.clear()
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             for _ in range(5):
-                app._log_throttled("k", "msg", interval=300)
+                hotcold._log_throttled("k", "msg", interval=300)
         self.assertEqual(buf.getvalue().count("msg"), 1)
 
 

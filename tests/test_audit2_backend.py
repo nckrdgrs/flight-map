@@ -14,19 +14,25 @@ from pathlib import Path
 ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "globalmap"))
 import app  # noqa: E402
+import stores  # noqa: E402
+import hotcold  # noqa: E402
+import feedhealth  # noqa: E402
+import analysis  # noqa: E402
 import planealert  # noqa: E402
 import icons  # noqa: E402
 import watchlists  # noqa: E402
 import alerts  # noqa: E402
 import historydb  # noqa: E402
 import config  # noqa: E402
+import trail  # noqa: E402
 import airspace  # noqa: E402
 import storage  # noqa: E402
 
 
 def _home(name):
     """Module that owns a name a test swaps out and restores."""
-    for mod in (config, alerts, watchlists, planealert):
+    for mod in (config, alerts, watchlists, planealert, historydb, stores,
+                hotcold, analysis, feedhealth, trail):
         if hasattr(mod, name):
             return mod
     return app
@@ -86,7 +92,7 @@ class ColdGlobTest(unittest.TestCase):
 
 class RoutingGapTest(unittest.TestCase):
     def setUp(self):
-        app._quest_breaker_reset()
+        hotcold._quest_breaker_reset()
         self.now = BASE + 20 * 86400
         cutoff = self.now - 14 * 86400
         self.floor = cutoff - (cutoff % 86400)
@@ -122,16 +128,16 @@ class RoutingGapTest(unittest.TestCase):
 
 class RoutedPartialEmptyTest(unittest.TestCase):
     def setUp(self):
-        app._quest_breaker_reset()
+        hotcold._quest_breaker_reset()
         self.tmp = tempfile.TemporaryDirectory()
         self.saved = {k: getattr(_home(k), k) for k in (
             "storage_cfg", "history", "_hot_count", "_cold_count",
             "_hot_fetch", "_cold_fetch")}
-        app.storage_cfg = storage.StorageConfig(
+        stores.storage_cfg = storage.StorageConfig(
             questdb_enable=True, cold_enable=True,
             storage_reads=True, hot_retention_days=14)
         self.hist = historydb.History(os.path.join(self.tmp.name, "h.db"))
-        app.history = self.hist
+        historydb.history = self.hist
 
     def tearDown(self):
         for k, v in self.saved.items():
@@ -142,35 +148,35 @@ class RoutedPartialEmptyTest(unittest.TestCase):
         now = time.time()
         old = now - 20 * 86400
         self.hist.record([rec(ts=old)], now=old)
-        app._cold_count = lambda *a, **k: (0, None)
-        app._hot_count = lambda *a, **k: (5, None)
+        hotcold._cold_count = lambda *a, **k: (0, None)
+        hotcold._hot_count = lambda *a, **k: (5, None)
         self.assertIsNone(
-            app._routed_history(None, old - 60, now, 100))
+            hotcold._routed_history(None, old - 60, now, 100))
 
     def test_empty_layer_without_sqlite_rows_serves(self):
         now = time.time()
-        app._cold_count = lambda *a, **k: (0, None)
-        app._hot_count = lambda *a, **k: (1, None)
-        app._hot_fetch = lambda *a, **k: {
+        hotcold._cold_count = lambda *a, **k: (0, None)
+        hotcold._hot_count = lambda *a, **k: (1, None)
+        hotcold._hot_fetch = lambda *a, **k: {
             "rows": [{"ts": now, "hex": "abc123", "lat": 1.0,
                       "lon": 2.0, "type": "B738",
                       "class": "passenger"}],
             "count": 1, "truncated": False, "sampled": False,
             "error": None}
-        out = app._routed_history(None, now - 20 * 86400, now, 100)
+        out = hotcold._routed_history(None, now - 20 * 86400, now, 100)
         self.assertIsNotNone(out)
         self.assertEqual(out["returned"], 1)
 
 
 class SamplingCapTest(unittest.TestCase):
     def test_allocate_never_exceeds_limit(self):
-        self.assertEqual(sum(app._allocate_limit(1, [10, 10])), 1)
+        self.assertEqual(sum(hotcold._allocate_limit(1, [10, 10])), 1)
         # Hot/newest segment keeps the single point.
-        self.assertEqual(app._allocate_limit(1, [10, 10]), [0, 1])
+        self.assertEqual(hotcold._allocate_limit(1, [10, 10]), [0, 1])
         for limit in (1, 2, 3, 7, 100):
             for counts in ([10, 10], [900, 100], [1, 1000],
                            [5, 5, 5]):
-                alloc = app._allocate_limit(limit, counts)
+                alloc = hotcold._allocate_limit(limit, counts)
                 self.assertLessEqual(sum(alloc), limit,
                                      (limit, counts, alloc))
 
@@ -186,13 +192,13 @@ class SamplingCapTest(unittest.TestCase):
             "_hot_fetch", "_cold_fetch")}
         self.addCleanup(lambda: [setattr(_home(k), k, v)
                                  for k, v in saved.items()])
-        app.storage_cfg = storage.StorageConfig(
+        stores.storage_cfg = storage.StorageConfig(
             questdb_enable=True, cold_enable=True,
             storage_reads=True, hot_retention_days=14)
-        app.history = historydb.History(os.path.join(tmp.name, "h.db"))
+        historydb.history = historydb.History(os.path.join(tmp.name, "h.db"))
         now = time.time()
-        app._cold_count = lambda *a, **k: (100000, None)
-        app._hot_count = lambda *a, **k: (100000, None)
+        hotcold._cold_count = lambda *a, **k: (100000, None)
+        hotcold._hot_count = lambda *a, **k: (100000, None)
         plans = {}
 
         def fetch(name):
@@ -202,9 +208,9 @@ class SamplingCapTest(unittest.TestCase):
                         "truncated": True, "sampled": True,
                         "error": None}
             return _fetch
-        app._cold_fetch = fetch("cold")
-        app._hot_fetch = fetch("hot")
-        app._routed_history(None, now - 20 * 86400, now, 100,
+        hotcold._cold_fetch = fetch("cold")
+        hotcold._hot_fetch = fetch("hot")
+        hotcold._routed_history(None, now - 20 * 86400, now, 100,
                             sampled=True)
         for name, (alloc, plan, f, t) in plans.items():
             self.assertIsNotNone(plan, name)
@@ -252,7 +258,7 @@ class GeofenceRulesTest(unittest.TestCase):
 
 class Isolation(unittest.TestCase):
     def setUp(self):
-        app._quest_breaker_reset()
+        hotcold._quest_breaker_reset()
         self.tmp = tempfile.TemporaryDirectory()
         self.saved = {k: getattr(_home(k), k) for k in (
             "ALERT_TUNING_FILE", "_alert_tuning",
@@ -267,10 +273,10 @@ class Isolation(unittest.TestCase):
         config.INTERESTING_TUNING_FILE = os.path.join(
             self.tmp.name, "interesting-tuning.json")
         alerts._alert_tuning = None
-        app._interesting_tuning = None
+        analysis._interesting_tuning = None
         config.RECEIVER_LAT, config.RECEIVER_LON = 40.0, -74.0
         config.ALERT_WEBHOOK_URL = ""
-        app.pg_store = None
+        stores.pg_store = None
         config.INTERESTING_WEBHOOK = False
         config.PLANE_ALERT_ALERT_ENABLE = False
         planealert.plane_alert = None
@@ -278,19 +284,19 @@ class Isolation(unittest.TestCase):
         config.ALERT_WATCHLIST = set()
         airspace.aircraft.clear()
         airspace.trails.clear()
-        app._prev_squawk.clear()
-        app._interesting_last.clear()
+        analysis._prev_squawk.clear()
+        analysis._interesting_last.clear()
         alerts._event_alert_last.clear()
         alerts.recent_alerts.clear()
         self.hist = historydb.History(os.path.join(self.tmp.name, "h.db"))
-        app.history = self.hist
+        historydb.history = self.hist
 
     def tearDown(self):
         for k, v in self.saved.items():
             setattr(_home(k), k, v)
         airspace.aircraft.clear()
         airspace.trails.clear()
-        app._interesting_last.clear()
+        analysis._interesting_last.clear()
         alerts.recent_alerts.clear()
         self.tmp.cleanup()
 
@@ -310,9 +316,9 @@ class InterestingPlaneAlertTest(Isolation):
         # low-and-slow alone ~20-35; plane-alert adds 40.
         # min_score 50: panel item exists (score incl. PA) but
         # the webhook must not fire on PA points.
-        app.save_interesting_tuning({"min_score": 50})
+        analysis.save_interesting_tuning({"min_score": 50})
         airspace.aircraft["abc123"] = rec(alt_baro=1000, gs=80)
-        out = app.interesting_aircraft(now=BASE)
+        out = analysis.interesting_aircraft(now=BASE)
         self.assertEqual(len(out["items"]), 1)
         self.assertIn("plane-alert", out["items"][0]["kinds"])
         self.assertEqual(len(alerts.recent_alerts), 0)
@@ -321,7 +327,7 @@ class InterestingPlaneAlertTest(Isolation):
         self._setup_pa()
         airspace.aircraft["abc123"] = rec(alt_baro=1000, gs=80,
                                      baro_rate=-5000)
-        out = app.interesting_aircraft(now=BASE)
+        out = analysis.interesting_aircraft(now=BASE)
         self.assertEqual(len(out["items"]), 1)
         self.assertEqual(len(alerts.recent_alerts), 1)
         msg = alerts.recent_alerts[0]["message"]
@@ -338,15 +344,15 @@ class InterestingPlaneAlertTest(Isolation):
         alerts._event_alert_last[("abc123", "interesting")] = BASE
         airspace.aircraft["abc123"] = rec(alt_baro=1000, gs=80,
                                      baro_rate=-5000)
-        app.interesting_aircraft(now=BASE + 10)
+        analysis.interesting_aircraft(now=BASE + 10)
         self.assertEqual(len(alerts.recent_alerts), 0)
         self.assertNotIn(("abc123", "low-and-slow"),
-                         app._interesting_last)
+                         analysis._interesting_last)
         # After the cooldown the alert fires and stamps.
-        app.interesting_aircraft(now=BASE + 4000)
+        analysis.interesting_aircraft(now=BASE + 4000)
         self.assertEqual(len(alerts.recent_alerts), 1)
         self.assertIn(("abc123", "low-and-slow"),
-                      app._interesting_last)
+                      analysis._interesting_last)
 
 
 class WebhookSanitizeTest(unittest.TestCase):
@@ -412,11 +418,11 @@ class ShortHexWatchMuteTest(Isolation):
 
 class FeedHintTest(unittest.TestCase):
     def test_extra_receiver_hint_names_extra_receivers(self):
-        hint = app._feed_hint("roof2", "connection refused")
+        hint = feedhealth._feed_hint("roof2", "connection refused")
         self.assertIn("EXTRA_RECEIVERS", hint)
         self.assertNotIn("LOCAL_AIRCRAFT_URL", hint)
         self.assertIn("LOCAL_AIRCRAFT_URL",
-                      app._feed_hint("local", "refused"))
+                      feedhealth._feed_hint("local", "refused"))
 
 
 class IconsPrecedenceTest(unittest.TestCase):
@@ -483,13 +489,13 @@ class TuningUnknownFieldTest(Isolation):
         with self.assertRaises(ValueError):
             alerts.validate_alert_tuning({"radius": 5}, now=BASE)
         with self.assertRaises(ValueError):
-            app.validate_interesting_tuning({"minscore": 5})
+            analysis.validate_interesting_tuning({"minscore": 5})
         # Frontend payload shapes still validate.
         alerts.validate_alert_tuning({
             "radius_nm": 10, "cooldown_s": None,
             "pass_radius_nm": None, "pass_eta_min": None,
             "rules": {}, "mutes": []}, now=BASE)
-        app.validate_interesting_tuning({
+        analysis.validate_interesting_tuning({
             "min_score": 10, "repeat_suppression_s": None,
             "low_alt_ft": None, "low_speed_max_kt": None,
             "rapid_descent_fpm": None, "orbit_turn_deg": None,

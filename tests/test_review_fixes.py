@@ -7,6 +7,7 @@ import unittest
 ROOT = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "globalmap"))
 import app  # noqa: E402
+import views  # noqa: E402
 import config  # noqa: E402
 import airspace  # noqa: E402
 import merge  # noqa: E402
@@ -86,7 +87,7 @@ class CarryForwardTest(unittest.TestCase):
 
     def test_private_stamp_not_public(self):
         merge.merge([self.rec("local", 1000, gs=300)])
-        pub = app._public_aircraft(airspace.aircraft["abc123"], now=1000)
+        pub = views._public_aircraft(airspace.aircraft["abc123"], now=1000)
         self.assertNotIn("_ft", pub)
 
 

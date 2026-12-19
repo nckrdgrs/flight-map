@@ -8,6 +8,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "globalmap"))
 import app  # noqa: E402
+import wikipedia  # noqa: E402
+import stores  # noqa: E402
+import analysis  # noqa: E402
+import views  # noqa: E402
 import geo  # noqa: E402
 import planealert  # noqa: E402
 import classify  # noqa: E402
@@ -51,10 +55,10 @@ class HistoryFeaturesTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.hist = historydb.History(os.path.join(self.tmp.name, "h.db"))
         self.assertTrue(self.hist.enabled)
-        app.history = self.hist
+        historydb.history = self.hist
 
     def tearDown(self):
-        app.history = None
+        historydb.history = None
         self.tmp.cleanup()
 
     def test_coverage_polar(self):
@@ -140,12 +144,12 @@ class DetectorTest(unittest.TestCase):
     def setUp(self):
         airspace.aircraft.clear()
         airspace.trails.clear()
-        app._prev_squawk.clear()
+        analysis._prev_squawk.clear()
         self.tmp = tempfile.TemporaryDirectory()
-        app.history = historydb.History(os.path.join(self.tmp.name, "h.db"))
+        historydb.history = historydb.History(os.path.join(self.tmp.name, "h.db"))
 
     def tearDown(self):
-        app.history = None
+        historydb.history = None
         airspace.aircraft.clear()
         airspace.trails.clear()
         self.tmp.cleanup()
@@ -154,9 +158,9 @@ class DetectorTest(unittest.TestCase):
         now = time.time()
         airspace.aircraft["abc123"] = rec(ts=now, alt_baro=1500, gs=80,
                                      baro_rate=-4000)
-        app._prev_squawk["abc123"] = "1200"
+        analysis._prev_squawk["abc123"] = "1200"
         airspace.aircraft["abc123"]["squawk"] = "7700"
-        items = app.interesting_aircraft(now=now)["items"]
+        items = analysis.interesting_aircraft(now=now)["items"]
         kinds = set(items[0]["kinds"])
         self.assertTrue({"low-and-slow", "rapid-descent",
                          "squawk-change"} <= kinds)
@@ -169,7 +173,7 @@ class DetectorTest(unittest.TestCase):
             lat, lon = geo.destination(40, -74, i * 30, 5)
             pts.append([lat, lon, now - 600 + i * 50])
         airspace.trails["orb001"] = pts
-        items = app.interesting_aircraft(now=now)["items"]
+        items = analysis.interesting_aircraft(now=now)["items"]
         self.assertIn("orbiting", items[0]["kinds"])
 
     def test_overhead_passes(self):
@@ -180,7 +184,7 @@ class DetectorTest(unittest.TestCase):
             airspace.aircraft["ae0001"] = rec(
                 hex_id="ae0001", ts=now, lat=41.0, track=180, gs=240,
                 dbFlags=1)
-            passes = app.overhead_passes(now=now)["passes"]
+            passes = analysis.overhead_passes(now=now)["passes"]
             self.assertEqual(len(passes), 1)
             self.assertLess(passes[0]["closest_nm"], 1)
             self.assertAlmostEqual(passes[0]["eta_s"], 900, delta=60)
@@ -206,11 +210,11 @@ class AuditFixesTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.hist = historydb.History(os.path.join(self.tmp.name, "h.db"))
         self.assertTrue(self.hist.enabled)
-        app.history = self.hist
+        historydb.history = self.hist
         airspace.aircraft.clear()
 
     def tearDown(self):
-        app.history = None
+        historydb.history = None
         airspace.aircraft.clear()
         self.tmp.cleanup()
 
@@ -264,15 +268,15 @@ class AuditFixesTest(unittest.TestCase):
         class Fake:
             def corridors(self, days=7):
                 return {"edges": [], "cells": [], "days": days}
-        old_hist, old_cache = app.history, dict(app._corridor_cache)
-        app.history = Fake()
-        app._corridor_cache.update(at=0.0, days=None, data=None)
+        old_hist, old_cache = historydb.history, dict(analysis._corridor_cache)
+        historydb.history = Fake()
+        analysis._corridor_cache.update(at=0.0, days=None, data=None)
         try:
-            self.assertEqual(app.corridors_cached(days=1)["days"], 1)
-            self.assertEqual(app.corridors_cached(days=90)["days"], 90)
+            self.assertEqual(analysis.corridors_cached(days=1)["days"], 1)
+            self.assertEqual(analysis.corridors_cached(days=90)["days"], 90)
         finally:
-            app.history = old_hist
-            app._corridor_cache.update(old_cache)
+            historydb.history = old_hist
+            analysis._corridor_cache.update(old_cache)
 
     def test_icon_coverage_case_sum_and_no_live_double_count(self):
         now = time.time()
@@ -335,21 +339,21 @@ class AuditFixesTest(unittest.TestCase):
             rules = [name for name, _ in alerts.alert_rules_for(r)]
             self.assertIn("watchlist", rules)
             airspace.aircraft["abc123"] = r
-            passes = app.overhead_passes(now=now)["passes"]
+            passes = analysis.overhead_passes(now=now)["passes"]
             self.assertEqual(len(passes), 1)
             self.assertEqual((passes[0]["lat"], passes[0]["lon"]),
                              (41.0, -74.0))
             r["alt_baro"] = "ground"  # taxiing: no pass
-            self.assertEqual(app.overhead_passes(now=now)["passes"], [])
+            self.assertEqual(analysis.overhead_passes(now=now)["passes"], [])
         finally:
             config.RECEIVER_LAT, config.RECEIVER_LON, watchlists._watchlists = old
 
     def test_expire_and_cache_bounds(self):
-        app._prev_squawk["abc123"] = "1200"
-        app._interesting_last[("abc123", "pass")] = 0
+        analysis._prev_squawk["abc123"] = "1200"
+        analysis._interesting_last[("abc123", "pass")] = 0
         merge.expire(now=time.time() + 100000)
-        self.assertNotIn("abc123", app._prev_squawk)
-        self.assertEqual(app._interesting_last, {})
+        self.assertNotIn("abc123", analysis._prev_squawk)
+        self.assertEqual(analysis._interesting_last, {})
         net._cache.clear()
         try:
             for i in range(5000):
@@ -506,11 +510,11 @@ class MenuAndWikipediaTests(unittest.TestCase):
              "thumbnail": {"source":
                            "https://upload.wikimedia.org/thumb/737.jpg"},
              "fullurl": "https://en.wikipedia.org/wiki/Boeing_737"}]}}
-        result = app.parse_wikipedia_image(payload, "q")
+        result = wikipedia.parse_wikipedia_image(payload, "q")
         self.assertEqual(result["title"], "Boeing 737")
         self.assertIn("upload.wikimedia.org", result["image"])
         self.assertIn("File:737.jpg", result["file"])
-        queries = app.wikipedia_queries(
+        queries = wikipedia.wikipedia_queries(
             registration="N123", type_name="Boeing 737-800",
             type_code="B738", operator="Acme Air")
         self.assertIn('"N123" aircraft', queries[0])
@@ -520,28 +524,28 @@ class MenuAndWikipediaTests(unittest.TestCase):
             def fetch(q):
                 calls.append(q)
                 return result if "737-800" in q else None
-            got = app.wikipedia_image(
+            got = wikipedia.wikipedia_image(
                 type_name="Boeing 737-800", type_code="B738",
                 fetcher=fetch, cache_dir=td, now=1000)
             self.assertEqual(got["title"], "Boeing 737")
             self.assertFalse(got["cached"])
-            again = app.wikipedia_image(
+            again = wikipedia.wikipedia_image(
                 type_name="Boeing 737-800", type_code="B738",
                 fetcher=lambda q: self.fail("cache miss"),
                 cache_dir=td, now=2000)
             self.assertTrue(again["cached"])
             # Negative cache.
-            self.assertIsNone(app.wikipedia_image(
+            self.assertIsNone(wikipedia.wikipedia_image(
                 type_code="ZZZZ", fetcher=lambda q: None,
                 cache_dir=td, now=3000))
-            self.assertIsNone(app.wikipedia_image(
+            self.assertIsNone(wikipedia.wikipedia_image(
                 type_code="ZZZZ",
                 fetcher=lambda q: self.fail("negative cache miss"),
                 cache_dir=td, now=4000))
             # Fetch failure degrades, not cached as negative.
             def boom(q):
                 raise OSError("down")
-            self.assertIsNone(app.wikipedia_image(
+            self.assertIsNone(wikipedia.wikipedia_image(
                 type_code="YYYY", fetcher=boom, cache_dir=td, now=5000))
 
     def _wiki_page(self, index, title, **kw):
@@ -556,7 +560,7 @@ class MenuAndWikipediaTests(unittest.TestCase):
 
     def test_wikipedia_aircraft_validation(self):
         def parse(*pages):
-            return app.parse_wikipedia_image(
+            return wikipedia.parse_wikipedia_image(
                 {"query": {"pages": list(pages)}}, "q")
         # Airline / airport / person / company / disambiguation /
         # list pages are rejected even with a thumbnail.
@@ -631,7 +635,7 @@ class MenuAndWikipediaTests(unittest.TestCase):
                       "file": None, "query": "q", "credit": "Wikipedia"}
             # Seed a pre-validation (v1) cache entry under the old key.
             import hashlib, json as _json, os as _os
-            queries = app.wikipedia_queries(type_code="B738")
+            queries = wikipedia.wikipedia_queries(type_code="B738")
             old_key = hashlib.sha256(
                 "\n".join(q.lower() for q in queries)
                 .encode("utf-8")).hexdigest()[:32]
@@ -639,7 +643,7 @@ class MenuAndWikipediaTests(unittest.TestCase):
                 _json.dump({"fetched_at": 1000, "queries": queries,
                             "result": result}, fh)
             calls = []
-            got = app.wikipedia_image(
+            got = wikipedia.wikipedia_image(
                 type_code="B738",
                 fetcher=lambda q: calls.append(q) or None,
                 cache_dir=td, now=2000)
@@ -677,14 +681,14 @@ class Audit20261216Tests(unittest.TestCase):
             "description": "American airliner",
             "thumbnail": {"source": "https://upload.wikimedia.org/x.jpg"},
             "fullurl": "javascript://en.wikipedia.org/%0aalert(1)"}]}}
-        result = app.parse_wikipedia_image(payload, "q")
+        result = wikipedia.parse_wikipedia_image(payload, "q")
         self.assertTrue(result["article"].startswith(
             "https://en.wikipedia.org/wiki/"))
         with tempfile.TemporaryDirectory() as td:
             good = {"image": "https://upload.wikimedia.org/x.jpg",
                     "title": "T",
                     "article": "https://en.wikipedia.org/wiki/T"}
-            app.wikipedia_image(type_code="B738",
+            wikipedia.wikipedia_image(type_code="B738",
                                 fetcher=lambda q: good,
                                 cache_dir=td, now=1000)
             cache_file = next(pathlib.Path(td).glob("*.json"))
@@ -694,7 +698,7 @@ class Audit20261216Tests(unittest.TestCase):
                               "title": "x",
                               "article": "javascript:alert(2)"}
             cache_file.write_text(json.dumps(meta))
-            self.assertIsNone(app.wikipedia_image(
+            self.assertIsNone(wikipedia.wikipedia_image(
                 type_code="B738", fetcher=lambda q: None,
                 cache_dir=td, now=2000))
 
@@ -706,7 +710,7 @@ class Audit20261216Tests(unittest.TestCase):
                 raise OSError("429")
             return {"image": "https://upload.wikimedia.org/x.jpg",
                     "title": "T"}
-        got = app.wikipedia_image(registration="N1",
+        got = wikipedia.wikipedia_image(registration="N1",
                                   type_name="Boeing 737",
                                   fetcher=flaky, cache_dir="",
                                   now=1000)
@@ -740,25 +744,25 @@ class Audit20261216Tests(unittest.TestCase):
             db.refresh(fetcher=lambda u:
                        "$ICAO,Category\nABC123,Historic\n")
             saved = (planealert.plane_alert, config.INTERESTING_WEBHOOK,
-                     config.PLANE_ALERT_ALERT_ENABLE, app._fire_event_alert)
+                     config.PLANE_ALERT_ALERT_ENABLE, stores._fire_event_alert)
             fired = []
             planealert.plane_alert = db
             config.INTERESTING_WEBHOOK = True
             config.PLANE_ALERT_ALERT_ENABLE = False
-            app._fire_event_alert = fired.append
+            stores._fire_event_alert = fired.append
             airspace.aircraft.clear()
             airspace.aircraft["abc123"] = rec(
                 ts=time.time(), flight="TEST1", t="B738",
                 alt_baro=30000, gs=450, squawk="1200", dbFlags=0)
             try:
-                out = app.interesting_aircraft(now=time.time())
+                out = analysis.interesting_aircraft(now=time.time())
                 self.assertEqual(out["items"][0]["kinds"],
                                  ["plane-alert"])  # panel still lists
                 self.assertEqual(fired, [])  # but no global webhook
             finally:
                 (planealert.plane_alert, config.INTERESTING_WEBHOOK,
                  config.PLANE_ALERT_ALERT_ENABLE,
-                 app._fire_event_alert) = saved
+                 stores._fire_event_alert) = saved
                 airspace.aircraft.clear()
 
     def test_class_filter_logic_under_node(self):
@@ -867,7 +871,7 @@ class ClassifierTest(unittest.TestCase):
         airspace.aircraft["abc123"] = rec(ts=time.time(), t="B738", flight="UAL1",
                                      lat=40.0, lon=-74.0)
         try:
-            out = app.snapshot()
+            out = views.snapshot()
         finally:
             airspace.aircraft.clear()
             airspace.aircraft.update(saved)

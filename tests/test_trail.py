@@ -11,6 +11,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "globalmap"))
 import app  # noqa: E402
+import trail  # noqa: E402
+import historydb  # noqa: E402
 import config  # noqa: E402
 import airspace  # noqa: E402
 
@@ -30,7 +32,7 @@ PAYLOAD = {
 
 class ParseTraceTest(unittest.TestCase):
     def test_parse_shape(self):
-        pts = app.parse_adsblol_trace(PAYLOAD)
+        pts = trail.parse_adsblol_trace(PAYLOAD)
         # stale (flags&1), out-of-range lat, junk dropped
         self.assertEqual([p["ts"] for p in pts],
                          [1000000.0, 1000030.0, 1000120.0])
@@ -40,13 +42,13 @@ class ParseTraceTest(unittest.TestCase):
         self.assertTrue(all(p["src"] == "adsblol" for p in pts))
 
     def test_parse_window_and_bad_payload(self):
-        pts = app.parse_adsblol_trace(PAYLOAD, frm=1000010,
+        pts = trail.parse_adsblol_trace(PAYLOAD, frm=1000010,
                                       to=1000060)
         self.assertEqual(len(pts), 1)
-        self.assertEqual(app.parse_adsblol_trace(None), [])
-        self.assertEqual(app.parse_adsblol_trace({"trace": []}), [])
+        self.assertEqual(trail.parse_adsblol_trace(None), [])
+        self.assertEqual(trail.parse_adsblol_trace({"trace": []}), [])
         self.assertEqual(
-            app.parse_adsblol_trace({"timestamp": "x",
+            trail.parse_adsblol_trace({"timestamp": "x",
                                      "trace": []}), [])
 
 
@@ -59,7 +61,7 @@ class MergeTrailTest(unittest.TestCase):
         own = [self.pt(100), self.pt(200)]
         up = [self.pt(101, src="adsblol"), self.pt(150, src="adsblol"),
               self.pt(199, src="adsblol")]
-        merged = app.merge_trail_points(own, up)
+        merged = trail.merge_trail_points(own, up)
         self.assertEqual([(p["ts"], p["src"]) for p in merged],
                          [(100, "own"), (150, "adsblol"), (200, "own")])
 
@@ -67,10 +69,10 @@ class MergeTrailTest(unittest.TestCase):
         pts = [self.pt(0, src="adsblol"), self.pt(60, src="adsblol"),
                self.pt(10000, src="adsblol"),
                self.pt(10060, src="adsblol")]
-        merged = app.merge_trail_points([], pts)
+        merged = trail.merge_trail_points([], pts)
         self.assertEqual([p["ts"] for p in merged], [10000, 10060])
         many = [self.pt(i * 10, src="adsblol") for i in range(1000)]
-        capped = app.merge_trail_points([], many, max_points=100)
+        capped = trail.merge_trail_points([], many, max_points=100)
         self.assertEqual(len(capped), 100)
         self.assertEqual(capped[0]["ts"], 0)
         self.assertEqual(capped[-1]["ts"], 9990)
@@ -78,14 +80,14 @@ class MergeTrailTest(unittest.TestCase):
 
 class TrailBackfillTest(unittest.TestCase):
     def setUp(self):
-        app._trail_cache.clear()
+        trail._trail_cache.clear()
         airspace.trails.clear()
-        self._history = app.history
-        app.history = None
+        self._history = historydb.history
+        historydb.history = None
 
     def tearDown(self):
-        app.history = self._history
-        app._trail_cache.clear()
+        historydb.history = self._history
+        trail._trail_cache.clear()
         airspace.trails.clear()
 
     def test_merge_counts_and_cache(self):
@@ -97,10 +99,10 @@ class TrailBackfillTest(unittest.TestCase):
                               None, "adsb_icao"],
                              [1800, 39.5, -74.5, 9500, 290, 90, 0,
                               0, None, "adsb_icao"]]}
-        with mock.patch.object(app, "fetch_adsblol_trace",
+        with mock.patch.object(trail, "fetch_adsblol_trace",
                                return_value=payload) as fetch:
-            out = app.trail_backfill("abc123", now=now)
-            out2 = app.trail_backfill("abc123", now=now + 10)
+            out = trail.trail_backfill("abc123", now=now)
+            out2 = trail.trail_backfill("abc123", now=now + 10)
         self.assertEqual(fetch.call_count, 1)   # cached
         self.assertEqual(out["counts"], {"own": 2, "adsblol": 2})
         self.assertEqual(out["upstream_error"], "")
@@ -112,9 +114,9 @@ class TrailBackfillTest(unittest.TestCase):
         airspace.trails["abc123"] = [[40.0, -74.0, now - 60],
                                 [40.1, -73.9, now - 30]]
         err = urllib.error.HTTPError("u", 429, "slow", None, None)
-        with mock.patch.object(app, "fetch_adsblol_trace",
+        with mock.patch.object(trail, "fetch_adsblol_trace",
                                side_effect=err):
-            out = app.trail_backfill("abc123", now=now)
+            out = trail.trail_backfill("abc123", now=now)
         self.assertEqual(out["counts"], {"own": 2, "adsblol": 0})
         self.assertIn("429", out["upstream_error"])
 
@@ -122,8 +124,8 @@ class TrailBackfillTest(unittest.TestCase):
         now = time.time()
         airspace.trails["~abc12"] = [[40.0, -74.0, now - 60],
                                 [40.1, -73.9, now - 30]]
-        with mock.patch.object(app, "fetch_adsblol_trace") as fetch:
-            out = app.trail_backfill("~abc12", now=now)
+        with mock.patch.object(trail, "fetch_adsblol_trace") as fetch:
+            out = trail.trail_backfill("~abc12", now=now)
         fetch.assert_not_called()
         self.assertEqual(out["counts"]["own"], 2)
         self.assertIn("non-ICAO", out["upstream_error"])
@@ -134,16 +136,16 @@ class TrailAuditRegressionTest(unittest.TestCase):
     leg trim, bounds, graceful history failure."""
 
     def setUp(self):
-        app._trail_cache.clear()
-        app._trail_inflight.clear()
+        trail._trail_cache.clear()
+        trail._trail_inflight.clear()
         airspace.trails.clear()
-        self._history = app.history
-        app.history = None
+        self._history = historydb.history
+        historydb.history = None
 
     def tearDown(self):
-        app.history = self._history
-        app._trail_cache.clear()
-        app._trail_inflight.clear()
+        historydb.history = self._history
+        trail._trail_cache.clear()
+        trail._trail_inflight.clear()
         airspace.trails.clear()
 
     def pt(self, ts, lat=40.0, lon=-74.0, src="own", **kw):
@@ -156,8 +158,8 @@ class TrailAuditRegressionTest(unittest.TestCase):
             [1200, 40.0, -74.0, "ground", 0, 90, 0],
             [2400, 40.0, -74.0, "ground", 0, 90, 2],  # new leg
             [3000, 41.0, -73.0, 9000, 280, 90, 0]]}
-        merged = app.merge_trail_points(
-            [], app.parse_adsblol_trace(payload))
+        merged = trail.merge_trail_points(
+            [], trail.parse_adsblol_trace(payload))
         self.assertEqual([p["ts"] for p in merged], [3400, 4000])
 
     def test_stale_new_leg_marker_carries_to_next_fix(self):
@@ -165,12 +167,12 @@ class TrailAuditRegressionTest(unittest.TestCase):
             [0, 40.0, -74.0, 1000, 200, 90, 0],
             [600, 40.0, -74.0, 1000, 200, 90, 3],  # stale + new leg
             [1200, 41.0, -73.0, 9000, 280, 90, 0]]}
-        merged = app.merge_trail_points(
-            [], app.parse_adsblol_trace(payload))
+        merged = trail.merge_trail_points(
+            [], trail.parse_adsblol_trace(payload))
         self.assertEqual([p["ts"] for p in merged], [2200])
 
     def test_gap_trim_one_point_last_segment(self):
-        merged = app.merge_trail_points(
+        merged = trail.merge_trail_points(
             [], [self.pt(0, src="adsblol"), self.pt(60, src="adsblol"),
                  self.pt(10000, src="adsblol")])
         self.assertEqual([p["ts"] for p in merged], [10000])
@@ -179,7 +181,7 @@ class TrailAuditRegressionTest(unittest.TestCase):
         own = [self.pt(100, lon=179.999)]
         up = [self.pt(101, lon=-179.999, src="adsblol",
                       alt=10000, gs=300, leg=True)]
-        merged = app.merge_trail_points(own, up)
+        merged = trail.merge_trail_points(own, up)
         self.assertEqual(len(merged), 1)
         self.assertEqual(merged[0]["src"], "own")
         self.assertEqual(merged[0]["alt"], 10000)
@@ -201,9 +203,9 @@ class TrailAuditRegressionTest(unittest.TestCase):
 
         def worker():
             barrier.wait()
-            app.trail_backfill("abc123")
+            trail.trail_backfill("abc123")
 
-        with mock.patch.object(app, "fetch_adsblol_trace",
+        with mock.patch.object(trail, "fetch_adsblol_trace",
                                side_effect=slow_fetch):
             threads = [threading.Thread(target=worker)
                        for _ in range(5)]
@@ -219,10 +221,10 @@ class TrailAuditRegressionTest(unittest.TestCase):
             [100, 40.0, -74.0, 1, 1, 0, 0],
             [3600, 40.5, -73.5, 1, 1, 0, 0],
             [7200, 41.0, -73.0, 1, 1, 0, 0]]}
-        with mock.patch.object(app, "fetch_adsblol_trace",
+        with mock.patch.object(trail, "fetch_adsblol_trace",
                                return_value=payload) as fetch:
-            app.trail_backfill("abc123", now=now)
-            out = app.trail_backfill("abc123", now=now + 200)
+            trail.trail_backfill("abc123", now=now)
+            out = trail.trail_backfill("abc123", now=now + 200)
         self.assertEqual(fetch.call_count, 1)
         self.assertTrue(all(p["ts"] >= now + 200 - 86400
                             for p in out["points"]))
@@ -230,12 +232,12 @@ class TrailAuditRegressionTest(unittest.TestCase):
     def test_empty_trace_negative_cached_briefly(self):
         now = time.time()
         payload = {"timestamp": now, "trace": []}
-        with mock.patch.object(app, "fetch_adsblol_trace",
+        with mock.patch.object(trail, "fetch_adsblol_trace",
                                return_value=payload) as fetch:
-            app.trail_backfill("abc123", now=now)
-            app.trail_backfill("abc123", now=now + 30)
+            trail.trail_backfill("abc123", now=now)
+            trail.trail_backfill("abc123", now=now + 30)
             self.assertEqual(fetch.call_count, 1)
-            app.trail_backfill("abc123", now=now + 61)
+            trail.trail_backfill("abc123", now=now + 61)
             self.assertEqual(fetch.call_count, 2)
 
     def test_huge_trace_bounded_in_cache(self):
@@ -243,12 +245,12 @@ class TrailAuditRegressionTest(unittest.TestCase):
         big = {"timestamp": now - 80000, "trace": [
             [i * 1.6, 40.0, -74.0, 1, 1, 0, 0]
             for i in range(50000)]}
-        with mock.patch.object(app, "fetch_adsblol_trace",
+        with mock.patch.object(trail, "fetch_adsblol_trace",
                                return_value=big):
-            out = app.trail_backfill("abc123", now=now)
-        cached = app._trail_cache["abc123"][1]
+            out = trail.trail_backfill("abc123", now=now)
+        cached = trail._trail_cache["abc123"][1]
         self.assertLessEqual(len(cached),
-                             app._TRAIL_CACHE_MAX_PER_HEX + 1)
+                             trail._TRAIL_CACHE_MAX_PER_HEX + 1)
         self.assertEqual(cached[-1]["ts"], now - 80000 + 49999 * 1.6)
         self.assertLessEqual(len(out["points"]),
                              config.TRAIL_BACKFILL_MAX_POINTS)
@@ -261,15 +263,15 @@ class TrailAuditRegressionTest(unittest.TestCase):
                 raise RuntimeError("db corrupt")
 
         now = time.time()
-        app.history = BadHistory()
+        historydb.history = BadHistory()
         airspace.trails["abc123"] = [[40.0, -74.0, now - 60],
                                 [40.1, -73.9, now - 30]]
         payload = {"timestamp": now - 3600, "trace": [
             [0, 39.0, -75.0, 9000, 280, 90, 0],
             [1800, 39.5, -74.5, 9500, 290, 90, 0]]}
-        with mock.patch.object(app, "fetch_adsblol_trace",
+        with mock.patch.object(trail, "fetch_adsblol_trace",
                                return_value=payload):
-            out = app.trail_backfill("abc123", now=now)
+            out = trail.trail_backfill("abc123", now=now)
         self.assertEqual(out["counts"], {"own": 2, "adsblol": 2})
 
     def test_trail_endpoint_non_icao_own_only(self):
@@ -282,7 +284,7 @@ class TrailAuditRegressionTest(unittest.TestCase):
         thread.start()
         base = "http://127.0.0.1:%d" % server.server_address[1]
         try:
-            with mock.patch.object(app, "fetch_adsblol_trace") as f:
+            with mock.patch.object(trail, "fetch_adsblol_trace") as f:
                 with urllib.request.urlopen(
                         base + "/api/trail/%7Eabc12",
                         timeout=5) as resp:
