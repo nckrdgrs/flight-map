@@ -17,6 +17,7 @@ import unittest
 ROOT = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "globalmap"))
 import app  # noqa: E402
+import historydb  # noqa: E402
 import config  # noqa: E402
 
 HTML = (ROOT / "globalmap" / "index.html").read_text()
@@ -28,7 +29,7 @@ class CoverageRollupTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self._saved = (config.RECEIVER_LAT, config.RECEIVER_LON)
         config.RECEIVER_LAT, config.RECEIVER_LON = 40.0, -74.0
-        self.hist = app.History(os.path.join(self.tmp.name, "h.db"))
+        self.hist = historydb.History(os.path.join(self.tmp.name, "h.db"))
         self.assertTrue(self.hist.enabled)
 
     def tearDown(self):
@@ -116,15 +117,15 @@ class CoverageRollupTest(unittest.TestCase):
         self.assertEqual(cov["points"], 1)
 
     def test_settings_distinguish_history_off_and_receiver(self):
-        off = app.History(os.path.join(self.tmp.name, "off.db"),
+        off = historydb.History(os.path.join(self.tmp.name, "off.db"),
                           enabled=False)
-        settings = app.coverage_settings(off)
+        settings = historydb.coverage_settings(off)
         self.assertFalse(settings["available"])
         self.assertFalse(settings["history_open"])
         self.assertTrue(any("READSB_LAT" in r
                             for r in settings["required"]))
         config.RECEIVER_LAT, config.RECEIVER_LON = None, None
-        settings = app.coverage_settings(self.hist)
+        settings = historydb.coverage_settings(self.hist)
         self.assertFalse(settings["available"])
         self.assertFalse(settings["receiver_position_set"])
         self.assertTrue(settings["history_open"])

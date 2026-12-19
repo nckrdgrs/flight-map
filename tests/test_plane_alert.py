@@ -8,6 +8,8 @@ import unittest
 sys.path.insert(
     0, os.path.join(os.path.dirname(__file__), "..", "globalmap"))
 import app  # noqa: E402
+import planealert  # noqa: E402
+import alerts  # noqa: E402
 import config  # noqa: E402
 import airspace  # noqa: E402
 
@@ -31,7 +33,7 @@ ABC123,N123,,,,,,,,,,
 
 class ParseTests(unittest.TestCase):
     def test_parse_quoted_missing_dup_and_tilde(self):
-        entries = app.parse_plane_alert_csv(DB_CSV)
+        entries = planealert.parse_plane_alert_csv(DB_CSV)
         self.assertEqual(set(entries), {"abc123", "def456", "00aa11"})
         self.assertEqual(entries["abc123"]["operator"], "Acme, Inc.")
         self.assertEqual(entries["abc123"]["category"], "Dictator Alert")
@@ -39,12 +41,12 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(entries["def456"]["category"], "Police Forces")
 
     def test_category_allowlist(self):
-        entries = app.parse_plane_alert_csv(
+        entries = planealert.parse_plane_alert_csv(
             DB_CSV, categories={"police forces"})
         self.assertEqual(set(entries), {"def456"})
 
     def test_images_first_nonempty(self):
-        images = app.parse_plane_images_csv(IMAGES_CSV)
+        images = planealert.parse_plane_images_csv(IMAGES_CSV)
         self.assertEqual(images["abc123"], "https://example.com/img.jpg")
         self.assertEqual(images["def456"], "https://example.com/img2.jpg")
 
@@ -52,13 +54,13 @@ class ParseTests(unittest.TestCase):
 class DBTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.db = app.PlaneAlertDB(cache_dir=self.tmp.name,
+        self.db = planealert.PlaneAlertDB(cache_dir=self.tmp.name,
                                    enabled=True, categories=set())
-        self._saved = app.plane_alert
-        app.plane_alert = self.db
+        self._saved = planealert.plane_alert
+        planealert.plane_alert = self.db
 
     def tearDown(self):
-        app.plane_alert = self._saved
+        planealert.plane_alert = self._saved
         self.tmp.cleanup()
 
     def fake_fetch(self, url):
@@ -80,7 +82,7 @@ class DBTests(unittest.TestCase):
         self.assertIsNone(self.db.lookup("~ABC123"))
         self.assertEqual(self.db.lookup("111aaa")["category"], "PIA")
         # Cache fallback: a fresh instance loads from disk.
-        again = app.PlaneAlertDB(cache_dir=self.tmp.name,
+        again = planealert.PlaneAlertDB(cache_dir=self.tmp.name,
                                  enabled=True, categories=set())
         self.assertEqual(again.status()["count"], 4)
         self.assertIsNotNone(again.updated_at)
@@ -120,9 +122,9 @@ class DBTests(unittest.TestCase):
             config.RECEIVER_LAT, config.RECEIVER_LON = 40.0, -74.0
             config.PLANE_ALERT_ALERT_ENABLE = False
             self.assertNotIn("plane-alert",
-                             [r for r, _ in app.alert_rules_for(rec)])
+                             [r for r, _ in alerts.alert_rules_for(rec)])
             config.PLANE_ALERT_ALERT_ENABLE = True
-            rules = dict(app.alert_rules_for(rec))
+            rules = dict(alerts.alert_rules_for(rec))
             self.assertIn("plane-alert", rules)
             self.assertIn("Dictator Alert", rules["plane-alert"])
         finally:
@@ -135,13 +137,13 @@ class Audit20261216Tests(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.db = app.PlaneAlertDB(cache_dir=self.tmp.name,
+        self.db = planealert.PlaneAlertDB(cache_dir=self.tmp.name,
                                    enabled=True, categories=set())
-        self._saved = app.plane_alert
-        app.plane_alert = self.db
+        self._saved = planealert.plane_alert
+        planealert.plane_alert = self.db
 
     def tearDown(self):
-        app.plane_alert = self._saved
+        planealert.plane_alert = self._saved
         self.tmp.cleanup()
 
     def fetch_ok(self, url):
@@ -169,7 +171,7 @@ class Audit20261216Tests(unittest.TestCase):
         self.assertTrue(self.db.refresh(fetcher=fetch))
         self.assertEqual(self.db.status()["count"], 4)
         self.assertIn("pia fetch failed", self.db.error)
-        again = app.PlaneAlertDB(cache_dir=self.tmp.name,
+        again = planealert.PlaneAlertDB(cache_dir=self.tmp.name,
                                  enabled=True, categories=set())
         self.assertEqual(again.status()["count"], 4)
         self.assertIsNone(again.error)
@@ -197,7 +199,7 @@ class Audit20261216Tests(unittest.TestCase):
         config.PLANE_ALERT_PIA_ENABLE = False
         config.PLANE_ALERT_IMAGES_ENABLE = False
         try:
-            again = app.PlaneAlertDB(cache_dir=self.tmp.name,
+            again = planealert.PlaneAlertDB(cache_dir=self.tmp.name,
                                      enabled=True, categories=set())
         finally:
             (config.PLANE_ALERT_PIA_ENABLE,
@@ -211,14 +213,14 @@ class Audit20261216Tests(unittest.TestCase):
     def test_corrupt_cache_not_stamped_fresh(self):
         (pathlib.Path(self.tmp.name) / "plane-alert-db.csv").write_text(
             "<html>error</html>\n")
-        db = app.PlaneAlertDB(cache_dir=self.tmp.name,
+        db = planealert.PlaneAlertDB(cache_dir=self.tmp.name,
                               enabled=True, categories=set())
         self.assertEqual(db.status()["count"], 0)
         self.assertIsNone(db.updated_at)  # refresher fetches now
         self.assertIn("no usable entries", db.error)
 
     def test_uncategorised_and_short_hex(self):
-        entries = app.parse_plane_alert_csv("$ICAO,Category\nABC12,\n")
+        entries = planealert.parse_plane_alert_csv("$ICAO,Category\nABC12,\n")
         self.assertEqual(entries, {"0abc12": {"category": "Uncategorised"}})
         self.db._apply({"db": "$ICAO,Category\nABC12,\n"}, time.time())
         self.assertIsNotNone(self.db.lookup("0abc12"))
@@ -226,7 +228,7 @@ class Audit20261216Tests(unittest.TestCase):
                          {"Uncategorised": 1})
 
     def test_field_lengths_capped(self):
-        entries = app.parse_plane_alert_csv(
+        entries = planealert.parse_plane_alert_csv(
             "$ICAO,Category,$Operator,$#Link\nABC123,"
             + "c" * 500 + "," + "o" * 500 + ",https://e.com/"
             + "u" * 5000 + "\n")

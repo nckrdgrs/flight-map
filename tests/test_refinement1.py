@@ -9,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "globalmap"))
 import app  # noqa: E402
+import historydb  # noqa: E402
 import airspace  # noqa: E402
 import storage  # noqa: E402
 
@@ -174,7 +175,7 @@ class SqliteSamplingTest(unittest.TestCase):
     def setUp(self):
         app._quest_breaker_reset()
         self.tmp = tempfile.TemporaryDirectory()
-        self.hist = app.History(os.path.join(self.tmp.name, "h.db"))
+        self.hist = historydb.History(os.path.join(self.tmp.name, "h.db"))
         self.old_history = app.history
         self.old_cfg = app.storage_cfg
         app.history = self.hist
@@ -299,7 +300,7 @@ class RoutedHistoryTest(unittest.TestCase):
     def test_routed_layer_error_falls_back_to_sqlite(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        hist = app.History(os.path.join(tmp.name, "h.db"))
+        hist = historydb.History(os.path.join(tmp.name, "h.db"))
         app.history = hist
         now = time.time()
         r = rec("abc123", now)
@@ -345,7 +346,7 @@ class HandlerTest(unittest.TestCase):
         self.old_aircraft = dict(airspace.aircraft)
         app.storage_cfg = None
         self.tmp = tempfile.TemporaryDirectory()
-        app.history = app.History(
+        app.history = historydb.History(
             os.path.join(self.tmp.name, "h.db"))
 
     def tearDown(self):

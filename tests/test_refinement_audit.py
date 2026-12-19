@@ -10,6 +10,9 @@ import unittest
 ROOT = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "globalmap"))
 import app  # noqa: E402
+import icons  # noqa: E402
+import watchlists  # noqa: E402
+import alerts  # noqa: E402
 import net  # noqa: E402
 import merge  # noqa: E402
 import feeds  # noqa: E402
@@ -25,11 +28,11 @@ class MuteValidationTest(unittest.TestCase):
     def test_emergency_9999_mute_rejected(self):
         # Used to validate (category matches) but never match.
         with self.assertRaises(ValueError):
-            app.validate_alert_tuning(
+            alerts.validate_alert_tuning(
                 {"mutes": [{"rule": "emergency-9999"}]}, now=NOW)
 
     def test_real_emergency_and_category_mutes_ok(self):
-        out = app.validate_alert_tuning(
+        out = alerts.validate_alert_tuning(
             {"mutes": [{"rule": "emergency-7700"},
                        {"rule": "geofence"}]}, now=NOW)
         self.assertEqual(len(out["mutes"]), 2)
@@ -37,7 +40,7 @@ class MuteValidationTest(unittest.TestCase):
     def test_non_string_mute_hex_rule_rejected(self):
         for mute in ({"hex": True}, {"hex": 123}, {"rule": 7}):
             with self.assertRaises(ValueError):
-                app.validate_alert_tuning({"mutes": [mute]}, now=NOW)
+                alerts.validate_alert_tuning({"mutes": [mute]}, now=NOW)
 
 
 class FeedHealthBasisTest(unittest.TestCase):
@@ -74,7 +77,7 @@ class IconPrecedenceTest(unittest.TestCase):
             pathlib.Path(custom, name + ".svg").write_text("<svg/>")
         if icons_json is not None:
             pathlib.Path(custom, "icons.json").write_text(icons_json)
-        return app.icons_manifest(custom_dir=custom)
+        return icons.icons_manifest(custom_dir=custom)
 
     def test_user_family_beats_bundled_exact(self):
         m = self.manifest(["cessna"])
@@ -201,7 +204,7 @@ class BackendAuditTest(unittest.TestCase):
                                "emergency-7700":
                                {"enabled": True}}}):
             with self.assertRaises(ValueError):
-                app.validate_alert_tuning(bad, now=NOW)
+                alerts.validate_alert_tuning(bad, now=NOW)
         with self.assertRaises(ValueError):
             app.validate_interesting_tuning({"kinds": []})
 
@@ -274,28 +277,28 @@ class BackendAuditTest(unittest.TestCase):
                                  "flags": ["watchlist"],
                                  "alert": True}}
         old = (app.geofence_tracker, app._fences_cache,
-               app._watchlists, app.pg_store)
+               watchlists._watchlists, app.pg_store)
         try:
             app.geofence_tracker = storage.GeofenceTracker([fence])
             app._fences_cache = [fence]
-            app._watchlists = app._default_watchlist_state({"N123UA"})
+            watchlists._watchlists = watchlists._default_watchlist_state({"N123UA"})
             app.pg_store = None
-            app.recent_alerts.clear()
+            alerts.recent_alerts.clear()
             app._geofence_scan(
                 [{"hex": "def456", "lat": 40, "lon": -74,
                   "_pos_time": NOW, "flight": "UAL2",
                   "r": "N123UA", "t": "B738"}], NOW)
-            self.assertTrue(list(app.recent_alerts))
+            self.assertTrue(list(alerts.recent_alerts))
         finally:
             (app.geofence_tracker, app._fences_cache,
-             app._watchlists, app.pg_store) = old
+             watchlists._watchlists, app.pg_store) = old
 
 
 class BackendAudit2Test(unittest.TestCase):
     def test_webhook_text_sanitised(self):
         alert = {"hex": "test", "test": True, "rule": "geofence_test",
                  "message": "TEST @everyone https://evil.example/x"}
-        payload = app.build_webhook_payload("discord", alert)
+        payload = alerts.build_webhook_payload("discord", alert)
         self.assertNotIn("evil.example", payload["content"])
         self.assertNotIn("@everyone", payload["content"])
         self.assertNotIn("icao=test", payload["content"])

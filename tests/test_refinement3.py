@@ -18,13 +18,20 @@ from datetime import datetime, timezone
 ROOT = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "globalmap"))
 import app  # noqa: E402
+import alerts  # noqa: E402
+import historydb  # noqa: E402
 import config  # noqa: E402
+import planealert  # noqa: E402
+import watchlists  # noqa: E402
 import storage  # noqa: E402
 
 
 def _home(name):
     """Module that owns a name a test swaps out and restores."""
-    return config if hasattr(config, name) else app
+    for mod in (config, alerts, watchlists, planealert):
+        if hasattr(mod, name):
+            return mod
+    return app
 
 HTML = ((ROOT / "globalmap" / "index.html").read_text()
         + (ROOT / "globalmap" / "style.css").read_text())
@@ -65,23 +72,23 @@ class TuningIsolation(unittest.TestCase):
                 "history", "_fences_cache", "geofence_tracker")}
         config.ALERT_TUNING_FILE = os.path.join(
             self.tmp.name, "alert-tuning.json")
-        app._alert_tuning = None
-        app._alert_tuning_error = ""
+        alerts._alert_tuning = None
+        alerts._alert_tuning_error = ""
         config.RECEIVER_LAT, config.RECEIVER_LON = 40.0, -74.0
         config.ALERT_WEBHOOK_URL = ""
         app.pg_store = None
-        app._alert_last.clear()
-        app._event_alert_last.clear()
+        alerts._alert_last.clear()
+        alerts._event_alert_last.clear()
         app._interesting_last.clear()
-        app.recent_alerts.clear()
+        alerts.recent_alerts.clear()
 
     def tearDown(self):
         for k, v in self._saved.items():
             setattr(_home(k), k, v)
-        app._alert_last.clear()
-        app._event_alert_last.clear()
+        alerts._alert_last.clear()
+        alerts._event_alert_last.clear()
         app._interesting_last.clear()
-        app.recent_alerts.clear()
+        alerts.recent_alerts.clear()
         self.tmp.cleanup()
 
     def rec(self, **kw):
@@ -93,7 +100,7 @@ class TuningIsolation(unittest.TestCase):
 
 class DetailDepthTest(TuningIsolation):
     def make_history(self):
-        hist = app.History(os.path.join(self.tmp.name, "h.db"))
+        hist = historydb.History(os.path.join(self.tmp.name, "h.db"))
         rows = [
             (BASE, "abc123", 40.0, -74.0, 10000, "UAL123", "local",
              0, "1200", 250, "B738"),
@@ -132,7 +139,7 @@ class DetailDepthTest(TuningIsolation):
                          ["7700", "2000"])
         self.assertEqual(hist.squawk_history("ffffff")["changes"], [])
         self.assertEqual(
-            app.History(os.path.join(self.tmp.name, "x.db"), False)
+            historydb.History(os.path.join(self.tmp.name, "x.db"), False)
             .squawk_history("abc123")["changes"], [])
 
     def test_sighting_summary_sqlite(self):
@@ -196,13 +203,13 @@ class DetailDepthTest(TuningIsolation):
 
 class AlertTuningTest(TuningIsolation):
     def test_env_defaults_then_persisted_overrides(self):
-        payload = app.alert_tuning_payload(now=BASE)
+        payload = alerts.alert_tuning_payload(now=BASE)
         self.assertEqual(payload["effective"]["radius_nm"],
                          config.ALERT_RADIUS_NM)
         self.assertEqual(payload["effective"]["cooldown_s"],
                          config.ALERT_COOLDOWN_S)
         self.assertIsNone(payload["tuning"]["radius_nm"])
-        app.save_alert_tuning(
+        alerts.save_alert_tuning(
             {"radius_nm": 25, "cooldown_s": 600,
              "pass_radius_nm": 10, "pass_eta_min": 5,
              "rules": {"military": {"enabled": False,
@@ -210,25 +217,25 @@ class AlertTuningTest(TuningIsolation):
              "mutes": [{"hex": "ABC123", "rule": None,
                         "expires_at": 4102444800}]}, now=BASE)
         # file really persisted, reload from disk
-        app._alert_tuning = None
-        payload = app.alert_tuning_payload(now=BASE)
+        alerts._alert_tuning = None
+        payload = alerts.alert_tuning_payload(now=BASE)
         self.assertEqual(payload["effective"]["radius_nm"], 25)
         self.assertEqual(payload["effective"]["cooldown_s"], 600)
-        self.assertEqual(app.pass_radius_nm(), 10)
-        self.assertEqual(app.pass_eta_min(), 5)
-        self.assertEqual(app.alert_cooldown_s("military"), 60)
-        self.assertEqual(app.alert_cooldown_s("watchlist"), 600)
-        self.assertFalse(app.alert_rule_enabled("military"))
-        self.assertTrue(app.alert_muted("abc123", "watchlist", now=BASE))
-        self.assertFalse(app.alert_muted(
+        self.assertEqual(alerts.pass_radius_nm(), 10)
+        self.assertEqual(alerts.pass_eta_min(), 5)
+        self.assertEqual(alerts.alert_cooldown_s("military"), 60)
+        self.assertEqual(alerts.alert_cooldown_s("watchlist"), 600)
+        self.assertFalse(alerts.alert_rule_enabled("military"))
+        self.assertTrue(alerts.alert_muted("abc123", "watchlist", now=BASE))
+        self.assertFalse(alerts.alert_muted(
             "abc123", "watchlist", now=4102444801))
         on_disk = json.loads(pathlib.Path(
             config.ALERT_TUNING_FILE).read_text())
         self.assertEqual(on_disk["radius_nm"], 25)
         # reset = env defaults again (nulls follow .env)
-        app.save_alert_tuning(app._default_tuning(), now=BASE)
-        self.assertEqual(app.alert_radius_nm(), config.ALERT_RADIUS_NM)
-        self.assertTrue(app.alert_rule_enabled("military"))
+        alerts.save_alert_tuning(alerts._default_tuning(), now=BASE)
+        self.assertEqual(alerts.alert_radius_nm(), config.ALERT_RADIUS_NM)
+        self.assertTrue(alerts.alert_rule_enabled("military"))
 
     def test_validation_and_corrupt_file(self):
         for bad in ({"radius_nm": -1}, {"radius_nm": "x"},
@@ -240,60 +247,60 @@ class AlertTuningTest(TuningIsolation):
                     {"mutes": [{"rule": "nope"}]},
                     {"mutes": [{"hex": "abc123"}] * 201}):
             with self.assertRaises(ValueError, msg=str(bad)):
-                app.validate_alert_tuning(bad, now=BASE)
+                alerts.validate_alert_tuning(bad, now=BASE)
         # expired mutes prune instead of erroring
-        out = app.validate_alert_tuning(
+        out = alerts.validate_alert_tuning(
             {"mutes": [{"hex": "abc123", "expires_at": BASE - 1}]},
             now=BASE)
         self.assertEqual(out["mutes"], [])
         pathlib.Path(config.ALERT_TUNING_FILE).write_text("{not json")
-        app._alert_tuning = None
-        payload = app.alert_tuning_payload(now=BASE)
+        alerts._alert_tuning = None
+        payload = alerts.alert_tuning_payload(now=BASE)
         self.assertEqual(payload["effective"]["radius_nm"],
                          config.ALERT_RADIUS_NM)
         self.assertIn("ignored", payload["error"])
 
     def test_radius_rule_and_mute_gate_alerts(self):
         # tuned radius: military at ~8 nm inside 100, outside 5
-        app.save_alert_tuning({"radius_nm": 5}, now=BASE)
+        alerts.save_alert_tuning({"radius_nm": 5}, now=BASE)
         self.assertEqual(
-            app.evaluate_alerts(self.rec(dbFlags=1), now=BASE), [])
-        app.save_alert_tuning({"radius_nm": 50}, now=BASE)
-        fired = app.evaluate_alerts(self.rec(dbFlags=1), now=BASE)
+            alerts.evaluate_alerts(self.rec(dbFlags=1), now=BASE), [])
+        alerts.save_alert_tuning({"radius_nm": 50}, now=BASE)
+        fired = alerts.evaluate_alerts(self.rec(dbFlags=1), now=BASE)
         self.assertEqual([a["rule"] for a in fired], ["military"])
         # rule toggle silences emergency
-        app.save_alert_tuning(
+        alerts.save_alert_tuning(
             {"rules": {"emergency": {"enabled": False}}}, now=BASE)
-        self.assertEqual(app.evaluate_alerts(
+        self.assertEqual(alerts.evaluate_alerts(
             self.rec(squawk="7700"), now=BASE + 10000), [])
         # mute by hex, then expiry lets it fire again
-        app.save_alert_tuning(
+        alerts.save_alert_tuning(
             {"mutes": [{"hex": "abc123",
                         "expires_at": BASE + 100}]}, now=BASE)
-        self.assertEqual(app.evaluate_alerts(
+        self.assertEqual(alerts.evaluate_alerts(
             self.rec(squawk="7700"), now=BASE + 50), [])
-        fired = app.evaluate_alerts(
+        fired = alerts.evaluate_alerts(
             self.rec(squawk="7700"), now=BASE + 200)
         self.assertEqual([a["rule"] for a in fired], ["emergency-7700"])
         # specific-rule mute: 7700 muted, 7600 not
-        app.save_alert_tuning(
+        alerts.save_alert_tuning(
             {"mutes": [{"rule": "emergency-7700"}]}, now=BASE)
-        app._alert_last.clear()
-        self.assertEqual(app.evaluate_alerts(
+        alerts._alert_last.clear()
+        self.assertEqual(alerts.evaluate_alerts(
             self.rec(squawk="7700"), now=BASE + 10000), [])
-        fired = app.evaluate_alerts(
+        fired = alerts.evaluate_alerts(
             self.rec(squawk="7600"), now=BASE + 10000)
         self.assertEqual([a["rule"] for a in fired], ["emergency-7600"])
 
     def test_per_rule_cooldown(self):
-        app.save_alert_tuning(
+        alerts.save_alert_tuning(
             {"cooldown_s": 3600,
              "rules": {"emergency": {"cooldown_s": 60}}}, now=BASE)
-        self.assertEqual(len(app.evaluate_alerts(
+        self.assertEqual(len(alerts.evaluate_alerts(
             self.rec(squawk="7700"), now=BASE)), 1)
-        self.assertEqual(app.evaluate_alerts(
+        self.assertEqual(alerts.evaluate_alerts(
             self.rec(squawk="7700"), now=BASE + 59), [])
-        self.assertEqual(len(app.evaluate_alerts(
+        self.assertEqual(len(alerts.evaluate_alerts(
             self.rec(squawk="7700"), now=BASE + 61)), 1)
 
     def test_fire_event_gate_and_test_bypass(self):
@@ -304,14 +311,14 @@ class AlertTuningTest(TuningIsolation):
         self.assertIsNotNone(app._fire_event_alert(
             dict(ev, ts=BASE + 10)))
         # explicit per-rule cooldown gates
-        app.save_alert_tuning(
+        alerts.save_alert_tuning(
             {"rules": {"geofence": {"cooldown_s": 3600}}}, now=BASE)
-        app._event_alert_last.clear()
+        alerts._event_alert_last.clear()
         self.assertIsNotNone(app._fire_event_alert(dict(ev)))
         self.assertIsNone(app._fire_event_alert(
             dict(ev, ts=BASE + 10)))
         # mute gates, test-fire bypasses tuning
-        app.save_alert_tuning(
+        alerts.save_alert_tuning(
             {"mutes": [{"hex": "abc123", "rule": "geofence"}]},
             now=BASE)
         self.assertIsNone(app._fire_event_alert(
@@ -321,13 +328,13 @@ class AlertTuningTest(TuningIsolation):
             test=True, sync=True)
         self.assertTrue(alert["test"])
         self.assertFalse(alert["delivered"])  # no webhook configured
-        payload = app.build_webhook_payload("generic", alert)
+        payload = alerts.build_webhook_payload("generic", alert)
         self.assertTrue(payload["test"])
         self.assertEqual(payload["event"], "flight_alert_test")
         self.assertIn("TEST", payload["text"])
-        self.assertIn("TEST", app.build_webhook_payload(
+        self.assertIn("TEST", alerts.build_webhook_payload(
             "discord", alert)["content"])
-        self.assertIn("TEST", app.build_webhook_payload(
+        self.assertIn("TEST", alerts.build_webhook_payload(
             "ntfy", alert)["title"])
 
     def test_alert_tuning_endpoint(self):
@@ -428,20 +435,20 @@ class GeofencePolishTest(TuningIsolation):
         self.assertFalse(payload["ok"])
         self.assertFalse(payload["webhook_configured"])
         self.assertEqual(self.pg.events, [])
-        self.assertEqual(app.recent_alerts, app.recent_alerts)
-        self.assertEqual(len(app.recent_alerts), 0)
+        self.assertEqual(alerts.recent_alerts, alerts.recent_alerts)
+        self.assertEqual(len(alerts.recent_alerts), 0)
         # configured: synchronous labelled delivery, test event
         sent = []
-        old_send = app.send_webhook
-        app.send_webhook = lambda alert: sent.append(alert) or True
+        old_send = alerts.send_webhook
+        alerts.send_webhook = lambda alert: sent.append(alert) or True
         config.ALERT_WEBHOOK_URL = "https://example.invalid/hook"
         # even muted/disabled tuning does not block the test
-        app.save_alert_tuning(
+        alerts.save_alert_tuning(
             {"rules": {"geofence": {"enabled": False}}}, now=BASE)
         try:
             payload, status = app.test_geofence_webhook(7, now=BASE)
         finally:
-            app.send_webhook = old_send
+            alerts.send_webhook = old_send
         self.assertTrue(payload["ok"])
         self.assertTrue(payload["test"])
         self.assertEqual(len(sent), 1)

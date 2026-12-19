@@ -14,6 +14,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__),
                                 "..", "globalmap"))
 import app  # noqa: E402
+import historydb  # noqa: E402
 
 
 def rec(hex_id="abc123", ts=None, dbFlags=0, lat=40.0, lon=-74.0):
@@ -27,7 +28,7 @@ def rec(hex_id="abc123", ts=None, dbFlags=0, lat=40.0, lon=-74.0):
 class RhythmRollupTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.hist = app.History(os.path.join(self.tmp.name, "h.db"))
+        self.hist = historydb.History(os.path.join(self.tmp.name, "h.db"))
         self.assertTrue(self.hist.enabled)
         self.now = int(time.time() // 3600) * 3600 + 1800  # mid-hour
 
@@ -150,7 +151,7 @@ class RhythmRollupTest(unittest.TestCase):
         self.assertEqual(out["approximate_hours"], 1)
 
     def test_history_disabled_settings(self):
-        hist = app.History(os.path.join(self.tmp.name, "x.db"),
+        hist = historydb.History(os.path.join(self.tmp.name, "x.db"),
                            enabled=False)
         out = hist.rhythm(days=7, now=self.now)
         self.assertEqual(out["buckets"], [])

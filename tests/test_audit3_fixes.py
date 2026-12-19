@@ -13,6 +13,8 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "globalmap"))
 import app  # noqa: E402
+import watchlists  # noqa: E402
+import historydb  # noqa: E402
 import config  # noqa: E402
 import airspace  # noqa: E402
 
@@ -23,30 +25,30 @@ BASE = 1700000000.0
 class WatchlistIsolation(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.old = (config.WATCHLIST_FILE, app._watchlists,
-                    config.ALERT_WATCHLIST, app._watchlist_load_failed)
+        self.old = (config.WATCHLIST_FILE, watchlists._watchlists,
+                    config.ALERT_WATCHLIST, watchlists._watchlist_load_failed)
         config.WATCHLIST_FILE = os.path.join(self.tmp.name, "wl.json")
-        app._watchlists = None
-        app._watchlist_load_failed = False
+        watchlists._watchlists = None
+        watchlists._watchlist_load_failed = False
         config.ALERT_WATCHLIST = set()
 
     def tearDown(self):
-        (config.WATCHLIST_FILE, app._watchlists,
-         config.ALERT_WATCHLIST, app._watchlist_load_failed) = self.old
+        (config.WATCHLIST_FILE, watchlists._watchlists,
+         config.ALERT_WATCHLIST, watchlists._watchlist_load_failed) = self.old
         self.tmp.cleanup()
 
     def write_file(self, data):
         pathlib.Path(config.WATCHLIST_FILE).write_text(
             data if isinstance(data, str) else json.dumps(data))
-        app._watchlists = None
-        app._watchlist_load_failed = False
+        watchlists._watchlists = None
+        watchlists._watchlist_load_failed = False
 
 
 class WatchlistAuditTest(WatchlistIsolation):
     def test_env_name_does_not_collide_with_builtin(self):
-        lid = app.watchlist_create("Env")
+        lid = watchlists.watchlist_create("Env")
         self.assertNotEqual(lid, "env")
-        ids = [l["id"] for l in app.watchlist_payload()["lists"]]
+        ids = [l["id"] for l in watchlists.watchlist_payload()["lists"]]
         self.assertNotIn("env", ids)
 
     def test_env_id_in_file_is_skipped(self):
@@ -56,7 +58,7 @@ class WatchlistAuditTest(WatchlistIsolation):
                               "enabled": True, "entries": ["ABC123"]},
                              {"id": "mine", "name": "Mine",
                               "enabled": True, "entries": []}]})
-        payload = app.watchlist_payload()
+        payload = watchlists.watchlist_payload()
         self.assertEqual([l["id"] for l in payload["lists"]],
                          ["mine"])
         self.assertEqual(payload["default_list_id"], "mine")
@@ -69,7 +71,7 @@ class WatchlistAuditTest(WatchlistIsolation):
                       "entries": [True, None, 123456, "ok123",
                                   "N12345"]})
         self.write_file({"version": 2, "lists": lists})
-        payload = app.watchlist_payload()
+        payload = watchlists.watchlist_payload()
         self.assertEqual([l["id"] for l in payload["lists"]],
                          ["real"])
         self.assertFalse(payload["lists"][0]["enabled"])
@@ -78,12 +80,12 @@ class WatchlistAuditTest(WatchlistIsolation):
 
     def test_load_entry_cap(self):
         self.write_file(["H%05d" % i for i in range(5000)])
-        entries = app.watchlist_payload()["lists"][0]["entries"]
-        self.assertEqual(len(entries), app.WATCHLIST_MAX)
+        entries = watchlists.watchlist_payload()["lists"][0]["entries"]
+        self.assertEqual(len(entries), watchlists.WATCHLIST_MAX)
 
     def test_corrupt_file_backed_up_on_save(self):
         self.write_file("{not json")
-        app.watchlist_add_entry("ABC123")
+        watchlists.watchlist_add_entry("ABC123")
         bak = pathlib.Path(config.WATCHLIST_FILE + ".bak")
         self.assertTrue(bak.exists())
         self.assertEqual(bak.read_text(), "{not json")
@@ -94,16 +96,16 @@ class WatchlistAuditTest(WatchlistIsolation):
     def test_bogus_entries_rejected(self):
         for bad in ("-", "---", "~-", "-ABC-"):
             with self.assertRaises(ValueError, msg=bad):
-                app.watchlist_add_entry(bad)
+                watchlists.watchlist_add_entry(bad)
         with self.assertRaises(ValueError):
-            app.watchlist_remove_entry("")
+            watchlists.watchlist_remove_entry("")
         with self.assertRaises(ValueError):
-            app.watchlist_remove_entry(None)
+            watchlists.watchlist_remove_entry(None)
 
     def test_overhead_passes_strip_callsign(self):
         old = (config.RECEIVER_LAT, config.RECEIVER_LON)
         config.RECEIVER_LAT, config.RECEIVER_LON = 40.0, -74.0
-        app.watchlist_add_entry("UAL123")
+        watchlists.watchlist_add_entry("UAL123")
         now = time.time()
         rec = {"hex": "abc123", "lat": 40.1, "lon": -74.0,
                "flight": " UAL123 ", "r": "", "track": 180,
@@ -124,9 +126,9 @@ class WatchlistAuditTest(WatchlistIsolation):
             config.RECEIVER_LAT, config.RECEIVER_LON = old
 
     def test_flagged_hexes_resolve_reg_entry(self):
-        app.watchlist_add_entry("N12345")
+        watchlists.watchlist_add_entry("N12345")
         tmp = tempfile.TemporaryDirectory()
-        hist = app.History(os.path.join(tmp.name, "h.db"))
+        hist = historydb.History(os.path.join(tmp.name, "h.db"))
         hist._conn.execute(
             "INSERT INTO seen_aircraft VALUES"
             " ('abc123', 1, 2, 'B738', 'UAL1', 'N12345', 0, 1)")
@@ -147,7 +149,7 @@ class RollupAuditTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self._saved = (config.RECEIVER_LAT, config.RECEIVER_LON)
         config.RECEIVER_LAT, config.RECEIVER_LON = 40.0, -74.0
-        self.hist = app.History(os.path.join(self.tmp.name, "h.db"))
+        self.hist = historydb.History(os.path.join(self.tmp.name, "h.db"))
         self.assertTrue(self.hist.enabled)
 
     def tearDown(self):

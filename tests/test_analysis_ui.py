@@ -11,6 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "globalmap"))
 import app  # noqa: E402
+import historydb  # noqa: E402
 import config  # noqa: E402
 import airspace  # noqa: E402
 
@@ -23,7 +24,7 @@ CSS = (Path(__file__).parent.parent
 class IconCoverageSeenTypesTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.hist = app.History(os.path.join(self.tmp.name, "h.db"))
+        self.hist = historydb.History(os.path.join(self.tmp.name, "h.db"))
         self.assertTrue(self.hist.enabled)
         app.history = self.hist
         airspace.aircraft.clear()
@@ -58,7 +59,7 @@ class IconCoverageSeenTypesTest(unittest.TestCase):
                             for r in st["required"]))
 
     def test_coverage_settings_when_history_disabled(self):
-        hist = app.History(os.path.join(self.tmp.name, "off.db"),
+        hist = historydb.History(os.path.join(self.tmp.name, "off.db"),
                            enabled=False)
         cov = hist.icon_coverage(days=7)
         self.assertFalse(cov["settings"]["available"])
@@ -167,7 +168,7 @@ class IconCoverageAuditTest(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.hist = app.History(os.path.join(self.tmp.name, "h.db"))
+        self.hist = historydb.History(os.path.join(self.tmp.name, "h.db"))
         app.history = self.hist
         airspace.aircraft.clear()
 
@@ -203,13 +204,13 @@ class IconCoverageAuditTest(unittest.TestCase):
                          ("EVIL\tX\nY", now, now, 2),
                          ("@SUM(A1)", now, now, 1)])
         cov = self.hist.icon_coverage(days=7, limit=None)
-        body, ctype, _ = app.icon_coverage_export(cov, "csv", 7)
+        body, ctype, _ = historydb.icon_coverage_export(cov, "csv", 7)
         self.assertIn("'=2+5", body)
         self.assertIn("'@SUM(A1)", body)
         self.assertNotIn("\t", body)
         # header + 3 rows, no injected extra lines
         self.assertEqual(len(body.strip().splitlines()), 4)
-        body, ctype, _ = app.icon_coverage_export(cov, "txt", 7)
+        body, ctype, _ = historydb.icon_coverage_export(cov, "txt", 7)
         self.assertIn("lifetime visits", body)
         self.assertIn("'=2+5\t", body)
         self.assertEqual(len(body.strip().splitlines()), 3 + 3)

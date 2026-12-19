@@ -40,13 +40,11 @@ import json
 import math
 import os
 import re
-import sqlite3
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -56,68 +54,18 @@ import airspace
 import net
 import merge
 import feeds
+import geo
+import planealert
+import icons
+import classify
+import watchlists
+import alerts
+import historydb
 
 try:
     import storage as _storage
 except Exception:  # storage layer optional; SQLite path remains
     _storage = None
-
-
-recent_alerts = deque(maxlen=100)
-_alert_last = {}       # (hex, rule) -> ts
-
-
-# ---------------------------------------------------------------- geo
-def haversine_nm(lat1, lon1, lat2, lon2):
-    r = 3440.065  # earth radius, nm
-    p1, p2 = math.radians(lat1), math.radians(lat2)
-    dp = math.radians(lat2 - lat1)
-    dl = math.radians(lon2 - lon1)
-    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
-    return 2 * r * math.asin(min(1.0, math.sqrt(a)))
-
-
-def bearing_deg(lat1, lon1, lat2, lon2):
-    p1, p2 = math.radians(lat1), math.radians(lat2)
-    dl = math.radians(lon2 - lon1)
-    y = math.sin(dl) * math.cos(p2)
-    x = math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(dl)
-    return (math.degrees(math.atan2(y, x)) + 360) % 360
-
-
-def destination(lat, lon, bearing, dist_nm):
-    d = dist_nm / 3440.065
-    br = math.radians(bearing)
-    p1, l1 = math.radians(lat), math.radians(lon)
-    p2 = math.asin(min(1.0, max(-1.0,
-        math.sin(p1) * math.cos(d)
-        + math.cos(p1) * math.sin(d) * math.cos(br))))
-    l2 = l1 + math.atan2(math.sin(br) * math.sin(d) * math.cos(p1),
-                         math.cos(d) - math.sin(p1) * math.sin(p2))
-    return math.degrees(p2), ((math.degrees(l2) + 540) % 360) - 180
-
-
-def closest_approach(lat, lon, track, gs_kt, rlat, rlon):
-    """(closest_nm, eta_s) for straight-line motion, or (None, None)."""
-    if not (merge._finite_number(track) and merge._finite_number(gs_kt) and gs_kt > 10):
-        return None, None
-    dist = haversine_nm(lat, lon, rlat, rlon)
-    brg = bearing_deg(lat, lon, rlat, rlon)
-    rel = math.radians((brg - track + 540) % 360 - 180)
-    along = dist * math.cos(rel)
-    if along <= 0:
-        return None, None  # already past closest approach
-    closest = abs(dist * math.sin(rel))
-    return closest, along / gs_kt * 3600.0
-
-
-def in_bbox(lat, lon, bbox):
-    south, west, north, east = bbox
-    if not (south <= lat <= north):
-        return False
-    if west <= east:
-        return west <= lon <= east
-    return lon >= west or lon <= east  # crosses the antimeridian
 
 
 # ---------------------------------------------------------------- airports
@@ -769,3057 +717,6 @@ def airports_refresher():
         time.sleep(300)
 
 
-# ---------------------------------------------------------------- plane-alert-db
-# SDR-Enthusiasts plane-alert-db (ODbL 1.0): CSV of interesting
-# aircraft. Fetched daily, cached under /data, never committed here.
-def _pa_key(hex_id):
-    key = str(hex_id or "").strip().lower().lstrip("~")
-    # Feeds always send 6-digit hex; a CSV row that dropped leading
-    # zeros ("abc12") must still match the feed's "0abc12".
-    if re.fullmatch(r"[0-9a-f]{1,6}", key):
-        key = key.zfill(6)
-    return key
-
-
-def _pa_clean_header(name):
-    return str(name or "").strip().lstrip("\ufeff$#").strip().lower()
-
-
-def parse_plane_alert_csv(text, categories=None, default_category=""):
-    """Parse plane-alert-db.csv text -> {hex: entry}. First row wins
-    on duplicate hexes. `categories` (lowercase set) allowlists."""
-    out = {}
-    reader = csv.DictReader(io.StringIO(text or ""))
-    if not reader.fieldnames:
-        return out
-    fields = {_pa_clean_header(f): f for f in reader.fieldnames if f}
-    if "icao" not in fields:
-        return out
-
-    def get(row, name):
-        value = row.get(fields.get(name, ""), "")
-        return value.strip() if isinstance(value, str) else ""
-
-    for row in reader:
-        hex_id = _pa_key(get(row, "icao"))
-        if not re.fullmatch(r"[0-9a-f]{1,6}", hex_id) or hex_id in out:
-            continue
-        # A row with no category still needs one: status counts it
-        # as Uncategorised, and the frontend category toggle must
-        # be able to match (and hide) it. Cap field lengths too --
-        # entries ride in every snapshot poll for listed aircraft,
-        # and category names persist in browser filter state
-        # (validated to <=80 chars there).
-        category = (get(row, "category") or default_category
-                    or "Uncategorised")[:80]
-        if categories and category.lower() not in categories:
-            continue
-        tags = [get(row, t)[:80] for t in ("tag 1", "tag 2", "tag 3")]
-        entry = {
-            "category": category,
-            "tags": [t for t in tags if t],
-            "operator": get(row, "operator")[:120],
-            "type": get(row, "type")[:120],
-            "icao_type": get(row, "icao type")[:120],
-            "registration": get(row, "registration")[:120],
-            "cmpg": get(row, "cmpg")[:120],
-            "link": get(row, "link")[:1000],
-        }
-        # PIA file carries image columns inline.
-        for col in ("imagelink", "imagelink2", "imagelink3"):
-            img = get(row, col)
-            if img:
-                entry["image"] = img[:1000]
-                break
-        out[hex_id] = {k: v for k, v in entry.items() if v}
-    return out
-
-
-def parse_plane_images_csv(text):
-    """plane_images.csv -> {hex: first image URL}."""
-    out = {}
-    reader = csv.DictReader(io.StringIO(text or ""))
-    if not reader.fieldnames:
-        return out
-    fields = {_pa_clean_header(f): f for f in reader.fieldnames if f}
-    if "icao" not in fields:
-        return out
-    for row in reader:
-        hex_id = _pa_key(row.get(fields["icao"], ""))
-        if not re.fullmatch(r"[0-9a-f]{1,6}", hex_id) or hex_id in out:
-            continue
-        for col in ("imagelink", "imagelink2", "imagelink3", "imagelink4"):
-            value = row.get(fields.get(col, ""), "")
-            if isinstance(value, str) and value.strip():
-                out[hex_id] = value.strip()[:1000]
-                break
-    return out
-
-
-class PlaneAlertDB:
-    """Daily-refreshed plane-alert-db with on-disk cache fallback."""
-
-    FILES = (("db", "plane-alert-db.csv"), ("pia", "plane-alert-pia.csv"),
-             ("images", "plane_images.csv"))
-
-    def __init__(self, cache_dir=None, enabled=True, categories=None):
-        self.enabled = enabled
-        self.cache_dir = cache_dir or config.PLANE_ALERT_CACHE_DIR
-        self.categories = (config.PLANE_ALERT_CATEGORIES if categories is None
-                           else categories)
-        self._lock = threading.Lock()
-        self.entries = {}
-        self._categories = {}
-        self.updated_at = None
-        self.error = None if enabled else "disabled"
-        self.images = 0
-        self.pia = 0
-        if enabled:
-            self.load_cache()
-
-    def _paths(self):
-        return {k: os.path.join(self.cache_dir, f) for k, f in self.FILES}
-
-    def _urls(self):
-        urls = {"db": config.PLANE_ALERT_URL}
-        if config.PLANE_ALERT_PIA_ENABLE:
-            urls["pia"] = config.PLANE_ALERT_PIA_URL
-        if config.PLANE_ALERT_IMAGES_ENABLE:
-            urls["images"] = config.PLANE_ALERT_IMAGES_URL
-        return urls
-
-    def _apply(self, texts, updated_at):
-        entries = parse_plane_alert_csv(texts.get("db", ""),
-                                        self.categories)
-        # PIA/images are enrichment: a malformed one (oversize CSV
-        # field, NULs) must not take the main list down with it,
-        # on refresh or on cache load at startup.
-        try:
-            pia_entries = parse_plane_alert_csv(
-                texts.get("pia", ""), self.categories,
-                default_category="PIA")
-        except Exception:
-            pia_entries = {}
-        pia_added = 0
-        for hex_id, entry in pia_entries.items():
-            if hex_id not in entries:
-                entry.setdefault("category", "PIA")
-                entries[hex_id] = entry
-                pia_added += 1
-        try:
-            images = parse_plane_images_csv(texts.get("images", ""))
-        except Exception:
-            images = {}
-        attached = 0
-        for hex_id, url in images.items():
-            if hex_id in entries and "image" not in entries[hex_id]:
-                entries[hex_id]["image"] = url
-                attached += 1
-        categories = {}
-        for entry in entries.values():
-            cat = entry.get("category") or "Uncategorised"
-            categories[cat] = categories.get(cat, 0) + 1
-        with self._lock:
-            self.entries = entries
-            self._categories = dict(sorted(
-                categories.items(), key=lambda kv: -kv[1]))
-            self.updated_at = updated_at
-            self.images = attached
-            self.pia = pia_added
-        return len(entries)
-
-    def _read_cache_text(self, key):
-        try:
-            with open(self._paths()[key], encoding="utf-8-sig") as fh:
-                return fh.read()
-        except OSError:
-            return None
-
-    def load_cache(self):
-        # Only read files whose feature is still enabled: turning
-        # PIA/images off must take effect on restart, not after the
-        # next daily refresh. Freshness is the db file's mtime --
-        # a newer images file must not make a stale db look fresh.
-        texts = {}
-        for key in self._urls():
-            text = self._read_cache_text(key)
-            if text:
-                texts[key] = text
-        if texts.get("db"):
-            try:
-                mtime = os.path.getmtime(self._paths()["db"])
-            except OSError:
-                mtime = None
-            try:
-                if self._apply(texts, mtime):
-                    return True
-                # Corrupt cache / allowlist matching nothing: do
-                # not stamp it fresh, or the refresher would wait
-                # a full refresh interval before fetching a good
-                # list. updated_at stays None -> fetch now.
-                self.updated_at = None
-                self.error = ("cache held no usable entries; "
-                              "refetching")
-            except Exception as exc:
-                self.updated_at = None
-                self.error = "cache parse failed: %s" % exc
-        return False
-
-    def refresh(self, fetcher=None):
-        """Fetch enabled CSVs. The main db is required (any failure
-        keeps stale data); PIA/images are best-effort enrichment --
-        their failure must not block db updates forever (e.g. the
-        experimental plane_images.csv moving), so they fall back
-        to their cached copy and the error is noted."""
-        if not self.enabled:
-            return False
-        fetcher = fetcher or net.fetch_text
-        urls = self._urls()
-        texts, fetched_ok, partial = {}, set(), []
-        try:
-            texts["db"] = fetcher(urls["db"])
-            if not texts["db"]:
-                raise ValueError("empty plane-alert-db.csv")
-            # Parse before writing cache: a bad download must not
-            # replace a good cache.
-            probe = parse_plane_alert_csv(texts["db"], self.categories)
-            if not probe:
-                raise ValueError("no entries parsed from plane-alert-db.csv")
-            # A truncated/error-page download that still parses a
-            # few rows must not replace the full list either.
-            with self._lock:
-                current = len(self.entries)
-            if current > 100 and len(probe) < current // 2:
-                raise ValueError(
-                    "plane-alert-db.csv shrank implausibly "
-                    "(%d -> %d entries); keeping stale" % (current, len(probe)))
-            fetched_ok.add("db")
-        except Exception as exc:
-            self.error = str(exc)
-            return False
-        for key in ("pia", "images"):
-            if key not in urls:
-                continue
-            try:
-                text = fetcher(urls[key])
-                if not text:
-                    raise ValueError("empty %s" % urls[key])
-                # Probe-parse before the cache write below: a
-                # malformed enrichment file must not replace its
-                # good cached copy.
-                if key == "pia":
-                    probe = parse_plane_alert_csv(
-                        text, self.categories, default_category="PIA")
-                    if not probe and self.pia:
-                        raise ValueError("no PIA entries parsed")
-                else:
-                    if not parse_plane_images_csv(text) and self.images:
-                        raise ValueError("no plane images parsed")
-                texts[key] = text
-                fetched_ok.add(key)
-            except Exception as exc:
-                partial.append("%s fetch failed: %s" % (key, exc))
-                cached = self._read_cache_text(key)
-                if cached:
-                    texts[key] = cached
-        try:
-            os.makedirs(self.cache_dir, exist_ok=True)
-            for key in fetched_ok:
-                path = self._paths()[key]
-                tmp = "%s.tmp-%d" % (path, threading.get_ident())
-                with open(tmp, "w", encoding="utf-8") as fh:
-                    fh.write(texts[key])
-                os.replace(tmp, path)
-        except OSError as exc:
-            # Cache write failure (e.g. /data ownership) must not
-            # discard freshly fetched data.
-            partial.append("cache write failed: %s" % exc)
-        self.error = "; ".join(partial) if partial else None
-        self._apply(texts, time.time())
-        return True
-
-    def lookup(self, hex_id):
-        # ~-prefixed hexes are non-ICAO (TIS-B/MLAT anonymised);
-        # they must not match the real ICAO entry. CSV parsing
-        # still normalises via _pa_key.
-        if str(hex_id or "").strip().startswith("~"):
-            return None
-        if not self.enabled:
-            return None
-        with self._lock:
-            entry = self.entries.get(_pa_key(hex_id))
-            return dict(entry) if entry else None
-
-    def status(self):
-        # Categories are counted once in _apply, not on every
-        # stats/health poll over ~17.6k entries.
-        with self._lock:
-            count = len(self.entries)
-            categories = dict(self._categories)
-            updated, error = self.updated_at, self.error
-            images, pia = self.images, self.pia
-        return {
-            "enabled": self.enabled,
-            "count": count,
-            "categories": categories,
-            "updated_at": updated,
-            "source": config.PLANE_ALERT_URL,
-            "error": error,
-            "images": images,
-            "pia": pia,
-            "alert_enable": config.PLANE_ALERT_ALERT_ENABLE,
-            "categories_filter": sorted(self.categories),
-            "attribution": ("Plane-Alert data: SDR-Enthusiasts "
-                            "plane-alert-db (ODbL 1.0)"),
-        }
-
-
-plane_alert = None  # created in main(); tests may assign their own
-
-
-def plane_alert_lookup(hex_id):
-    if str(hex_id or "").strip().startswith("~"):
-        return None
-    return plane_alert.lookup(hex_id) if plane_alert else None
-
-
-def plane_alert_refresher():
-    while True:
-        try:
-            if plane_alert is not None and plane_alert.enabled:
-                age = (time.time() - plane_alert.updated_at
-                       if plane_alert.updated_at else None)
-                if age is None or age >= config.PLANE_ALERT_REFRESH_H * 3600:
-                    ok = plane_alert.refresh()
-                    print("plane-alert-db refresh %s (%d entries)%s"
-                          % ("ok" if ok else "failed",
-                             plane_alert.status()["count"],
-                             "" if ok else ": " + str(plane_alert.error)),
-                          flush=True)
-                    if not ok:
-                        time.sleep(3600)  # retry hourly, stale cache serves
-                        continue
-        except Exception as exc:
-            print("plane-alert-db refresh failed: %s" % exc, flush=True)
-        time.sleep(300)
-
-
-# ---------------------------------------------------------------- alerts
-EMERGENCY_SQUAWKS = {"7500", "7600", "7700"}
-
-# Multiple named watchlists (2026-12-18). On-disk format v2:
-# {"version": 2, "default_list_id": "default",
-#  "lists": [{"id", "name", "enabled", "entries": [...]}]}
-# The pre-existing format was a bare JSON list of entries; it
-# migrates in memory to one enabled default list named
-# "Watchlist" and is rewritten as v2 on the next save (the old
-# file is never rewritten just by being read). ALERT_WATCHLIST
-# from the environment stays a separate read-only built-in list,
-# always enabled, never persisted into the file. Matching
-# (alerts, passes, cold full-rate, map rings/filter) uses the
-# union of the env list and every *enabled* user list.
-_watchlists = None  # lazily loaded state dict (see _load_watchlists)
-_watchlist_lock = threading.RLock()
-WATCHLIST_MAX = 1000          # entries per list
-WATCHLISTS_MAX = 50           # named lists
-WATCHLIST_NAME_MAX = 60
-# Optional leading ~ : non-ICAO hexes from the feeds carry it
-# (e.g. ~a1b2c3) and alert matching compares the full hex. An
-# entry must contain at least one letter/digit: bare "-" / "---"
-# used to be accepted and could never match anything.
-WATCHLIST_RE = re.compile(
-    r"~?[A-Za-z0-9](?:[A-Za-z0-9-]{0,14}[A-Za-z0-9])?\Z")
-_WATCHLIST_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
-# "env" is the built-in server-env list's id in the payload and
-# the filter selector; a user list with that id could never be
-# selected (the selector resolves "env" to the built-in first).
-WATCHLIST_RESERVED_IDS = {"env"}
-
-
-def _clean_watch_entries(raw):
-    out = set()
-    if isinstance(raw, (list, tuple, set)):
-        for x in raw:
-            if not isinstance(x, str):
-                continue  # True/None/123456 are not entries
-            e = x.strip().upper()
-            if e and WATCHLIST_RE.match(e):
-                out.add(e)
-                if len(out) >= WATCHLIST_MAX:
-                    break
-    return out
-
-
-def _default_watchlist_state(entries=()):
-    return {"default_list_id": "default",
-            "lists": [{"id": "default", "name": "Watchlist",
-                       "enabled": True,
-                       "entries": _clean_watch_entries(entries)}]}
-
-
-def _parse_watchlist_state(data):
-    """Validate/migrate parsed JSON -> state, or None if unusable.
-    A bare list is the legacy single-watchlist format."""
-    if isinstance(data, list):
-        return _default_watchlist_state(data)
-    if not isinstance(data, dict) \
-            or not isinstance(data.get("lists"), list):
-        return None
-    lists, seen_ids, seen_names = [], set(), set()
-    # Validate first, cap after: slicing the raw array first let
-    # 50 junk rows push a valid list past the cap, and the next
-    # save then destroyed it in the file.
-    for raw in data["lists"]:
-        if len(lists) >= WATCHLISTS_MAX:
-            break
-        if not isinstance(raw, dict):
-            continue
-        lid = raw.get("id").strip() \
-            if isinstance(raw.get("id"), str) else ""
-        name = raw.get("name").strip()[:WATCHLIST_NAME_MAX] \
-            if isinstance(raw.get("name"), str) else ""
-        if not _WATCHLIST_ID_RE.match(lid) or not name \
-                or lid in seen_ids or lid in WATCHLIST_RESERVED_IDS \
-                or name.lower() in seen_names:
-            continue
-        seen_ids.add(lid)
-        seen_names.add(name.lower())
-        # A hand-edited "enabled": "false" / 0 means disabled;
-        # only a real boolean True (or a missing key) enables.
-        enabled = raw.get("enabled", True)
-        if isinstance(enabled, str):
-            enabled = enabled.strip().lower() \
-                not in ("false", "0", "no", "off", "")
-        lists.append({"id": lid, "name": name,
-                      "enabled": enabled is not False
-                      and enabled != 0,
-                      "entries": _clean_watch_entries(
-                          raw.get("entries"))})
-    if not lists:
-        return _default_watchlist_state()
-    default_id = str(data.get("default_list_id") or "")
-    if default_id not in seen_ids:
-        default_id = lists[0]["id"]
-    return {"default_list_id": default_id, "lists": lists}
-
-
-_watchlist_load_failed = False  # file existed but did not parse
-
-
-def _load_watchlists():
-    global _watchlists, _watchlist_load_failed
-    if _watchlists is None:
-        state = None
-        try:
-            # Bounded read: 50 lists x 1000 entries is well under
-            # this; a multi-MB file is corrupt/hostile, not a
-            # watchlist, and must not be loaded whole.
-            with open(config.WATCHLIST_FILE, "rb") as fh:
-                raw = fh.read(4 * 1024 * 1024 + 1)
-            if len(raw) > 4 * 1024 * 1024:
-                raise ValueError("watchlist file too large")
-            state = _parse_watchlist_state(
-                json.loads(raw.decode("utf-8")))
-            if state is None:
-                raise ValueError("unusable watchlist file")
-        except FileNotFoundError:
-            state = None
-        except Exception:
-            # Remember: the next save would otherwise overwrite
-            # the only copy of whatever was in the file.
-            _watchlist_load_failed = True
-            state = None
-        _watchlists = state or _default_watchlist_state()
-    return _watchlists
-
-
-def _watchlist_by_id(state, list_id):
-    for lst in state["lists"]:
-        if lst["id"] == list_id:
-            return lst
-    return None
-
-
-def watchlist_enabled_entries():
-    with _watchlist_lock:
-        out = set()
-        for lst in _load_watchlists()["lists"]:
-            if lst["enabled"]:
-                out |= lst["entries"]
-        return out
-
-
-def _hex_alias(entry):
-    """Zero-filled alias for a short all-hex entry (ABC12 ->
-    0ABC12, matching the feed/plane-alert form), else None.
-    Kept as an ADDITIONAL alias so a callsign/reg that happens
-    to be all-hex still matches in its original form."""
-    e = str(entry or "").strip().upper()
-    if re.fullmatch(r"[0-9A-F]{1,5}", e):
-        return e.zfill(6)
-    if re.fullmatch(r"~[0-9A-F]{1,5}", e):
-        return "~" + e[1:].zfill(6)
-    return None
-
-
-def watchlist_all():
-    entries = config.ALERT_WATCHLIST | watchlist_enabled_entries()
-    return entries | {a for a in (_hex_alias(e) for e in entries)
-                      if a}
-
-
-def watchlist_payload():
-    with _watchlist_lock:
-        state = _load_watchlists()
-        lists = [{"id": l["id"], "name": l["name"],
-                  "enabled": l["enabled"], "builtin": False,
-                  "default": l["id"] == state["default_list_id"],
-                  "entries": sorted(l["entries"])}
-                 for l in state["lists"]]
-        return {
-            "lists": lists,
-            "default_list_id": state["default_list_id"],
-            "env_list": {"id": "env", "name": "Server env",
-                         "enabled": True, "builtin": True,
-                         "default": False,
-                         "entries": sorted(config.ALERT_WATCHLIST)},
-        }
-
-
-def watchlist_save():
-    """Persist named watchlists (format v2) atomically. Caller
-    holds _watchlist_lock (or is single-threaded)."""
-    with _watchlist_lock:
-        state = _load_watchlists()
-        data = {"version": 2,
-                "default_list_id": state["default_list_id"],
-                "lists": [{"id": l["id"], "name": l["name"],
-                           "enabled": l["enabled"],
-                           "entries": sorted(l["entries"])}
-                          for l in state["lists"]]}
-        parent = os.path.dirname(os.path.abspath(config.WATCHLIST_FILE))
-        os.makedirs(parent, exist_ok=True)
-        global _watchlist_load_failed
-        if _watchlist_load_failed:
-            # Preserve the unparseable original beside the new
-            # file instead of silently destroying it on save.
-            try:
-                if os.path.exists(config.WATCHLIST_FILE):
-                    os.replace(config.WATCHLIST_FILE,
-                               config.WATCHLIST_FILE + ".bak")
-            except OSError:
-                pass
-            _watchlist_load_failed = False
-        tmp = "%s.tmp-%d" % (config.WATCHLIST_FILE, threading.get_ident())
-        try:
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(data, fh)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp, config.WATCHLIST_FILE)
-        except Exception:
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-            raise
-
-
-def _watchlist_snapshot(state):
-    return {"default_list_id": state["default_list_id"],
-            "lists": [{"id": l["id"], "name": l["name"],
-                       "enabled": l["enabled"],
-                       "entries": set(l["entries"])}
-                      for l in state["lists"]]}
-
-
-def _watchlist_mutate(fn):
-    """Run fn(state) under the lock, persist, roll back in memory
-    if the save fails. fn raises ValueError for bad requests
-    (nothing is saved then). Returns the public payload."""
-    global _watchlists
-    with _watchlist_lock:
-        state = _load_watchlists()
-        before = _watchlist_snapshot(state)
-        result = fn(state)
-        try:
-            watchlist_save()
-        except Exception:
-            _watchlists = before
-            raise
-        return result
-
-
-def _clean_watchlist_name(raw):
-    name = raw.strip() if isinstance(raw, str) else ""
-    if not name or len(name) > WATCHLIST_NAME_MAX:
-        raise ValueError("list name must be 1-%d characters"
-                         % WATCHLIST_NAME_MAX)
-    return name
-
-
-def _check_watchlist_name_free(state, name, except_id=None):
-    for lst in state["lists"]:
-        if lst["id"] != except_id \
-                and lst["name"].lower() == name.lower():
-            raise ValueError("a watchlist named %r already exists"
-                             % name)
-
-
-def watchlist_create(name):
-    name = _clean_watchlist_name(name)
-
-    def fn(state):
-        if len(state["lists"]) >= WATCHLISTS_MAX:
-            raise ValueError("too many watchlists (max %d)"
-                             % WATCHLISTS_MAX)
-        _check_watchlist_name_free(state, name)
-        base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") \
-            or "list"
-        lid, n = base[:48], 2
-        while _watchlist_by_id(state, lid) is not None \
-                or lid in WATCHLIST_RESERVED_IDS:
-            lid = "%s-%d" % (base[:44], n)
-            n += 1
-        state["lists"].append({"id": lid, "name": name,
-                                "enabled": True, "entries": set()})
-        return lid
-    return _watchlist_mutate(fn)
-
-
-def watchlist_update(list_id, name=None, enabled=None, default=None):
-    def fn(state):
-        lst = _watchlist_by_id(state, list_id)
-        if lst is None:
-            raise KeyError(list_id)
-        if name is not None:
-            clean = _clean_watchlist_name(name)
-            _check_watchlist_name_free(state, clean, except_id=list_id)
-            lst["name"] = clean
-        if enabled is not None:
-            lst["enabled"] = bool(enabled)
-        if default:
-            state["default_list_id"] = list_id
-        return list_id
-    return _watchlist_mutate(fn)
-
-
-def watchlist_delete(list_id):
-    def fn(state):
-        lst = _watchlist_by_id(state, list_id)
-        if lst is None:
-            raise KeyError(list_id)
-        if len(state["lists"]) <= 1:
-            raise ValueError("cannot delete the only watchlist")
-        state["lists"] = [l for l in state["lists"]
-                          if l["id"] != list_id]
-        if state["default_list_id"] == list_id:
-            state["default_list_id"] = state["lists"][0]["id"]
-        return list_id
-    return _watchlist_mutate(fn)
-
-
-def watchlist_add_entry(entry, list_id=None):
-    entry = entry.strip().upper() if isinstance(entry, str) else ""
-    if not WATCHLIST_RE.match(entry):
-        raise ValueError("bad entry: 1-16 letters/digits/hyphens, "
-                         "optional leading ~ for non-ICAO hex")
-
-    def fn(state):
-        lid = list_id or state["default_list_id"]
-        lst = _watchlist_by_id(state, lid)
-        if lst is None:
-            raise KeyError(lid)
-        if entry not in lst["entries"] \
-                and len(lst["entries"]) >= WATCHLIST_MAX:
-            raise ValueError("watchlist %r is full (max %d entries)"
-                             % (lst["name"], WATCHLIST_MAX))
-        lst["entries"].add(entry)
-        return lid
-    return _watchlist_mutate(fn)
-
-
-def watchlist_remove_entry(entry, list_id=None):
-    """Remove from one list; the default list when list_id is
-    None, matching legacy POST and the README (it used to strip
-    the entry from every list, which no legacy client asked
-    for -- pre-named-lists there was only the one list)."""
-    entry = entry.strip().upper() if isinstance(entry, str) else ""
-    if not entry:
-        raise ValueError("entry required")
-
-    def fn(state):
-        lid = list_id or state["default_list_id"]
-        lst = _watchlist_by_id(state, lid)
-        if lst is None:
-            raise KeyError(lid)
-        lst["entries"].discard(entry)
-        return entry
-    return _watchlist_mutate(fn)
-
-
-# --- alert tuning (item 10): server-persisted, env = defaults ---
-# The webhook engine runs with no browser open, so tuning cannot
-# live in localStorage: it is a JSON file beside the watchlist
-# (ALERT_TUNING_FILE), written atomically, read once and cached.
-# A null field means "use the env default", so resetting (or
-# deleting the file) returns to .env behaviour and later .env
-# changes still take effect for unset fields. Rule toggles are an
-# additional gate: env opt-ins (PLANE_ALERT_ALERT_ENABLE,
-# INTERESTING_WEBHOOK, PASS_ALERT_ENABLE) are still required where
-# they were before -- tuning can silence, never enable a webhook
-# the operator did not opt into. Like the watchlist/geofence
-# endpoints this has no authentication: anyone who can reach the
-# map can retune alerts, so do not expose globalmap to the
-# internet.
-ALERT_RULES = ("emergency", "military", "watchlist", "plane-alert",
-               "interesting", "overhead-pass", "geofence", "visitor",
-               "coverage")
-_alert_tuning = None        # lazily loaded dict (see _default_tuning)
-_alert_tuning_error = ""
-_alert_tuning_lock = threading.Lock()
-_event_alert_last = {}      # (hex, rule category) -> ts, _fire gate
-
-
-def _default_tuning():
-    return {"radius_nm": None, "cooldown_s": None,
-            "pass_radius_nm": None, "pass_eta_min": None,
-            "rules": {r: {"enabled": True, "cooldown_s": None}
-                      for r in ALERT_RULES},
-            "mutes": []}
-
-
-def alert_rule_category(rule):
-    """Specific rule/kind -> tuning category. emergency-7700 ->
-    emergency; geofence_entry/exit/test -> geofence; visitor kinds
-    (first-seen/rare-return/first-type) -> visitor."""
-    rule = str(rule or "").strip().lower()
-    if rule.startswith("emergency"):
-        return "emergency"
-    if rule.startswith("geofence"):
-        return "geofence"
-    if rule.startswith("coverage"):
-        return "coverage"
-    if rule in ("first-seen", "rare-return", "first-type",
-                "first_seen", "rare_return", "first_type"):
-        return "visitor"
-    return rule
-
-
-def _tuning_number(value, lo, hi, field):
-    if value is None:
-        return None
-    if isinstance(value, bool) or not merge._finite_number(value):
-        raise ValueError("%s must be a number or null" % field)
-    if not lo <= float(value) <= hi:
-        raise ValueError("%s must be between %s and %s"
-                         % (field, lo, hi))
-    return float(value)
-
-
-def validate_alert_tuning(data, now=None):
-    """Cleaned tuning dict or ValueError. Missing fields default
-    to null (env) / enabled, so a partial PUT is a full replace
-    with defaults -- the UI always sends the whole document."""
-    now = time.time() if now is None else now
-    if not isinstance(data, dict):
-        raise ValueError("tuning must be an object")
-    unknown = set(data) - {"radius_nm", "cooldown_s",
-                           "pass_radius_nm", "pass_eta_min",
-                           "rules", "mutes"}
-    if unknown:
-        # A typo'd key used to be silently ignored while the
-        # full-replace reset every other field to defaults.
-        raise ValueError("unknown tuning field(s): %s"
-                         % ", ".join(sorted(map(str, unknown))))
-    out = _default_tuning()
-    out["radius_nm"] = _tuning_number(
-        data.get("radius_nm"), 0, 2000, "radius_nm")
-    out["cooldown_s"] = _tuning_number(
-        data.get("cooldown_s"), 0, 604800, "cooldown_s")
-    out["pass_radius_nm"] = _tuning_number(
-        data.get("pass_radius_nm"), 0, 500, "pass_radius_nm")
-    out["pass_eta_min"] = _tuning_number(
-        data.get("pass_eta_min"), 0, 240, "pass_eta_min")
-    rules = data.get("rules")
-    if rules is None:
-        rules = {}
-    if not isinstance(rules, dict):
-        raise ValueError("rules must be an object")
-    seen_cats = set()
-    for name, cfg in rules.items():
-        cat = alert_rule_category(name)
-        if cat not in ALERT_RULES or not isinstance(cfg, dict):
-            raise ValueError("unknown alert rule: %s" % name)
-        if cat in seen_cats:
-            raise ValueError(
-                "duplicate alert rule category: %s" % cat)
-        seen_cats.add(cat)
-        enabled = cfg.get("enabled", True)
-        if not isinstance(enabled, bool):
-            raise ValueError("rules.%s.enabled must be true/false"
-                             % cat)
-        out["rules"][cat] = {
-            "enabled": enabled,
-            "cooldown_s": _tuning_number(
-                cfg.get("cooldown_s"), 0, 604800,
-                "rules.%s.cooldown_s" % cat)}
-    mutes = data.get("mutes")
-    if mutes is None:
-        mutes = []
-    if not isinstance(mutes, list) or len(mutes) > 200:
-        raise ValueError("mutes must be a list of at most 200")
-    for mute in mutes:
-        if not isinstance(mute, dict):
-            raise ValueError("each mute must be an object")
-        hex_id = mute.get("hex")
-        if hex_id is not None:
-            if not isinstance(hex_id, str):
-                raise ValueError("mute hex must be a string")
-            hex_id = hex_id.strip().lower()
-            if not re.fullmatch(r"~?[0-9a-z-]{1,16}", hex_id):
-                raise ValueError("bad mute hex: %s" % hex_id)
-        rule = mute.get("rule")
-        if rule is not None:
-            if not isinstance(rule, str):
-                raise ValueError("mute rule must be a string")
-            rule = rule.strip().lower()
-            # Category or a real emergency squawk rule only:
-            # emergency-9999 used to validate (category matches)
-            # but could never match an alert, a silent no-op mute.
-            if rule not in ALERT_RULES and not re.fullmatch(
-                    r"emergency-(7500|7600|7700)", rule):
-                raise ValueError("unknown mute rule: %s" % rule)
-        if not hex_id and not rule:
-            raise ValueError("a mute needs a hex, a rule, or both")
-        expires = mute.get("expires_at")
-        if expires is not None and not merge._finite_number(expires):
-            raise ValueError("mute expires_at must be epoch seconds")
-        if expires is not None and expires <= now:
-            continue            # expired mutes prune on save/load
-        created = mute.get("created_at")
-        out["mutes"].append({
-            "hex": hex_id or None, "rule": rule or None,
-            "expires_at": float(expires) if expires else None,
-            "created_at": float(created)
-            if merge._finite_number(created) else now})
-    return out
-
-
-def _alert_tuning_state():
-    global _alert_tuning, _alert_tuning_error
-    if _alert_tuning is None:
-        with _alert_tuning_lock:
-            if _alert_tuning is None:
-                try:
-                    with open(config.ALERT_TUNING_FILE,
-                              encoding="utf-8") as fh:
-                        _alert_tuning = validate_alert_tuning(
-                            json.load(fh))
-                    _alert_tuning_error = ""
-                except FileNotFoundError:
-                    _alert_tuning = _default_tuning()
-                    _alert_tuning_error = ""
-                except Exception as exc:
-                    # Corrupt tuning must not silence or spam
-                    # alerts unpredictably: env defaults apply
-                    # until the UI saves a valid document.
-                    _alert_tuning = _default_tuning()
-                    _alert_tuning_error = "tuning file ignored: %s" % exc
-    return _alert_tuning
-
-
-def save_alert_tuning(data, now=None):
-    """Validate + atomically persist + swap the cached state.
-    Raises ValueError for bad input, OSError for write failure
-    (cached state is only swapped after the file lands)."""
-    global _alert_tuning, _alert_tuning_error
-    cleaned = validate_alert_tuning(data, now=now)
-    with _alert_tuning_lock:
-        parent = os.path.dirname(os.path.abspath(config.ALERT_TUNING_FILE))
-        os.makedirs(parent, exist_ok=True)
-        tmp = "%s.tmp-%d" % (config.ALERT_TUNING_FILE, threading.get_ident())
-        try:
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(cleaned, fh, indent=1, sort_keys=True)
-            os.replace(tmp, config.ALERT_TUNING_FILE)
-        except Exception:
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-            raise
-        _alert_tuning = cleaned
-        _alert_tuning_error = ""
-    return cleaned
-
-
-def alert_radius_nm():
-    value = _alert_tuning_state()["radius_nm"]
-    return config.ALERT_RADIUS_NM if value is None else value
-
-
-def alert_cooldown_s(rule=None, explicit_only=False):
-    """Per-rule override, else tuned global, else env. With
-    explicit_only, returns None unless a per-rule override is set
-    (geofence/visitor alerts historically had no cooldown, so the
-    global default must not suddenly impose one on them)."""
-    state = _alert_tuning_state()
-    if rule:
-        override = state["rules"].get(
-            alert_rule_category(rule), {}).get("cooldown_s")
-        if override is not None:
-            return override
-    if explicit_only:
-        return None
-    return config.ALERT_COOLDOWN_S if state["cooldown_s"] is None \
-        else state["cooldown_s"]
-
-
-def pass_radius_nm():
-    value = _alert_tuning_state()["pass_radius_nm"]
-    return config.PASS_ALERT_RADIUS_NM if value is None else value
-
-
-def pass_eta_min():
-    value = _alert_tuning_state()["pass_eta_min"]
-    return config.PASS_ALERT_ETA_MIN if value is None else value
-
-
-def alert_rule_enabled(rule):
-    cfg = _alert_tuning_state()["rules"].get(
-        alert_rule_category(rule))
-    return True if cfg is None else bool(cfg["enabled"])
-
-
-def alert_muted(hex_id, rule, now=None):
-    now = time.time() if now is None else now
-    hex_id = str(hex_id or "").strip().lower()
-    rule = str(rule or "").strip().lower()
-    cat = alert_rule_category(rule)
-    for mute in _alert_tuning_state()["mutes"]:
-        if mute["expires_at"] is not None \
-                and mute["expires_at"] <= now:
-            continue
-        if mute["hex"] and mute["hex"] != hex_id and not (
-                _hex_alias(mute["hex"])
-                and _hex_alias(mute["hex"]).lower() == hex_id):
-            continue
-        if mute["rule"] and mute["rule"] not in (rule, cat):
-            continue
-        return True
-    return False
-
-
-def alert_tuning_payload(now=None):
-    """GET /api/alert-tuning: stored tuning + effective values +
-    env defaults, so the UI can show what is actually in force."""
-    now = time.time() if now is None else now
-    state = _alert_tuning_state()
-    return {
-        "tuning": {"radius_nm": state["radius_nm"],
-                   "cooldown_s": state["cooldown_s"],
-                   "pass_radius_nm": state["pass_radius_nm"],
-                   "pass_eta_min": state["pass_eta_min"],
-                   "rules": {r: dict(c) for r, c
-                             in state["rules"].items()},
-                   "mutes": [dict(m) for m in state["mutes"]
-                             if m["expires_at"] is None
-                             or m["expires_at"] > now]},
-        "effective": {
-            "radius_nm": alert_radius_nm(),
-            "cooldown_s": alert_cooldown_s(),
-            "pass_radius_nm": pass_radius_nm(),
-            "pass_eta_min": pass_eta_min(),
-            "rule_cooldown_s": {
-                r: alert_cooldown_s(r) for r in ALERT_RULES}},
-        "env_defaults": {"radius_nm": config.ALERT_RADIUS_NM,
-                         "cooldown_s": config.ALERT_COOLDOWN_S,
-                         "pass_radius_nm": config.PASS_ALERT_RADIUS_NM,
-                         "pass_eta_min": config.PASS_ALERT_ETA_MIN},
-        "rules": list(ALERT_RULES),
-        "webhook_configured": bool(config.ALERT_WEBHOOK_URL),
-        "error": _alert_tuning_error or None,
-    }
-
-
-def alert_rules_for(rec):
-    """Return list of (rule, message) triggered by a record."""
-    out = []
-    flight = rec.get("flight")
-    flight = flight.strip() if isinstance(flight, str) else ""
-    reg = rec.get("r")
-    label = flight or (reg if isinstance(reg, str) and reg else None) \
-        or rec["hex"].upper()
-    squawk = str(rec.get("squawk") or "")
-    if squawk in EMERGENCY_SQUAWKS and alert_rule_enabled("emergency"):
-        out.append(("emergency-%s" % squawk,
-                    "%s squawking %s" % (label, squawk)))
-    dist = None
-    if config.RECEIVER_LAT is not None and merge._valid_lat_lon(
-            rec.get("lat"), rec.get("lon")):
-        dist = haversine_nm(config.RECEIVER_LAT, config.RECEIVER_LON, rec["lat"], rec["lon"])
-    near = dist is not None and dist <= alert_radius_nm()
-    if near and alert_rule_enabled("military") \
-            and merge._finite_number(rec.get("dbFlags")) and int(rec["dbFlags"]) & 1:
-        out.append(("military",
-                    "Military %s (%s) %.0f nm away" % (label, rec.get("t", "?"), dist)))
-    reg_key = reg.strip().upper() if isinstance(reg, str) else ""
-    watch = watchlist_all() if near else ()
-    if near and alert_rule_enabled("watchlist") and (rec["hex"].upper() in watch
-                 or flight.upper() in watch
-                 or (reg_key and reg_key in watch)):
-        out.append(("watchlist",
-                    "Watchlist %s %.0f nm away" % (label, dist)))
-    if near and config.PLANE_ALERT_ALERT_ENABLE \
-            and alert_rule_enabled("plane-alert"):
-        pa = plane_alert_lookup(rec["hex"])
-        if pa:
-            out.append(("plane-alert",
-                        "Plane-Alert %s (%s) %.0f nm away"
-                        % (label, pa.get("category", "listed"), dist)))
-    return out
-
-
-_WEBHOOK_LINK_RE = re.compile(
-    r"https?://\S+"
-    r"|//[A-Za-z0-9][^\s]*"
-    r"|\bwww\.\S+"
-    r"|\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\."
-    r"(?:com|net|org|io|gg|me|tv|xyz|info|biz|co|uk|de|fr|nl|"
-    r"eu|us|ca|au|app|dev|site|online|top|club|live|stream|"
-    r"link|click|page|website|host|pro|ai|ly|gl|be|to|cc|ws|"
-    r"mobi|name|museum|aero|jobs|travel|mil|gov|edu|int|"
-    r"example|test|local|onion|internal|home|lan|ru|cn|jp|kr|"
-    r"in|br|mx|es|it|pl|se|no|dk|fi|nz|za|ar|cl|pe|ve|ua|tr|"
-    r"id|th|vn|ph|my|sg|hk|tw|il|ae|sa|eg|ng|ke|gh|pk|bd|lk)"
-    r"(?:/\S*)?",
-    re.IGNORECASE)
-_WEBHOOK_MENTION_RE = re.compile(
-    r"<@[!&]?\d+>|<#[0-9]+>|@(everyone|here)\b",
-    re.IGNORECASE)
-
-
-def _sanitize_webhook_text(value, cap=500):
-    """Strip URLs (scheme, protocol-relative, www., bare
-    domains incl. discord.gg/...) and Discord mentions
-    (@everyone/@here/<@id>/<@&id>) from operator/upstream text
-    headed to a webhook."""
-    text = _WEBHOOK_LINK_RE.sub("[link]", str(value or ""))
-    text = _WEBHOOK_MENTION_RE.sub(
-        lambda m: "@\u200b" + m.group(1) if m.group(1)
-        else "[mention]", text)
-    return text[:cap]
-
-
-def _sanitize_webhook_value(value):
-    if isinstance(value, str):
-        return _sanitize_webhook_text(value)
-    if isinstance(value, dict):
-        return {k: _sanitize_webhook_value(v)
-                for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_sanitize_webhook_value(v) for v in value]
-    return value
-
-
-def build_webhook_payload(fmt, alert):
-    # Test-fires (geofence test button) are labelled in every
-    # format: the message itself starts with TEST and generic
-    # payloads carry test=true, so a test can never be mistaken
-    # for a real entry/exit downstream.
-    test = bool(alert.get("test"))
-    hex_id = str(alert.get("hex") or "")
-    # Fence names / callsigns are operator/upstream-controlled:
-    # strip URLs and mass mentions from webhook text, cap length.
-    message = _sanitize_webhook_text(alert.get("message"))
-    # Coverage/test alerts have no aircraft: no dead globe link.
-    linkable = re.fullmatch(r"~?[0-9a-fA-F]{6}", hex_id)
-    text = "%sFlight alert: %s%s" % (
-        "TEST " if test else "", message,
-        " (%s) https://globe.adsb.fi/?icao=%s"
-        % (hex_id.upper(), hex_id) if linkable else "")
-    if fmt == "discord":
-        return {"content": text, "allowed_mentions": {"parse": []}}
-    if fmt == "ntfy":
-        return {"topic": "",
-                "title": "Flight alert (TEST)" if test else "Flight alert",
-                "message": text, "tags": ["airplane"]}
-    # Generic receivers get a sanitized COPY: nested
-    # alert.message/flight used to ride verbatim even though
-    # the top-level text was cleaned.
-    return {"event": "flight_alert_test" if test else "flight_alert",
-            "test": test,
-            "alert": _sanitize_webhook_value(alert),
-            "text": text}
-
-
-def send_webhook(alert):
-    """True when delivered (or attempted without error), False
-    when no webhook is configured or delivery failed. Callers
-    that fire-and-forget ignore it; the geofence test button
-    reports it. Never logs the webhook URL (it is a secret)."""
-    if not config.ALERT_WEBHOOK_URL:
-        return False
-    try:
-        body = json.dumps(build_webhook_payload(config.ALERT_FORMAT, alert)).encode()
-        req = urllib.request.Request(
-            config.ALERT_WEBHOOK_URL, data=body,
-            headers={"Content-Type": "application/json",
-                     "User-Agent": config.USER_AGENT})
-        urllib.request.urlopen(req, timeout=10).read()
-        return True
-    except Exception:
-        print("alert webhook delivery failed for %s/%s"
-              % (alert["hex"], alert["rule"]), flush=True)
-        return False
-
-
-def evaluate_alerts(rec, now=None):
-    now = time.time() if now is None else now
-    fired = []
-    for rule, message in alert_rules_for(rec):
-        if alert_muted(rec["hex"], rule, now=now):
-            continue
-        key = (rec["hex"], rule)
-        with airspace.lock:
-            if key in _alert_last and now - _alert_last[key] \
-                    < alert_cooldown_s(rule):
-                continue
-            _alert_last[key] = now
-            alert = {"ts": now, "hex": rec["hex"],
-                     "flight": rec.get("flight", ""), "rule": rule,
-                     "message": message,
-                     "lat": rec.get("lat"), "lon": rec.get("lon")}
-            recent_alerts.appendleft(alert)
-        fired.append(alert)
-        if config.ALERT_WEBHOOK_URL:
-            threading.Thread(target=send_webhook, args=(alert,),
-                             daemon=True).start()
-    return fired
-
-
-# ---------------------------------------------------------------- history
-def _iso_ts(epoch):
-    if not merge._finite_number(epoch) or not epoch:
-        return ""
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ",
-                         time.gmtime(epoch))
-
-
-def icon_coverage_settings(hist=None):
-    """What icon coverage needs, with current state, so the panel
-    can tell the user exactly which setting is wrong instead of a
-    bare "unavailable". Coverage reads the seen_types ledger, which
-    the recorder maintains whenever SQLite history is enabled --
-    the per-class HISTORY_MILITARY/OTHER recording toggles only
-    gate position rows, not the ledger."""
-    enabled = bool(hist is not None and hist.enabled)
-    return {
-        "available": enabled,
-        "history_enable": config.HISTORY_ENABLE,
-        "history_open": enabled,
-        "history_error": (hist.error if hist is not None
-                          else "history not started"),
-        "history_military_enable": config.HISTORY_MILITARY_ENABLE,
-        "history_other_enable": config.HISTORY_OTHER_ENABLE,
-        "required": [
-            "HISTORY_ENABLE=true in .env (default true)",
-            "data/globalmap writable by uid 65534 so history.db "
-            "opens (sudo chown -R 65534:65534 data/globalmap)",
-            "globalmap recreated after .env changes "
-            "(docker compose up -d globalmap)",
-        ],
-    }
-
-
-def coverage_settings(hist=None):
-    """What the coverage polar needs, with current state, so the
-    panel can distinguish history-off from a timeout or simply no
-    recorded local data. The polar reads an hourly sector rollup
-    the recorder maintains from recorded positions, so unlike
-    icon coverage the per-class recording toggles DO matter here:
-    with both off, no positions are recorded and the polar stays
-    empty even though history itself is on."""
-    base = icon_coverage_settings(hist)
-    receiver_set = config.RECEIVER_LAT is not None and config.RECEIVER_LON is not None
-    base.update({
-        "available": bool(base["available"] and receiver_set),
-        "receiver_position_set": receiver_set,
-        "required": base["required"] + [
-            "READSB_LAT/READSB_LON set to the antenna position "
-            "(not 0,0) in .env",
-            "HISTORY_MILITARY_ENABLE and/or "
-            "HISTORY_OTHER_ENABLE=true so positions are recorded "
-            "(both default true)",
-        ],
-    })
-    return base
-
-
-def rhythm_settings(hist=None):
-    """What traffic rhythm needs, with current state. It reads
-    finalized hourly distinct-count rollups built from recorded
-    positions, so -- like the coverage polar -- the per-class
-    recording toggles matter: both off means no positions and an
-    empty chart even with history on. Receiver position does not
-    matter here."""
-    base = icon_coverage_settings(hist)
-    base["required"] = base["required"] + [
-        "HISTORY_MILITARY_ENABLE and/or "
-        "HISTORY_OTHER_ENABLE=true so positions are recorded "
-        "(both default true)",
-    ]
-    return base
-
-
-def _export_cell(value):
-    """One export cell: upstream typecodes are untrusted strings
-    (a feed can send t="=2+5" or embed tabs/newlines), so strip
-    control characters and defuse spreadsheet formulas the same
-    way the aircraft/history CSV exports do (_csv_safe)."""
-    text = "".join(ch for ch in str(value if value is not None
-                                      else "")
-                   if ch >= " " and ch != "\x7f")
-    if text.lstrip(" \t\r")[:1] in ("=", "+", "-", "@"):
-        text = "'" + text
-    return text
-
-
-def icon_coverage_export(data, fmt, days):
-    """(body, content_type, filename) for the missing-icons
-    download. Sightings are the ledger's lifetime visit count
-    for types last seen inside the window (see icon_coverage),
-    and the TXT header says so; CSV stays machine-clean."""
-    data = data or {}
-    rows = sorted((data.get("family_only") or [])
-                  + (data.get("fallback") or []),
-                  key=lambda m: (-(m.get("count") or 0),
-                                 str(m.get("t") or "")))
-    if fmt == "txt":
-        lines = ["# typecodes last seen in the last %g days "
-                 "without an exact icon" % days,
-                 "# sightings = lifetime visits in the seen_types "
-                 "ledger (source: %s)"
-                 % _export_cell(data.get("source")
-                                or "live-only"),
-                 "# typecode\tsightings\tlast_seen\t"
-                 "resolution\tcurrent_icon"]
-        for m in rows:
-            lines.append("%s\t%s\t%s\t%s\t%s.svg" % (
-                _export_cell(m.get("t", "")),
-                _export_cell(m.get("count", "")),
-                _iso_ts(m.get("last_seen")),
-                _export_cell(m.get("resolution", "")),
-                _export_cell(m.get("icon", ""))))
-        return ("\n".join(lines) + "\n",
-                "text/plain; charset=utf-8", "missing-icons.txt")
-    buf = io.StringIO()
-    writer = csv.writer(buf)
-    writer.writerow(["typecode", "sightings", "last_seen",
-                     "resolution", "current_icon"])
-    for m in rows:
-        writer.writerow([_export_cell(m.get("t", "")),
-                         _export_cell(m.get("count", "")),
-                         _iso_ts(m.get("last_seen")),
-                         _export_cell(m.get("resolution", "")),
-                         _export_cell("%s.svg" % m.get("icon", ""))])
-    return buf.getvalue(), "text/csv", "missing-icons.csv"
-
-
-class History:
-    def __init__(self, path, enabled=True):
-        self.enabled = False
-        self.error = None
-        self.path = path
-        self._lock = threading.Lock()
-        self._last = {}
-        self._last_squawk = {}
-        self._rows_cache = (0, 0.0)
-        self._conn = None
-        self._read_local = threading.local()
-        self._coverage_build_lock = threading.Lock()
-        self._coverage_backfill_thread = None
-        self._rhythm_build_lock = threading.Lock()
-        self._rhythm_backfill_thread = None
-        if not enabled:
-            self.error = "disabled"
-            return
-        try:
-            parent = os.path.dirname(os.path.abspath(path))
-            os.makedirs(parent, exist_ok=True)
-            self._conn = sqlite3.connect(path, check_same_thread=False)
-            # WAL + NORMAL sync: recorder commits no longer fsync-stall
-            # readers (map polls) and vice versa; bigger page cache and
-            # mmap keep history queries off the disk hot path.
-            for pragma in ("journal_mode=WAL", "synchronous=NORMAL",
-                           "cache_size=-65536", "temp_store=MEMORY",
-                           "mmap_size=268435456", "busy_timeout=5000"):
-                self._conn.execute("PRAGMA " + pragma)
-            self._conn.execute(
-                "CREATE TABLE IF NOT EXISTS positions ("
-                "ts REAL, hex TEXT, lat REAL, lon REAL, alt REAL,"
-                " flight TEXT, source TEXT, military INTEGER DEFAULT 0,"
-                " squawk TEXT DEFAULT '', gs REAL, type TEXT DEFAULT '')")
-            cols = [r[1] for r in
-                    self._conn.execute("PRAGMA table_info(positions)")]
-            if "military" not in cols:  # pre-split database
-                self._conn.execute(
-                    "ALTER TABLE positions ADD COLUMN"
-                    " military INTEGER DEFAULT 0")
-            if "squawk" not in cols:  # pre-squawk-filter database
-                self._conn.execute(
-                    "ALTER TABLE positions ADD COLUMN"
-                    " squawk TEXT DEFAULT ''")
-            if "gs" not in cols:  # altitude-profile / analysis columns
-                self._conn.execute(
-                    "ALTER TABLE positions ADD COLUMN gs REAL")
-            if "type" not in cols:
-                self._conn.execute(
-                    "ALTER TABLE positions ADD COLUMN"
-                    " type TEXT DEFAULT ''")
-            vcols = [r[1] for r in self._conn.execute(
-                "PRAGMA table_info(visitor_log)")] \
-                if self._conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table'"
-                    " AND name='visitor_log'").fetchone() else []
-            for col in ("lat", "lon"):
-                if vcols and col not in vcols:
-                    self._conn.execute(
-                        "ALTER TABLE visitor_log ADD COLUMN %s REAL" % col)
-            for ddl in (
-                "CREATE TABLE IF NOT EXISTS seen_aircraft ("
-                " hex TEXT PRIMARY KEY, first_ts REAL, last_ts REAL,"
-                " type TEXT, flight TEXT, reg TEXT,"
-                " military INTEGER DEFAULT 0, sightings INTEGER DEFAULT 0)",
-                "CREATE TABLE IF NOT EXISTS seen_types ("
-                " type TEXT PRIMARY KEY, first_ts REAL, last_ts REAL,"
-                " sightings INTEGER DEFAULT 0)",
-                "CREATE TABLE IF NOT EXISTS visitor_log ("
-                " ts REAL, hex TEXT, kind TEXT, detail TEXT, type TEXT,"
-                " flight TEXT, reg TEXT, military INTEGER DEFAULT 0,"
-                " lat REAL, lon REAL)",
-                "CREATE TABLE IF NOT EXISTS source_samples ("
-                " ts REAL, source TEXT, ok INTEGER, count INTEGER,"
-                " error TEXT)",
-                "CREATE TABLE IF NOT EXISTS stats_samples ("
-                " ts REAL, messages_rate REAL, local_count INTEGER,"
-                " tracked INTEGER, max_range_nm REAL)",
-                "CREATE TABLE IF NOT EXISTS hourly_rollups ("
-                " hour REAL, military INTEGER, source TEXT,"
-                " reports INTEGER, aircraft INTEGER,"
-                " PRIMARY KEY (hour, military, source))",
-                "CREATE INDEX IF NOT EXISTS idx_pos_source_ts"
-                " ON positions(source, ts)",
-                "CREATE INDEX IF NOT EXISTS idx_seen_last"
-                " ON seen_aircraft(last_ts)",
-                # Hourly coverage sector rollup: one row per
-                # (hour, origin, source, 10-degree sector) with
-                # max range + report count, built incrementally
-                # from positions by rowid watermark (see
-                # build_coverage_rollup). The polar used to scan
-                # positions directly -- COUNT + rowid-stride
-                # SELECT over up to 180 days (compare) plus a
-                # GROUP BY source over all sources, each row a
-                # table lookup for lat/lon -- which routinely
-                # blew the browser's 20 s fetch timeout at global
-                # recording scale, exactly like icon coverage did.
-                "CREATE TABLE IF NOT EXISTS coverage_rollup ("
-                " hour INTEGER, origin TEXT, source TEXT,"
-                " sector INTEGER, max_nm REAL, reports INTEGER,"
-                " PRIMARY KEY (hour, origin, source, sector))",
-                "CREATE TABLE IF NOT EXISTS coverage_rollup_meta ("
-                " origin TEXT PRIMARY KEY, lat REAL, lon REAL,"
-                " watermark INTEGER DEFAULT 0, updated_ts REAL)",
-                "CREATE INDEX IF NOT EXISTS idx_cov_rollup_origin"
-                " ON coverage_rollup(origin, hour, source, sector,"
-                " max_nm, reports)",
-                # Finalized hourly distinct-aircraft counts for
-                # traffic rhythm (see build_rhythm_rollup). The
-                # chart used to COUNT(DISTINCT hex) over 7 days
-                # of positions per refresh -- millions of rows,
-                # same 20 s browser-timeout class as icon
-                # coverage and the coverage polar.
-                "CREATE TABLE IF NOT EXISTS rhythm_hours ("
-                " hour INTEGER, military INTEGER,"
-                " aircraft INTEGER,"
-                " PRIMARY KEY (hour, military))",
-                "CREATE INDEX IF NOT EXISTS idx_visitor_ts"
-                " ON visitor_log(ts)",
-                "CREATE INDEX IF NOT EXISTS idx_stats_ts"
-                " ON stats_samples(ts)",
-                "CREATE INDEX IF NOT EXISTS idx_source_samples_ts"
-                " ON source_samples(ts)",
-            ):
-                self._conn.execute(ddl)
-            self._conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_pos_ts ON positions(ts)")
-            self._conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_pos_hex_ts"
-                " ON positions(hex, ts)")
-            self._conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_pos_mil_ts"
-                " ON positions(military, ts)")
-            self._conn.commit()
-            # Startup migration: reclaim storage from the
-            # removed heatmap rollup bookkeeping table on
-            # existing installs. Guarded and idempotent;
-            # failure is logged, never disables history.
-            try:
-                if self._conn.execute(
-                        "SELECT name FROM sqlite_master"
-                        " WHERE type='table'"
-                        " AND name='heat_rollup_buckets'").fetchone():
-                    self._conn.execute(
-                        "DROP TABLE IF EXISTS heat_rollup_buckets")
-                    self._conn.commit()
-                    print("history migration: dropped legacy "
-                          "heat_rollup_buckets table", flush=True)
-            except Exception as exc:
-                try:
-                    self._conn.rollback()
-                except Exception:
-                    pass
-                print("history migration: could not drop "
-                      "legacy heat_rollup_buckets table "
-                      "(%s)" % exc, flush=True)
-            self.enabled = True
-        except Exception as exc:
-            self.error = "%s (check data/globalmap ownership: uid 65534)" % exc
-            print("history disabled: %s" % self.error, flush=True)
-
-    def _reader(self):
-        """Per-thread read connection. WAL lets readers run beside
-        the writer, so long analysis scans (coverage/corridors/
-        rhythm) no longer hold the write lock and stall recording
-        and every other history endpoint behind them."""
-        conn = getattr(self._read_local, "conn", None)
-        if conn is None:
-            conn = sqlite3.connect(self.path, check_same_thread=False)
-            conn.execute("PRAGMA busy_timeout=5000")
-            conn.execute("PRAGMA cache_size=-65536")
-            self._read_local.conn = conn
-        return conn
-
-    def record(self, records, now=None):
-        if not self.enabled:
-            return 0
-        now = time.time() if now is None else now
-        rows = []
-        for rec in records:
-            # One malformed record must not fail the whole batch
-            # (a dict `flight` used to raise on every recorder pass).
-            if not isinstance(rec.get("hex"), str) \
-                    or not merge._valid_lat_lon(rec.get("lat"), rec.get("lon")) \
-                    or not merge._finite_number(rec.get("_pos_time")):
-                continue
-            military = bool(merge._finite_number(rec.get("dbFlags"))
-                            and int(rec["dbFlags"]) & 1)
-            if military:
-                if not config.HISTORY_MILITARY_ENABLE:
-                    continue
-                interval = config.HISTORY_MILITARY_INTERVAL_S
-            else:
-                if not config.HISTORY_OTHER_ENABLE:
-                    continue
-                interval = config.HISTORY_OTHER_INTERVAL_S
-            squawk = rec.get("squawk") if isinstance(
-                rec.get("squawk"), str) else ""
-            emergency = squawk in EMERGENCY_SQUAWKS
-            # An emergency squawk must reach history promptly or
-            # short emergency events are missed entirely: a civil
-            # aircraft recorded seconds before squawking 7700 would
-            # otherwise wait out the full other-aircraft interval.
-            # Record the transition immediately, then at the faster
-            # of the two class intervals while it lasts.
-            transition = emergency and \
-                self._last_squawk.get(rec["hex"]) not in EMERGENCY_SQUAWKS
-            self._last_squawk[rec["hex"]] = squawk
-            if emergency:
-                interval = min(interval, config.HISTORY_MILITARY_INTERVAL_S)
-            if not transition and \
-                    now - self._last.get(rec["hex"], 0) < interval:
-                continue
-            self._last[rec["hex"]] = now
-            alt = rec.get("alt_baro")
-            flight = rec.get("flight")
-            rows.append((rec["_pos_time"], rec["hex"], rec["lat"],
-                         rec["lon"], alt if merge._finite_number(alt) else None,
-                         flight if isinstance(flight, str) else "",
-                         rec.get("_source") if isinstance(
-                             rec.get("_source"), str) else "",
-                         1 if military else 0, squawk,
-                         rec.get("gs") if merge._finite_number(
-                             rec.get("gs")) else None,
-                         rec.get("t") if isinstance(
-                             rec.get("t"), str) else ""))
-        if rows:
-            with self._lock:
-                self._conn.executemany(
-                    "INSERT INTO positions VALUES (?,?,?,?,?,?,?,?,?,?,?)", rows)
-                self._conn.commit()
-        return len(rows)
-
-    def prune(self, now=None):
-        if not self.enabled:
-            return 0
-        now = time.time() if now is None else now
-        # Recorder suppression state only matters for one record
-        # interval: an entry older than the longest interval can no
-        # longer suppress anything, so keeping it for the 90-day
-        # retention just accumulated every hex ever seen. Dropping
-        # _last_squawk with it means a returning emergency squawk
-        # records immediately -- harmless, arguably desirable.
-        horizon = max(config.HISTORY_MILITARY_INTERVAL_S,
-                      config.HISTORY_OTHER_INTERVAL_S, 0)
-        keep_from = now - horizon
-        self._last = {h: ts for h, ts in self._last.items()
-                      if ts > keep_from}
-        self._last_squawk = {h: s for h, s in self._last_squawk.items()
-                             if h in self._last}
-        deleted = 0
-        gate_rowid = self._coverage_delete_gate_rowid()
-        for military, days in (
-                (1, config.HISTORY_MILITARY_RETENTION_DAYS),
-                (0, config.HISTORY_OTHER_RETENTION_DAYS)):
-            if not military and config.HISTORY_COMPACT_ENABLE:
-                # compact() owns civil deletion (it folds first,
-                # under the same gates); prune deleting here
-                # directly could beat them.
-                deleted += self.compact(now=now)
-                continue
-            cutoff = now - days * 86400
-            cutoff = self._rhythm_delete_gate_ts(cutoff, now)
-            # Chunked, releasing the lock between chunks, so a huge
-            # backlog never stalls recording for one giant DELETE.
-            while True:
-                with self._lock:
-                    if gate_rowid is None:
-                        cur = self._conn.execute(
-                            "DELETE FROM positions WHERE rowid IN"
-                            " (SELECT rowid FROM positions"
-                            "  WHERE military = ? AND ts < ?"
-                            "  LIMIT 20000)",
-                            (military, cutoff))
-                    else:
-                        cur = self._conn.execute(
-                            "DELETE FROM positions WHERE rowid IN"
-                            " (SELECT rowid FROM positions"
-                            "  WHERE military = ? AND ts < ?"
-                            "  AND rowid <= ? LIMIT 20000)",
-                            (military, cutoff, gate_rowid))
-                    self._conn.commit()
-                deleted += cur.rowcount
-                if cur.rowcount < 20000:
-                    break
-        with self._lock:
-            for table, days in (("source_samples", 7),
-                                ("stats_samples", 90),
-                                ("visitor_log", 365)):
-                self._conn.execute(
-                    "DELETE FROM %s WHERE ts < ?" % table,
-                    (now - days * 86400,))
-            # Sector rollup outlives raw retention (that is its
-            # point for previous-period polars); 400 days covers
-            # the UI's 90-day period + compare with headroom.
-            self._conn.execute(
-                "DELETE FROM coverage_rollup WHERE hour < ?",
-                (now - 400 * 86400,))
-            self._conn.execute(
-                "DELETE FROM rhythm_hours WHERE hour < ?",
-                (now - 400 * 86400,))
-            self._conn.commit()
-            self._conn.execute("PRAGMA optimize")
-        return deleted
-
-    def query(self, bbox=None, frm=None, to=None, hex_id=None, limit=5000):
-        if not self.enabled:
-            return []
-        clauses, args = [], []
-        if frm is not None:
-            clauses.append("ts >= ?"); args.append(frm)
-        if to is not None:
-            clauses.append("ts <= ?"); args.append(to)
-        if hex_id:
-            clauses.append("hex = ?"); args.append(hex_id.lower())
-        if bbox:
-            clauses.append("lat BETWEEN ? AND ?")
-            args += [bbox[0], bbox[2]]
-            if bbox[1] <= bbox[3]:
-                clauses.append("lon BETWEEN ? AND ?")
-                args += [bbox[1], bbox[3]]
-            else:
-                clauses.append("(lon >= ? OR lon <= ?)")
-                args += [bbox[1], bbox[3]]
-        sql = ("SELECT ts,hex,lat,lon,alt,flight,source,military,"
-               "squawk,gs,type FROM positions")
-        if clauses:
-            sql += " WHERE " + " AND ".join(clauses)
-        sql += " ORDER BY ts LIMIT ?"
-        args.append(int(limit))
-        rows = self._reader().execute(sql, args).fetchall()
-        return [{"ts": r[0], "hex": r[1], "lat": r[2], "lon": r[3],
-                 "alt": r[4], "flight": r[5], "source": r[6],
-                 "military": bool(r[7]), "squawk": r[8] or "",
-                 "gs": r[9], "t": r[10] or ""} for r in rows]
-
-    def _positions_where(self, bbox=None, frm=None, to=None,
-                         hex_id=None, kind=None):
-        clauses, args = [], []
-        if frm is not None:
-            clauses.append("ts >= ?"); args.append(frm)
-        if to is not None:
-            clauses.append("ts <= ?"); args.append(to)
-        if hex_id:
-            clauses.append("hex = ?"); args.append(str(hex_id).lower())
-        if kind == "military":
-            clauses.append("military = 1")
-        elif kind == "emergency":
-            clauses.append("squawk IN ('7500','7600','7700')")
-        elif kind not in (None, "all"):
-            raise ValueError("kind")
-        if bbox:
-            clauses.append("lat BETWEEN ? AND ?")
-            args += [bbox[0], bbox[2]]
-            if bbox[1] <= bbox[3]:
-                clauses.append("lon BETWEEN ? AND ?")
-                args += [bbox[1], bbox[3]]
-            else:
-                clauses.append("(lon >= ? OR lon <= ?)")
-                args += [bbox[1], bbox[3]]
-        return clauses, args
-
-    def count(self, bbox=None, frm=None, to=None, hex_id=None,
-              kind=None):
-        if not self.enabled:
-            return 0
-        clauses, args = self._positions_where(bbox, frm, to, hex_id,
-                                              kind)
-        sql = "SELECT COUNT(*) FROM positions"
-        if clauses:
-            sql += " WHERE " + " AND ".join(clauses)
-        return self._reader().execute(sql, args).fetchone()[0]
-
-    @staticmethod
-    def _point_rows(rows):
-        return [{"ts": r[0], "hex": r[1], "lat": r[2], "lon": r[3],
-                 "alt": r[4], "flight": r[5], "source": r[6],
-                 "military": bool(r[7]), "squawk": r[8] or "",
-                 "gs": r[9], "t": r[10] or ""} for r in rows]
-
-    def history_result(self, bbox=None, frm=None, to=None,
-                       hex_id=None, limit=5000, sampled=False,
-                       bucket_origin=None, bucket_width=None,
-                       bucket_count=None, per_bucket=None,
-                       stride=None, known_count=None):
-        """{rows, count, truncated, sampled, error} for SQLite.
-
-        Sampled mode spans the whole window: time-bucketed (at
-        most per_bucket aircraft, first point per hex, per bucket)
-        for multi-aircraft playback, or stride-sampled in time
-        order for a single hex. Unsampled is oldest-first capped
-        at limit. truncated always says whether count exceeded
-        the cap, sampled whether sampling actually happened."""
-        out = {"rows": [], "count": 0, "truncated": False,
-               "sampled": False, "error": None}
-        if not self.enabled:
-            out["error"] = "history disabled"
-            return out
-        limit = max(1, int(limit))
-        try:
-            count = self.count(bbox, frm, to, hex_id) \
-                if known_count is None else int(known_count)
-        except Exception as exc:
-            out["error"] = str(exc)
-            return out
-        out["count"] = count
-        out["truncated"] = count > limit
-        if count == 0:
-            return out
-        clauses, args = self._positions_where(bbox, frm, to, hex_id)
-        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
-        cols = ("ts,hex,lat,lon,alt,flight,source,military,"
-                "squawk,gs,type")
-        try:
-            if sampled and count > limit and bucket_width \
-                    and merge._finite_number(bucket_width) \
-                    and bucket_width > 0 and per_bucket:
-                origin = float(bucket_origin if bucket_origin
-                               is not None else (frm or 0))
-                buckets = max(1, int(bucket_count or 1))
-                sql = ("WITH base AS (SELECT " + cols + ","
-                       " MIN(CAST((ts - ?) / ? AS INTEGER), ?)"
-                       " AS bucket FROM positions" + where + "),"
-                       " per_hex AS (SELECT *, ROW_NUMBER() OVER"
-                       " (PARTITION BY bucket, hex ORDER BY ts)"
-                       " AS rn1 FROM base),"
-                       " ranked AS (SELECT *, ROW_NUMBER() OVER"
-                       " (PARTITION BY bucket ORDER BY"
-                       " ((unicode(substr(hex,1,1))*31"
-                       " + unicode(substr(hex,2,1))*17"
-                       " + unicode(substr(hex,3,1))*7"
-                       " + bucket*97) % 1009), hex) AS rn2"
-                       " FROM per_hex WHERE rn1 = 1)"
-                       " SELECT " + cols + " FROM ranked"
-                       " WHERE rn2 <= ? ORDER BY ts, hex LIMIT ?")
-                rows = self._reader().execute(
-                    sql, [origin, float(bucket_width), buckets - 1]
-                    + args + [max(1, int(per_bucket)), limit]
-                ).fetchall()
-                out["sampled"] = True
-            elif sampled and count > limit and stride \
-                    and int(stride) > 1:
-                sql = ("WITH base AS (SELECT " + cols
-                       + " FROM positions" + where + "),"
-                       " ranked AS (SELECT *, ROW_NUMBER() OVER"
-                       " (ORDER BY ts, hex) AS rn,"
-                       " COUNT(*) OVER () AS total FROM base)"
-                       " SELECT " + cols + " FROM ranked"
-                       " WHERE (rn - 1) % ? = 0 OR rn = total"
-                       " ORDER BY ts, hex LIMIT ?")
-                rows = self._reader().execute(
-                    sql, args + [int(stride), limit + 1]).fetchall()
-                out["sampled"] = True
-                if len(rows) > limit:
-                    rows = rows[:limit - 1] + rows[-1:]
-            else:
-                rows = self._reader().execute(
-                    "SELECT " + cols + " FROM positions" + where
-                    + " ORDER BY ts, hex LIMIT ?",
-                    args + [limit]).fetchall()
-        except sqlite3.OperationalError:
-            # Pre-window-function SQLite (or a locked/corrupt DB
-            # surfacing as OperationalError): bucketed sampling
-            # via per-bucket queries still spans the window;
-            # anything else re-raises as an error result.
-            if not (sampled and count > limit and bucket_width
-                    and per_bucket):
-                out["error"] = "history query failed (locked?)"
-                return out
-            origin = float(bucket_origin if bucket_origin
-                           is not None else (frm or 0))
-            buckets = max(1, int(bucket_count or 1))
-            rows = []
-            for i in range(buckets):
-                lo = origin + i * bucket_width
-                hi = lo + bucket_width
-                seg_lo = max(lo, frm) if frm is not None else lo
-                seg_hi = min(hi, to) if to is not None else hi
-                if seg_hi < seg_lo:
-                    continue
-                pts = self.query(bbox=bbox, frm=seg_lo, to=seg_hi,
-                                 hex_id=hex_id,
-                                 limit=int(per_bucket) * 4)
-                seen_hex = set()
-                kept = 0
-                for pt in pts:
-                    if pt["hex"] in seen_hex:
-                        continue
-                    seen_hex.add(pt["hex"])
-                    rows.append(pt)
-                    kept += 1
-                    if kept >= int(per_bucket):
-                        break
-            rows.sort(key=lambda r: (r["ts"], r["hex"]))
-            out["rows"] = rows[:limit]
-            out["sampled"] = True
-            return out
-        except Exception as exc:
-            out["error"] = str(exc)
-            return out
-        out["rows"] = self._point_rows(rows)
-        return out
-
-    # ---- first-seen / rare visitors ----
-    def note_seen(self, records, now=None):
-        """Track hex/type sightings; log first-seen and rare returns.
-
-        Returns visitor events created, coalesced to at most one
-        per hex per batch (first-seen + first-type for the same
-        arrival is one event whose detail names both, not two
-        log rows / webhooks). A hex not seen within
-        VISITOR_RARE_DAYS counts as a rare return.
-
-        Seeding: an empty seen_aircraft OR seen_types table is
-        seeded silently (each table independently -- a populated
-        aircraft table with an empty types table used to flood
-        first-type events). A quiet first batch followed within
-        an hour by a flood of >20 new hexes/types (other sources
-        merging in after upgrade) is also seeded silently;
-        ordinary arrivals in that window still log.
-        """
-        if not self.enabled:
-            return []
-        now = time.time() if now is None else now
-        rare_before = now - config.VISITOR_RARE_DAYS * 86400
-        records = [r for r in records
-                   if isinstance(r.get("hex"), str) and r.get("hex")]
-        events = {}            # hex -> event tuple (coalesced)
-        order = []
-
-        def emit(hex_id, kind, detail, typ, flight, reg,
-                 military, lat, lon):
-            if hex_id in events:
-                old = events[hex_id]
-                # Keep the stronger kind; merge details.
-                rank = {"first-seen": 0, "rare-return": 1,
-                        "first-type": 2}
-                keep = old if rank[old[2]] <= rank[kind] else (
-                    now, hex_id, kind, detail, typ, flight, reg,
-                    military, lat, lon)
-                merged_detail = old[3] if detail in old[3] else \
-                    old[3] + "; " + detail
-                events[hex_id] = keep[:3] + (merged_detail,) \
-                    + keep[4:]
-                return
-            events[hex_id] = (now, hex_id, kind, detail, typ,
-                              flight, reg, military, lat, lon)
-            order.append(hex_id)
-
-        with self._lock:
-            ac_count, ac_first = self._conn.execute(
-                "SELECT COUNT(*), MIN(first_ts) FROM seen_aircraft"
-            ).fetchone()
-            ty_count, ty_first = self._conn.execute(
-                "SELECT COUNT(*), MIN(first_ts) FROM seen_types"
-            ).fetchone()
-            batch_hexes = {r["hex"] for r in records}
-            batch_types = {r["t"] for r in records
-                           if isinstance(r.get("t"), str) and r["t"]}
-            def known(table, column, values):
-                out = set()
-                values = sorted(values)
-                for i in range(0, len(values), 500):
-                    chunk = values[i:i + 500]
-                    out.update(row[0] for row in self._conn.execute(
-                        "SELECT %s FROM %s WHERE %s IN (%s)"
-                        % (column, table, column,
-                           ",".join("?" * len(chunk))), chunk))
-                return out
-            known_hexes = known("seen_aircraft", "hex", batch_hexes)
-            known_types = known("seen_types", "type", batch_types)
-            new_hexes = batch_hexes - known_hexes
-            new_types = batch_types - known_types
-            seed_hexes = ac_count == 0 or (
-                len(new_hexes) > 20 and ac_first is not None
-                and now - ac_first < 3600)
-            # Empty types table beside a populated aircraft
-            # table = feature just landed on existing data:
-            # seed. Beside a near-empty aircraft table it just
-            # means the seed batch carried no typecodes, and a
-            # first type after that is a genuine visitor.
-            seed_types = (ty_count == 0 and (ac_count == 0 or ac_count > 20)) or (
-                len(new_types) > 20 and ty_first is not None
-                and now - ty_first < 3600)
-            for rec in records:
-                hex_id = rec["hex"]
-                military = bool(merge._finite_number(rec.get("dbFlags"))
-                                and int(rec["dbFlags"]) & 1)
-                typ = rec.get("t") if isinstance(rec.get("t"), str) else ""
-                flight = rec.get("flight") if isinstance(
-                    rec.get("flight"), str) else ""
-                reg = rec.get("r") if isinstance(rec.get("r"), str) else ""
-                lat = rec.get("lat") if merge._valid_lat_lon(
-                    rec.get("lat"), rec.get("lon")) else None
-                lon = rec.get("lon") if lat is not None else None
-                row = self._conn.execute(
-                    "SELECT first_ts,last_ts FROM seen_aircraft"
-                    " WHERE hex=?", (hex_id,)).fetchone()
-                if row is None:
-                    self._conn.execute(
-                        "INSERT INTO seen_aircraft VALUES (?,?,?,?,?,?,?,1)",
-                        (hex_id, now, now, typ, flight, reg,
-                         1 if military else 0))
-                    if not seed_hexes:
-                        emit(hex_id, "first-seen",
-                             "first time this hex was seen",
-                             typ, flight, reg, military, lat, lon)
-                else:
-                    if row[1] < rare_before and hex_id in known_hexes:
-                        emit(hex_id, "rare-return",
-                             "not seen for %.0f days"
-                             % ((now - row[1]) / 86400),
-                             typ, flight, reg, military, lat, lon)
-                    # sightings counts visits, not 5 s recorder
-                    # passes; military is sticky (a source without
-                    # dbFlags must not flip a known military hex).
-                    self._conn.execute(
-                        "UPDATE seen_aircraft SET last_ts=?,"
-                        " type=CASE WHEN ?<>'' THEN ? ELSE type END,"
-                        " flight=CASE WHEN ?<>'' THEN ? ELSE flight END,"
-                        " reg=CASE WHEN ?<>'' THEN ? ELSE reg END,"
-                        " military=MAX(military,?),"
-                        " sightings=sightings +"
-                        "  CASE WHEN ? - last_ts > 900 THEN 1 ELSE 0 END"
-                        " WHERE hex=?",
-                        (now, typ, typ, flight, flight, reg, reg,
-                         1 if military else 0, now, hex_id))
-                if typ:
-                    trow = self._conn.execute(
-                        "SELECT last_ts FROM seen_types WHERE type=?",
-                        (typ,)).fetchone()
-                    if trow is None:
-                        self._conn.execute(
-                            "INSERT INTO seen_types VALUES (?,?,?,1)",
-                            (typ, now, now))
-                        if not seed_types:
-                            emit(hex_id, "first-type",
-                                 "first %s seen" % typ,
-                                 typ, flight, reg, military, lat, lon)
-                    else:
-                        self._conn.execute(
-                            "UPDATE seen_types SET last_ts=?,"
-                            " sightings=sightings +"
-                            "  CASE WHEN ? - last_ts > 900 THEN 1 ELSE 0 END"
-                            " WHERE type=?",
-                            (now, now, typ))
-            event_list = [events[h] for h in order]
-            for (ts, hex_id, kind, detail, typ, flight, reg, mil,
-                 ev_lat, ev_lon) in event_list:
-                self._conn.execute(
-                    "INSERT INTO visitor_log VALUES (?,?,?,?,?,?,?,?,?,?)",
-                    (ts, hex_id, kind, detail, typ, flight, reg,
-                     1 if mil else 0, ev_lat, ev_lon))
-            self._conn.commit()
-        return [{"ts": e[0], "hex": e[1], "kind": e[2], "detail": e[3],
-                 "t": e[4], "flight": e[5], "r": e[6],
-                 "military": bool(e[7]), "lat": e[8], "lon": e[9]}
-                for e in event_list]
-
-    def visitors(self, limit=50):
-        if not self.enabled:
-            return []
-        limit = min(500, max(1, int(limit)))
-        rows = self._reader().execute(
-            "SELECT ts,hex,kind,detail,type,flight,reg,military,lat,lon"
-            " FROM visitor_log ORDER BY ts DESC LIMIT ?",
-            (int(limit),)).fetchall()
-        with airspace.lock:
-            live = {h: (r.get("lat"), r.get("lon"))
-                    for h, r in airspace.aircraft.items()}
-        out = []
-        for r in rows:
-            lat, lon = live.get(r[1], (r[8], r[9]))
-            out.append({"ts": r[0], "hex": r[1], "kind": r[2],
-                        "detail": r[3], "t": r[4] or "",
-                        "flight": r[5] or "", "r": r[6] or "",
-                        "military": bool(r[7]), "lat": lat, "lon": lon})
-        return out
-
-    def type_sightings(self):
-        if not self.enabled:
-            return {}
-        return {r[0]: {"first_ts": r[1], "last_ts": r[2],
-                       "sightings": r[3]}
-                for r in self._reader().execute(
-                    "SELECT type,first_ts,last_ts,sightings"
-                    " FROM seen_types")}
-
-    def squawk_history(self, hex_id, limit=50):
-        """Squawk changes from own recorded positions, oldest
-        first: [{ts, squawk}] starting with the first recorded
-        code, then each change. Capped at the most recent
-        `limit` changes (truncated says older ones exist).
-        Recorded at history intervals (10 s military / 60 s
-        other, emergency transitions immediately), so a change
-        time is when it was first recorded, not the exact
-        moment the pilot dialled it. Empty when history is off
-        or the hex was never recorded with a squawk."""
-        out = {"changes": [], "truncated": False}
-        if not self.enabled:
-            return out
-        limit = min(200, max(1, int(limit)))
-        hex_id = str(hex_id or "").lower()
-        try:
-            # Collapse consecutive repeats in SQL: a military hex
-            # can hold ~700k position rows and scanning them in
-            # Python per detail-panel open would stall the API.
-            rows = self._reader().execute(
-                "SELECT ts, squawk FROM ("
-                " SELECT ts, squawk, LAG(squawk) OVER"
-                "  (ORDER BY ts) AS prev FROM positions"
-                " WHERE hex = ? AND squawk <> '')"
-                " WHERE prev IS NULL OR prev <> squawk"
-                " ORDER BY ts DESC LIMIT ?",
-                (hex_id, limit + 1)).fetchall()
-        except Exception:
-            # Pre-window-function SQLite: bounded scan, newest
-            # first, collapse in Python (may miss older changes
-            # past the scan bound -- truncated flags that).
-            rows = self._reader().execute(
-                "SELECT ts, squawk FROM positions WHERE hex = ?"
-                " AND squawk <> '' ORDER BY ts DESC LIMIT 50000",
-                (hex_id,)).fetchall()
-            collapsed = []
-            for ts, squawk in rows:
-                if not collapsed or collapsed[-1][1] != squawk:
-                    collapsed.append((ts, squawk))
-            out["truncated"] = len(rows) >= 50000
-            rows = collapsed[:limit + 1]
-        out["truncated"] = out["truncated"] or len(rows) > limit
-        out["changes"] = [{"ts": ts, "squawk": squawk}
-                          for ts, squawk in reversed(rows[:limit])]
-        return out
-
-    def sighting_summary(self, hex_id):
-        """{first_ts, last_ts, sightings, days} from SQLite, or
-        None when this hex was never seen/recorded. sightings
-        counts visits (note_seen: a new visit after a 15 min
-        gap), days counts distinct UTC days with recorded
-        positions (retention-bounded, so a floor)."""
-        if not self.enabled:
-            return None
-        hex_id = str(hex_id or "").lower()
-        conn = self._reader()
-        row = conn.execute(
-            "SELECT first_ts, last_ts, sightings FROM seen_aircraft"
-            " WHERE hex = ?", (hex_id,)).fetchone()
-        agg = conn.execute(
-            "SELECT MIN(ts), MAX(ts),"
-            " COUNT(DISTINCT date(ts, 'unixepoch'))"
-            " FROM positions WHERE hex = ?", (hex_id,)).fetchone()
-        if row is None and (agg is None or agg[0] is None):
-            return None
-        firsts = [v for v in (row[0] if row else None,
-                              agg[0] if agg else None)
-                  if merge._finite_number(v)]
-        lasts = [v for v in (row[1] if row else None,
-                             agg[1] if agg else None)
-                 if merge._finite_number(v)]
-        return {"first_ts": min(firsts) if firsts else None,
-                "last_ts": max(lasts) if lasts else None,
-                "sightings": row[2] if row else None,
-                "days": agg[2] if agg and agg[0] is not None else None}
-
-    # ---- coverage / rhythm / corridors / icon coverage ----
-    @staticmethod
-    def _coverage_origin_key(rlat, rlon):
-        return "%.5f,%.5f" % (rlat, rlon)
-
-    def _ensure_coverage_origin(self, rlat, rlon):
-        """Meta row for one polar origin (receiver position).
-        Keyed by coordinates: moving the antenna in .env starts a
-        fresh rollup for the new position instead of silently
-        mixing sectors computed from the old one."""
-        key = self._coverage_origin_key(rlat, rlon)
-        with self._lock:
-            self._conn.execute(
-                "INSERT OR IGNORE INTO coverage_rollup_meta"
-                " VALUES (?,?,?,0,?)", (key, rlat, rlon, time.time()))
-            self._conn.commit()
-        return key
-
-    def _configured_coverage_origins(self):
-        """Origin keys for the currently configured receivers.
-        Only these fold routinely: every past antenna position
-        used to stay in the meta table forever, consuming the
-        shared build budget (oldest first) and doing N-times
-        work per row after N position tweaks. A non-configured
-        origin keeps its folded rollup; if the antenna moves
-        back it resumes from its watermark."""
-        out = []
-        for rcv in feeds.receivers_list():
-            if merge._valid_lat_lon(rcv.get("lat"), rcv.get("lon")):
-                out.append(self._coverage_origin_key(
-                    rcv["lat"], rcv["lon"]))
-        return out
-
-    def _ensure_receiver_coverage_origins(self):
-        for rcv in feeds.receivers_list():
-            if merge._valid_lat_lon(rcv.get("lat"), rcv.get("lon")):
-                self._ensure_coverage_origin(rcv["lat"], rcv["lon"])
-
-    def _coverage_pending_rows(self, origin):
-        row = self._reader().execute(
-            "SELECT watermark FROM coverage_rollup_meta"
-            " WHERE origin=?", (origin,)).fetchone()
-        if row is None:
-            return 0
-        watermark = row[0] or 0
-        max_rowid = self._reader().execute(
-            "SELECT COALESCE(MAX(rowid),0) FROM positions"
-        ).fetchone()[0]
-        if max_rowid < watermark:
-            # Rowids were reused/renumbered (prune emptied the
-            # table during a >retention outage, tail deletion,
-            # VACUUM): every surviving row is at or below the
-            # watermark and new rows would be skipped until
-            # rowids climbed past it -- at global scale, possibly
-            # forever. All rows count as pending; the builder
-            # resets the watermark and re-folds (max range stays
-            # exact; report counts may double for survivors).
-            return self._reader().execute(
-                "SELECT COUNT(*) FROM positions").fetchone()[0]
-        # A real count, not MAX(rowid)-watermark: prune-created
-        # rowid gaps inflated "N rows to go" and the sync-build
-        # threshold.
-        return self._reader().execute(
-            "SELECT COUNT(*) FROM positions WHERE rowid>?",
-            (watermark,)).fetchone()[0]
-
-    def build_coverage_rollup(self, max_rows=200000, now=None,
-                              extra_origin=None):
-        """Fold recorded positions into the hourly sector rollup,
-        by rowid watermark per origin. Chunked and resumable:
-        legacy history backfills over successive calls, new rows
-        fold in as the recorder calls this, and the polar request
-        path never scans positions. Returns rows processed; 0
-        when another builder already holds the lock. Only
-        configured receiver origins fold (plus extra_origin for
-        an explicit polar read), configured first, so stale
-        origins cannot starve the current one of budget."""
-        if not self.enabled:
-            return 0
-        if not self._coverage_build_lock.acquire(blocking=False):
-            return 0
-        try:
-            self._ensure_receiver_coverage_origins()
-            wanted = self._configured_coverage_origins()
-            if extra_origin and extra_origin not in wanted:
-                wanted.append(extra_origin)
-            if not wanted:
-                return 0
-            marks = ",".join("?" * len(wanted))
-            rows_by_origin = {
-                r[0]: r for r in self._reader().execute(
-                    "SELECT origin, lat, lon, watermark"
-                    " FROM coverage_rollup_meta"
-                    " WHERE origin IN (%s)" % marks, wanted)}
-            origins = [rows_by_origin[o] for o in wanted
-                       if o in rows_by_origin]
-            budget = max(0, int(max_rows))
-            processed = 0
-            for origin, rlat, rlon, watermark in origins:
-                if budget <= 0:
-                    break
-                if not merge._valid_lat_lon(rlat, rlon):
-                    continue
-                watermark = watermark or 0
-                max_rowid = self._reader().execute(
-                    "SELECT COALESCE(MAX(rowid),0) FROM positions"
-                ).fetchone()[0]
-                if max_rowid < watermark:
-                    # Rowid reuse/renumbering (see
-                    # _coverage_pending_rows): reset and re-fold
-                    # rather than skipping new rows forever.
-                    watermark = 0
-                    with self._lock:
-                        self._conn.execute(
-                            "UPDATE coverage_rollup_meta"
-                            " SET watermark=0, updated_ts=?"
-                            " WHERE origin=?",
-                            (time.time(), origin))
-                        self._conn.commit()
-                while budget > 0:
-                    chunk = min(budget, 50000)
-                    rows = self._reader().execute(
-                        "SELECT rowid, ts, lat, lon, source"
-                        " FROM positions WHERE rowid>?"
-                        " ORDER BY rowid LIMIT ?",
-                        (watermark or 0, chunk)).fetchall()
-                    if not rows:
-                        # Tail rows pruned before folding: jump the
-                        # watermark so pending does not stick >0.
-                        max_rowid = self._reader().execute(
-                            "SELECT COALESCE(MAX(rowid),0)"
-                            " FROM positions").fetchone()[0]
-                        if max_rowid > (watermark or 0):
-                            with self._lock:
-                                self._conn.execute(
-                                    "UPDATE coverage_rollup_meta"
-                                    " SET watermark=?, updated_ts=?"
-                                    " WHERE origin=?",
-                                    (max_rowid, time.time(), origin))
-                                self._conn.commit()
-                        break
-                    agg = {}
-                    for _rowid, ts, lat, lon, source in rows:
-                        if not merge._finite_number(ts) or \
-                                not merge._valid_lat_lon(lat, lon):
-                            continue
-                        hour = int(ts // 3600) * 3600
-                        sector = int(bearing_deg(rlat, rlon, lat, lon)
-                                     / 10) % 36
-                        key = (hour, source or "", sector)
-                        d = haversine_nm(rlat, rlon, lat, lon)
-                        cur = agg.get(key)
-                        if cur is None:
-                            agg[key] = [d, 1]
-                        else:
-                            if d > cur[0]:
-                                cur[0] = d
-                            cur[1] += 1
-                    watermark = rows[-1][0]
-                    with self._lock:
-                        self._conn.executemany(
-                            "INSERT INTO coverage_rollup"
-                            " VALUES (?,?,?,?,?,?)"
-                            " ON CONFLICT(hour,origin,source,sector)"
-                            " DO UPDATE SET"
-                            " max_nm=MAX(max_nm,excluded.max_nm),"
-                            " reports=reports+excluded.reports",
-                            [(hour, origin, source, sector,
-                              round(max_nm, 1), reports)
-                             for (hour, source, sector),
-                             (max_nm, reports) in agg.items()])
-                        self._conn.execute(
-                            "UPDATE coverage_rollup_meta"
-                            " SET watermark=?, updated_ts=?"
-                            " WHERE origin=?",
-                            (watermark, time.time(), origin))
-                        self._conn.commit()
-                    processed += len(rows)
-                    budget -= len(rows)
-                    if len(rows) < chunk:
-                        break
-            return processed
-        finally:
-            self._coverage_build_lock.release()
-
-    def _ensure_coverage_rollup(self, rlat, rlon):
-        """Origin + freshness status for one polar read. A small
-        backlog folds synchronously (bounded, well under the
-        browser timeout); a large legacy backlog backfills in a
-        background thread and the polar serves what is folded so
-        far, flagged backfill_pending, instead of timing out."""
-        origin = self._ensure_coverage_origin(rlat, rlon)
-        pending = self._coverage_pending_rows(origin)
-        if 0 < pending <= 200000:
-            self.build_coverage_rollup(max_rows=pending,
-                                       extra_origin=origin)
-            pending = self._coverage_pending_rows(origin)
-        if pending > 0:
-            thread = self._coverage_backfill_thread
-            if thread is None or not thread.is_alive():
-                def _backfill():
-                    # Drain every configured origin plus this
-                    # one: a thread bound to the origin that
-                    # started it left a second origin reporting
-                    # "backfilling" with nothing backfilling it.
-                    while True:
-                        todo = [origin] + [
-                            o for o in
-                            self._configured_coverage_origins()
-                            if o != origin]
-                        if not any(self._coverage_pending_rows(o)
-                                   for o in todo):
-                            break
-                        if not self.build_coverage_rollup(
-                                max_rows=200000,
-                                extra_origin=origin):
-                            time.sleep(0.2)
-                        else:
-                            # Yield between chunks so recording
-                            # and map polls are not starved.
-                            time.sleep(0.05)
-                self._coverage_backfill_thread = threading.Thread(
-                    target=_backfill, name="coverage-backfill",
-                    daemon=True)
-                self._coverage_backfill_thread.start()
-        row = self._reader().execute(
-            "SELECT updated_ts FROM coverage_rollup_meta"
-            " WHERE origin=?", (origin,)).fetchone()
-        return {"origin": origin, "pending_rows": pending,
-                "backfill_pending": pending > 0,
-                "updated_ts": row[0] if row else None}
-
-    def _coverage_window(self, rlat, rlon, source, frm, to,
-                         sectors=36, origin=None):
-        """One polar window [frm, to) from the hourly sector
-        rollup. source=None means every recorded source
-        (positions attributed to aggregators are plotted relative
-        to the receiver -- that is where traffic was seen from,
-        not receiver coverage; the UI labels it). Hourly buckets:
-        the partial hours at both window edges count whole, so
-        current/previous windows can share up to an hour at the
-        boundary -- exact max range and counts otherwise, no
-        sampling/truncation."""
-        out = [{"bearing_deg": round(i * 360 / sectors, 1),
-                "max_nm": 0.0, "count": 0} for i in range(sectors)]
-        points = 0
-        max_nm = 0.0
-        if self.enabled and rlat is not None and origin:
-            where = "origin=? AND hour>=? AND hour<?"
-            params = [origin, int(frm // 3600) * 3600, to]
-            if source is not None:
-                where += " AND source=?"
-                params.append(source)
-            for sector36, sec_max, reports in self._reader().execute(
-                    "SELECT sector, MAX(max_nm), SUM(reports)"
-                    " FROM coverage_rollup WHERE " + where
-                    + " GROUP BY sector", params):
-                idx = int(sector36 * sectors / 36) % sectors
-                out[idx]["count"] += reports or 0
-                if sec_max and sec_max > out[idx]["max_nm"]:
-                    out[idx]["max_nm"] = round(sec_max, 1)
-                max_nm = max(max_nm, sec_max or 0)
-                points += reports or 0
-        return {"sectors": out, "max_nm": round(max_nm, 1),
-                "points": points, "truncated": False,
-                "from": frm, "to": to}
-
-    def coverage(self, rlat, rlon, source="local", days=30,
-                 sectors=36, now=None, compare=False):
-        """Coverage polar for the last `days`, optionally with the
-        previous equal-length period overlaid (week-over-week at
-        days=7). Each sector gains prev_max_nm / prev_count /
-        delta_nm when comparing. Previous-period data comes from
-        the sector rollup (kept 400 days), bounded by what raw
-        history still held when backfill first ran, so a sparse
-        previous polar may mean pruning, not a dead antenna --
-        `previous.points` says how much data backed it.
-        Dead sectors (regressed vs previous, or a deep notch vs
-        neighbours) are listed in `dead_sectors`."""
-        now = time.time() if now is None else now
-        span = days * 86400
-        rollup = None
-        origin = None
-        if self.enabled and merge._valid_lat_lon(rlat, rlon):
-            rollup = self._ensure_coverage_rollup(rlat, rlon)
-            origin = rollup["origin"]
-        cur = self._coverage_window(rlat, rlon, source,
-                                    now - span, now, sectors,
-                                    origin=origin)
-        result = {"sectors": cur["sectors"],
-                  "max_nm": cur["max_nm"], "points": cur["points"],
-                  "days": days, "source": source,
-                  "truncated": cur["truncated"],
-                  "from": cur["from"], "to": cur["to"],
-                  "compare": bool(compare), "previous": None}
-        previous = None
-        if compare:
-            previous = self._coverage_window(
-                rlat, rlon, source, now - 2 * span, now - span,
-                sectors, origin=origin)
-            for sec, prev in zip(result["sectors"],
-                                 previous["sectors"]):
-                sec["prev_max_nm"] = prev["max_nm"]
-                sec["prev_count"] = prev["count"]
-                sec["delta_nm"] = round(
-                    sec["max_nm"] - prev["max_nm"], 1)
-            result["previous"] = {
-                "sectors": previous["sectors"],
-                "max_nm": previous["max_nm"],
-                "points": previous["points"],
-                "truncated": previous["truncated"],
-                "from": previous["from"], "to": previous["to"]}
-            result["truncated"] = bool(
-                cur["truncated"] or previous["truncated"])
-        result["dead_sectors"] = dead_sectors(
-            result["sectors"],
-            previous["sectors"] if previous else None)
-        result["rollup"] = rollup
-        result["settings"] = coverage_settings(self)
-        return result
-
-    def coverage_sources(self, days=14, now=None):
-        """Sources with recorded positions in the window, with
-        counts -- drives the per-source polar selector. Only
-        sources actually in history are offered; a source with no
-        rows is absent, never shown as a flat zero polar. Read
-        from the sector rollup (primary receiver origin): the
-        old GROUP BY over positions scanned every recorded
-        report from every source in the window."""
-        if not self.enabled or not merge._valid_lat_lon(config.RECEIVER_LAT,
-                                                  config.RECEIVER_LON):
-            return []
-        now = time.time() if now is None else now
-        origin = self._ensure_coverage_rollup(
-            config.RECEIVER_LAT, config.RECEIVER_LON)["origin"]
-        rows = self._reader().execute(
-            "SELECT source, SUM(reports) FROM coverage_rollup"
-            " WHERE origin=? AND hour>=? GROUP BY source"
-            " ORDER BY 2 DESC",
-            (origin, int((now - days * 86400) // 3600) * 3600)
-        ).fetchall()
-        return [{"source": src or "", "points": n}
-                for src, n in rows if src]
-
-    # ---- traffic rhythm rollup ----
-    def _rhythm_missing_hours(self, now=None):
-        """Complete hours with recorded positions (or between the
-        oldest recorded hour and the last complete hour) that are
-        not finalized in rhythm_hours yet, newest first so the
-        7-day chart fills before deep history. Bounded lookback
-        matches the 400-day rollup retention."""
-        now = time.time() if now is None else now
-        # Grace period: positions can legitimately arrive ~90 s
-        # (EXPIRE_S) plus poll lag after their timestamp, so an
-        # hour finalized the second it ends permanently misses
-        # late rows timestamped inside it. Finalize only hours
-        # that ended at least 10 minutes ago; rhythm() counts
-        # the grace hour live meanwhile.
-        last_complete = int((now - 600) // 3600) * 3600 - 3600
-        row = self._reader().execute(
-            "SELECT MIN(ts) FROM positions").fetchone()
-        if not row or row[0] is None:
-            return []
-        first_hour = max(int(row[0] // 3600) * 3600,
-                         last_complete - 400 * 86400)
-        if first_hour > last_complete:
-            return []
-        done = {r[0] for r in self._reader().execute(
-            "SELECT DISTINCT hour FROM rhythm_hours"
-            " WHERE hour>=? AND hour<=?",
-            (first_hour, last_complete))}
-        return [h for h in range(last_complete, first_hour - 1,
-                                 -3600) if h not in done]
-
-    # ---- deletion gates: prune/compact must not delete rows
-    # the rollups have not folded yet. On startup one bounded
-    # build ran, then compact+prune immediately deleted any
-    # larger expired backlog unfolded while reporting backfill
-    # complete -- the data was in the DB and the code threw it
-    # away before folding. Deletion now waits for the builders
-    # (recorder builds every minute; backfill threads drain).
-    def _coverage_delete_gate_rowid(self):
-        """Highest rowid prune/compact may delete, or None when
-        no receiver origin is configured (no polar to feed)."""
-        origins = self._configured_coverage_origins()
-        if not origins:
-            return None
-        self._ensure_receiver_coverage_origins()
-        marks = ",".join("?" * len(origins))
-        rows = self._reader().execute(
-            "SELECT watermark FROM coverage_rollup_meta"
-            " WHERE origin IN (%s)" % marks, origins).fetchall()
-        if len(rows) < len(origins):
-            return 0
-        gate = min(r[0] or 0 for r in rows)
-        max_rowid = self._reader().execute(
-            "SELECT COALESCE(MAX(rowid),0) FROM positions"
-        ).fetchone()[0]
-        if max_rowid < gate:
-            return 0  # rowid reuse: builder must re-fold first
-        return gate
-
-    def _rhythm_delete_gate_ts(self, cutoff, now):
-        """Effective deletion cutoff: rows in hours rhythm has
-        not finalized (within its 400-day lookback) survive.
-        Expiring missing hours finalize first, oldest first,
-        under a deadline; whatever remains gates deletion."""
-        last_complete = int((now - 600) // 3600) * 3600 - 3600
-        bound = last_complete - 400 * 86400
-        # Hours that contain rows older than cutoff:
-        expiring_end = min(int(cutoff // 3600) * 3600,
-                           last_complete)
-        if expiring_end < bound:
-            return cutoff
-        done = {r[0] for r in self._reader().execute(
-            "SELECT DISTINCT hour FROM rhythm_hours"
-            " WHERE hour>=? AND hour<=?", (bound, expiring_end))}
-        # Only hours actually holding positions matter; empty
-        # hours finalize instantly in the normal build and
-        # deleting nothing from them loses nothing.
-        present = [r[0] for r in self._reader().execute(
-            "SELECT DISTINCT CAST(ts/3600 AS INTEGER)*3600"
-            " FROM positions WHERE ts<? AND ts>=?",
-            (cutoff, bound))]
-        missing = sorted(h for h in present
-                         if h not in done and h <= last_complete)
-        if missing:
-            self.build_rhythm_rollup(max_hours=len(missing),
-                                     now=now, deadline_s=8,
-                                     hours=missing)
-            done = {r[0] for r in self._reader().execute(
-                "SELECT DISTINCT hour FROM rhythm_hours"
-                " WHERE hour>=? AND hour<=?",
-                (bound, expiring_end))}
-            missing = [h for h in missing if h not in done]
-        if missing:
-            return min(cutoff, missing[0])
-        return cutoff
-
-    def build_rhythm_rollup(self, max_hours=48, now=None,
-                            deadline_s=None, hours=None):
-        """Finalize hourly distinct-aircraft counts (military vs
-        civil) into rhythm_hours, newest missing hour first,
-        bounded per call and resumable. Each hour is one indexed
-        ts-range COUNT(DISTINCT hex) -- exact, and the chart
-        request path never scans positions. Returns hours
-        finalized; 0 when another builder holds the lock."""
-        if not self.enabled:
-            return 0
-        if not self._rhythm_build_lock.acquire(blocking=False):
-            return 0
-        try:
-            missing = list(hours) if hours is not None \
-                else self._rhythm_missing_hours(now=now)
-            done = 0
-            started = time.time()
-            for hour in missing[:max(0, int(max_hours))]:
-                if deadline_s is not None and done \
-                        and time.time() - started > deadline_s:
-                    break
-                counts = {0: 0, 1: 0}
-                for mil, n in self._reader().execute(
-                        "SELECT military, COUNT(DISTINCT hex)"
-                        " FROM positions WHERE ts>=? AND ts<?"
-                        " GROUP BY military", (hour, hour + 3600)):
-                    counts[1 if mil else 0] = n or 0
-                with self._lock:
-                    self._conn.executemany(
-                        "INSERT OR REPLACE INTO rhythm_hours"
-                        " VALUES (?,?,?)",
-                        [(hour, 0, counts[0]), (hour, 1, counts[1])])
-                    self._conn.commit()
-                done += 1
-            return done
-        finally:
-            self._rhythm_build_lock.release()
-
-    def _ensure_rhythm_rollup(self, now=None):
-        """Freshness status for one rhythm read. The backlog
-        finalizes synchronously under an 8 s deadline; anything
-        left backfills in a background thread and the chart
-        serves finalized hours so far, flagged
-        backfill_pending, instead of timing out."""
-        missing = self._rhythm_missing_hours(now=now)
-        if missing:
-            # Time-boxed synchronous build: empty hours finalize
-            # in ~ms (indexed range count), so a legacy backlog
-            # of mostly-empty hours clears in one read; a dense
-            # backlog stops at the deadline and continues in the
-            # background instead of blowing the fetch timeout.
-            self.build_rhythm_rollup(max_hours=len(missing),
-                                     now=now, deadline_s=8)
-            missing = self._rhythm_missing_hours(now=now)
-        if missing:
-            thread = self._rhythm_backfill_thread
-            if thread is None or not thread.is_alive():
-                def _backfill():
-                    while self._rhythm_missing_hours():
-                        if not self.build_rhythm_rollup(
-                                max_hours=48):
-                            time.sleep(0.2)
-                        else:
-                            time.sleep(0.05)
-                self._rhythm_backfill_thread = threading.Thread(
-                    target=_backfill, name="rhythm-backfill",
-                    daemon=True)
-                self._rhythm_backfill_thread.start()
-        return {"pending_hours": len(missing),
-                "backfill_pending": bool(missing)}
-
-    def rhythm(self, days=7, now=None):
-        """Hourly distinct-aircraft counts, military vs civil.
-
-        Completed hours read finalized rhythm_hours rollups;
-        the current partial hour is counted live (one indexed
-        hour range, bounded); hours older than raw retention
-        fall back to compaction hourly_rollups (civil only,
-        summed over sources -- an approximation, labelled via
-        `approximate_hours`). Never scans the whole window:
-        the old COUNT(DISTINCT hex) over 7 days of positions
-        blew the browser's 20 s timeout at global scale, same
-        class as icon coverage / coverage polar."""
-        now = time.time() if now is None else now
-        result = {"buckets": [], "days": days,
-                  "settings": rhythm_settings(self),
-                  "rollup": None, "approximate_hours": 0}
-        if not self.enabled:
-            return result
-        result["rollup"] = self._ensure_rhythm_rollup(now=now)
-        since = int((now - days * 86400) // 3600) * 3600
-        buckets = {}
-        for hour, mil, n in self._reader().execute(
-                "SELECT hour, military, aircraft FROM rhythm_hours"
-                " WHERE hour>=? ORDER BY hour", (since,)):
-            b = buckets.setdefault(hour, {"ts": hour, "military": 0,
-                                          "civil": 0})
-            b["military" if mil else "civil"] = n or 0
-        # Compaction rollups fill hours raw positions no longer
-        # cover (civil only; military raw is never compacted, so
-        # rhythm_hours backfill covers it while retained).
-        for hour, mil, n in self._reader().execute(
-                "SELECT hour, military, SUM(aircraft)"
-                " FROM hourly_rollups WHERE hour>=? GROUP BY 1,2",
-                (since,)):
-            hour = int(hour)
-            if hour in buckets and buckets[hour][
-                    "military" if mil else "civil"]:
-                continue
-            b = buckets.setdefault(hour, {"ts": hour, "military": 0,
-                                          "civil": 0})
-            key = "military" if mil else "civil"
-            if not b[key]:
-                b[key] = n or 0
-                if n:
-                    result["approximate_hours"] += 1
-        # Current partial hour and the not-yet-finalized grace
-        # hour before it, live: bounded to two hour ranges. A
-        # grace hour already finalized (older build) keeps its
-        # rollup value; only unfinalized hours count live.
-        cur_hour = int(now // 3600) * 3600
-        finalized = {r[0] for r in self._reader().execute(
-            "SELECT DISTINCT hour FROM rhythm_hours"
-            " WHERE hour>=?", (cur_hour - 3600,))}
-        for hour in (cur_hour - 3600, cur_hour):
-            if hour < since or hour in finalized:
-                continue
-            b = {"ts": hour, "military": 0, "civil": 0}
-            for mil, n in self._reader().execute(
-                    "SELECT military, COUNT(DISTINCT hex)"
-                    " FROM positions WHERE ts>=? AND ts<=?"
-                    " GROUP BY military", (hour, now)):
-                b["military" if mil else "civil"] = n or 0
-            if b["military"] or b["civil"] or hour in buckets:
-                buckets[hour] = b
-        result["buckets"] = [buckets[k] for k in sorted(buckets)
-                             if buckets[k]["military"]
-                             or buckets[k]["civil"]]
-        return result
-
-    def corridors(self, days=7, cell=0.25, limit=300):
-        """Heuristic route corridors: directed transitions between
-        grid cells from recorded tracks, plus dominant heading per
-        busy cell (used for deviation detection)."""
-        if not self.enabled:
-            return {"edges": [], "cells": [], "truncated": False}
-        since = time.time() - days * 86400
-        # Newest-first cap: ORDER BY hex silently analysed only the
-        # alphabetically-first hexes once the window exceeded the
-        # cap. Report truncation instead of hiding it.
-        rows = self._reader().execute(
-            "SELECT hex,ts,lat,lon FROM positions WHERE ts>=?"
-            " AND lat IS NOT NULL AND lon IS NOT NULL"
-            " ORDER BY ts DESC LIMIT 600001", (since,)).fetchall()
-        truncated = len(rows) > 600000
-        rows = sorted(rows[:600000], key=lambda r: (r[0], r[1]))
-        edges = {}
-        cell_dir = {}
-        prev = {}
-        for hex_id, ts, lat, lon in rows:
-            key = (math.floor(lat / cell), math.floor(lon / cell))
-            old = prev.get(hex_id)
-            if old and 0 < ts - old[0] <= 900 and old[1] != key:
-                ekey = (old[1], key)
-                edges[ekey] = edges.get(ekey, 0) + 1
-            if old and 0 < ts - old[0] <= 900:
-                d = haversine_nm(old[2], old[3], lat, lon)
-                if d > 1:
-                    # Axial (double-angle) mean: two-way airways
-                    # must reinforce, not cancel into noise that
-                    # then flags the real traffic as deviating.
-                    brg = 2 * math.radians(bearing_deg(old[2], old[3],
-                                                       lat, lon))
-                    acc = cell_dir.setdefault(key, [0.0, 0.0, 0])
-                    acc[0] += math.sin(brg)
-                    acc[1] += math.cos(brg)
-                    acc[2] += 1
-            prev[hex_id] = (ts, key, lat, lon)
-        top = sorted(edges.items(), key=lambda kv: -kv[1])[:limit]
-        out_edges = [{"from": [(a[0] + 0.5) * cell, (a[1] + 0.5) * cell],
-                      "to": [(b[0] + 0.5) * cell, (b[1] + 0.5) * cell],
-                      "count": n} for (a, b), n in top if n >= 3]
-        cells = []
-        for (la, lo), (sx, cy, n) in cell_dir.items():
-            if n >= 20:
-                cells.append({
-                    "lat": (la + 0.5) * cell, "lon": (lo + 0.5) * cell,
-                    "count": n,
-                    "bearing_deg": round(
-                        (math.degrees(math.atan2(sx, cy)) / 2) % 180, 1),
-                    "cell": cell})
-        return {"edges": out_edges, "cells": cells,
-                "truncated": truncated}
-
-    def icon_coverage(self, days=7, limit=500):
-        """Typecodes seen recently by icon resolution (item 15):
-        exact file (user or bundled) or an explicit icons.json
-        mapping = covered; family/make alias only (cessna.svg for
-        C172) = family_only; neither = missing (falls back to the
-        ? icon). Each entry is tagged with `resolution` and the
-        `icon` it currently resolves to. Known-type totals (the
-        276 designators in TYPE_CATEGORY) ride along so the panel
-        can say how much of the known fleet still lacks an exact
-        icon.
-
-        Window semantics: a type is listed when its ledger
-        last_ts is inside the window, but `count` is the ledger's
-        LIFETIME sightings (visits separated by >900 s), not a
-        windowed count -- the ledger keeps no per-day buckets, so
-        a true in-window count is not available from it. The
-        panel/export label it as such. Lists are capped at
-        `limit` entries (totals ride along) so a feed emitting
-        garbage typecodes cannot make the 60 s panel refresh
-        carry an unbounded payload; the export passes limit=None.
-        """
-        manifest = icons_manifest()
-        types_map = manifest["types"]
-        mapped = set(manifest.get("mapped_types") or [])
-        buckets = {"exact": {}, "family": {}, "fallback": {}}
-        unknown = 0
-
-        def bucket_for(typ):
-            icon = types_map.get(typ)
-            if icon is None:
-                # Unlisted designator: exact file may still exist
-                # (manifest adds those), else fallback.
-                icon = "fallback"
-            if icon == "fallback":
-                return "fallback", icon
-            if icon == typ.lower() or typ in mapped:
-                # An icons.json mapping to a differently-named
-                # file is an exact, deliberate cover, not a
-                # family alias.
-                return "exact", icon
-            return "family", icon
-
-        def note(typ, n, last):
-            if not typ:
-                return
-            bucket, icon = bucket_for(typ)
-            entry = buckets[bucket].setdefault(
-                typ, {"t": typ, "count": 0, "last_seen": None,
-                      "resolution": bucket, "icon": icon})
-            if merge._finite_number(n):
-                entry["count"] += n
-            if merge._finite_number(last):
-                entry["last_seen"] = max(entry["last_seen"] or 0,
-                                          last)
-
-        source = "live-only"
-        if self.enabled:
-            since = time.time() - days * 86400
-            # seen_types is the typecode ledger note_seen maintains
-            # every recorder pass (one row per typecode, sightings =
-            # visits separated by >900 s). Aggregating positions
-            # instead scanned every recorded report in the window
-            # (millions of rows at global scale, GROUP BY UPPER(type)
-            # defeats the indexes) and routinely blew the browser's
-            # 20 s fetch timeout -- the panel sat on "unavailable
-            # ... signal is aborted" while history was fine.
-            # The positions fallback is only for a ledger that has
-            # NEVER populated (legacy DB): keying it on "no ledger
-            # rows inside the window" resurrected the slow scan
-            # whenever nothing had been seen recently (feeder down
-            # for a week), which is exactly when the panel must
-            # still answer fast.
-            ledger_rows = self._reader().execute(
-                "SELECT COUNT(*) FROM seen_types").fetchone()[0]
-            if ledger_rows:
-                source = "seen_types"
-                rows = self._reader().execute(
-                    "SELECT UPPER(type), SUM(sightings), MAX(last_ts)"
-                    " FROM seen_types WHERE last_ts>=?"
-                    " GROUP BY UPPER(type)", (since,)).fetchall()
-                for typ, n, last in rows:
-                    if typ:
-                        note(typ, n or 0, last)
-                unknown = self._reader().execute(
-                    "SELECT COUNT(*) FROM seen_aircraft"
-                    " WHERE (type IS NULL OR type='')"
-                    " AND last_ts>=?", (since,)).fetchone()[0]
-            else:
-                # Legacy DB: positions recorded before seen_types
-                # existed (or note_seen never ran). Slow path, but
-                # only until the ledger populates. Counts here are
-                # recorded reports in the window, not visits.
-                rows = self._reader().execute(
-                    "SELECT UPPER(type), COUNT(*), MAX(ts)"
-                    " FROM positions WHERE ts>=?"
-                    " GROUP BY UPPER(type)", (since,)).fetchall()
-                if rows:
-                    source = "positions"
-                for typ, n, last in rows:
-                    if not typ:
-                        unknown += n
-                    else:
-                        note(typ, n, last)
-        # Live aircraft may carry types history has not recorded yet.
-        with airspace.lock:
-            live = list(airspace.aircraft.values())
-        seen = set()
-        for bucket in buckets.values():
-            seen.update(bucket)
-        for rec in live:
-            typ = rec.get("t")
-            if not isinstance(typ, str):
-                continue
-            typ = typ.strip().upper()
-            # Only types history has not recorded: adding live
-            # aircraft on top of their own recorded reports
-            # double-counted every currently-visible type.
-            # _pos_time is producer-guaranteed, but a missing/NaN
-            # one must not 502 the panel or emit invalid JSON.
-            if typ and typ not in seen:
-                note(typ, 1, rec.get("_pos_time"))
-                seen.add(typ)
-        by_count = lambda entries: sorted(  # noqa: E731
-            entries, key=lambda e: (-e["count"], e["t"]))
-        family_all = by_count(buckets["family"].values())
-        fallback_all = by_count(buckets["fallback"].values())
-        cap = None if limit is None else max(1, int(limit))
-        known = {"total": len(TYPE_CATEGORY), "exact": 0,
-                 "family_only": [], "fallback": []}
-        for typ in sorted(TYPE_CATEGORY):
-            bucket, _icon = bucket_for(typ)
-            if bucket == "exact":
-                known["exact"] += 1
-            elif bucket == "family":
-                known["family_only"].append(typ)
-            else:
-                known["fallback"].append(typ)
-        return {"family_only": family_all[:cap],
-                "family_total": len(family_all),
-                "fallback": fallback_all[:cap],
-                "fallback_total": len(fallback_all),
-                "truncated": cap is not None and (
-                    len(family_all) > cap
-                    or len(fallback_all) > cap),
-                "covered_count": len(buckets["exact"]),
-                "known_types": known,
-                "unknown_type_count": unknown, "days": days,
-                "source": source,
-                "settings": icon_coverage_settings(self)}
-
-    # ---- samples / stats / health ----
-    def sample(self, status, messages_rate, local_count, tracked,
-               max_range_nm, now=None):
-        if not self.enabled:
-            return
-        now = time.time() if now is None else now
-        with self._lock:
-            for name, st in status.items():
-                self._conn.execute(
-                    "INSERT INTO source_samples VALUES (?,?,?,?,?)",
-                    (now, name, 1 if st.get("ok") else 0,
-                     st.get("count") or 0, st.get("error") or ""))
-            self._conn.execute(
-                "INSERT INTO stats_samples VALUES (?,?,?,?,?)",
-                (now, messages_rate, local_count, tracked, max_range_nm))
-            self._conn.commit()
-
-    def feed_health(self, hours=24):
-        since = time.time() - hours * 3600
-        out = {}
-        if self.enabled:
-            rows = self._reader().execute(
-                "SELECT source,ts,ok,count FROM source_samples"
-                " WHERE ts>=? ORDER BY ts", (since,)).fetchall()
-            for source, ts, ok, count in rows:
-                entry = out.setdefault(source, {"samples": []})
-                entry["samples"].append({"ts": ts, "ok": bool(ok),
-                                         "count": count})
-            for entry in out.values():
-                samples = entry["samples"]
-                entry["uptime_pct"] = round(
-                    100.0 * sum(1 for x in samples if x["ok"])
-                    / max(1, len(samples)), 1)
-                # Cap sparkline payload: keep every nth sample,
-                # always including the newest (striding alone
-                # dropped it, so the sparkline lagged reality).
-                step = max(1, -(-len(samples) // 120))
-                kept = samples[::step]
-                if samples and kept[-1] is not samples[-1]:
-                    kept.append(samples[-1])
-                    if len(kept) > 120:
-                        del kept[-2]
-                entry["samples"] = kept
-        with airspace.lock:
-            status = dict(airspace.source_status)
-        for name, st in status.items():
-            entry = out.setdefault(name, {"samples": [],
-                                          "uptime_pct": None})
-            entry.update(ok=bool(st.get("ok")), count=st.get("count"),
-                         error=st.get("error"), at=st.get("at"))
-        return {"sources": out, "hours": hours}
-
-    def receiver_stats_data(self):
-        data = {"aircraft_today": 0, "aircraft_7d": 0,
-                "max_range_record_nm": None, "samples": []}
-        if not self.enabled:
-            return data
-        now = time.time()
-        if True:
-            for key, span in (("aircraft_today", 86400),
-                              ("aircraft_7d", 7 * 86400)):
-                data[key] = self._reader().execute(
-                    "SELECT COUNT(*) FROM seen_aircraft WHERE last_ts>=?",
-                    (now - span,)).fetchone()[0]
-            row = self._reader().execute(
-                "SELECT MAX(max_range_nm) FROM stats_samples").fetchone()
-            if row and row[0]:
-                data["max_range_record_nm"] = round(row[0], 1)
-            data["samples"] = [
-                {"ts": r[0], "messages_rate": r[1], "local_count": r[2],
-                 "tracked": r[3], "max_range_nm": r[4]}
-                for r in self._reader().execute(
-                    "SELECT ts,messages_rate,local_count,tracked,"
-                    "max_range_nm FROM stats_samples WHERE ts>=?"
-                    " ORDER BY ts", (now - 86400,))]
-        step = max(1, -(-len(data["samples"]) // 240))
-        kept = data["samples"][::step]
-        if data["samples"] and kept[-1] is not data["samples"][-1]:
-            kept.append(data["samples"][-1])
-            if len(kept) > 240:
-                del kept[-2]
-        data["samples"] = kept
-        return data
-
-    # ---- compaction + backup ----
-    def compact(self, now=None):
-        """Fold civil positions past raw retention into hourly rollups,
-        then prune raw rows. Military raw data is never compacted."""
-        if not self.enabled or not config.HISTORY_COMPACT_ENABLE:
-            return 0
-        now = time.time() if now is None else now
-        # Fold whole hours only: a continuously-moving cutoff folded
-        # an hour in slices, and MAX() then undercounted distinct
-        # aircraft (max of slices, not the union).
-        cutoff = int((now - config.HISTORY_OTHER_RETENTION_DAYS * 86400)
-                     // 3600) * 3600
-        # Deletion gates (see _coverage_delete_gate_rowid): do
-        # not fold/delete rows coverage or rhythm have not
-        # folded yet. Folding gated rows here and deleting them
-        # would lose them from the polar; folding without
-        # deleting would double-count on the next compact.
-        cutoff = self._rhythm_delete_gate_ts(cutoff, now)
-        gate_rowid = self._coverage_delete_gate_rowid()
-        if gate_rowid is not None:
-            row = self._reader().execute(
-                "SELECT MIN(ts) FROM positions"
-                " WHERE military=0 AND rowid>?", (gate_rowid,)
-            ).fetchone()
-            if row and row[0] is not None:
-                # Whole hours only, and only hours with no
-                # unfolded row: an hour folded in slices
-                # undercounts distinct aircraft (MAX of slices).
-                cutoff = min(cutoff,
-                             int(row[0] // 3600) * 3600)
-        folded = 0
-        with self._lock:
-            if gate_rowid is None:
-                rows = self._conn.execute(
-                    "SELECT CAST(ts/3600 AS INTEGER)*3600, source,"
-                    " COUNT(*), COUNT(DISTINCT hex) FROM positions"
-                    " WHERE military=0 AND ts<? GROUP BY 1,2",
-                    (cutoff,)).fetchall()
-            else:
-                rows = self._conn.execute(
-                    "SELECT CAST(ts/3600 AS INTEGER)*3600, source,"
-                    " COUNT(*), COUNT(DISTINCT hex) FROM positions"
-                    " WHERE military=0 AND ts<? AND rowid<=?"
-                    " GROUP BY 1,2",
-                    (cutoff, gate_rowid)).fetchall()
-            for hour, source, reports, planes in rows:
-                self._conn.execute(
-                    "INSERT INTO hourly_rollups VALUES (?,?,?,?,?)"
-                    " ON CONFLICT(hour,military,source) DO UPDATE SET"
-                    " reports=reports+excluded.reports,"
-                    " aircraft=MAX(aircraft,excluded.aircraft)",
-                    (hour, 0, source or "", reports, planes))
-                folded += reports
-            self._conn.commit()
-        if rows:
-            # Chunked, lock released between chunks: one unbounded
-            # DELETE held the write lock for seconds at scale.
-            while True:
-                with self._lock:
-                    if gate_rowid is None:
-                        cur = self._conn.execute(
-                            "DELETE FROM positions WHERE rowid IN"
-                            " (SELECT rowid FROM positions"
-                            "  WHERE military=0 AND ts<? LIMIT 20000)",
-                            (cutoff,))
-                    else:
-                        cur = self._conn.execute(
-                            "DELETE FROM positions WHERE rowid IN"
-                            " (SELECT rowid FROM positions"
-                            "  WHERE military=0 AND ts<?"
-                            "  AND rowid<=? LIMIT 20000)",
-                            (cutoff, gate_rowid))
-                    self._conn.commit()
-                if cur.rowcount < 20000:
-                    break
-        with self._lock:
-            self._conn.execute(
-                "DELETE FROM hourly_rollups WHERE hour<?",
-                (now - config.HISTORY_ROLLUP_RETENTION_DAYS * 86400,))
-            self._conn.commit()
-        return folded
-
-    def backup(self, now=None):
-        """Online-backup the DB to HISTORY_BACKUP_DIR, rotate old."""
-        if not self.enabled or not config.HISTORY_BACKUP_ENABLE:
-            return None
-        now = time.time() if now is None else now
-        os.makedirs(config.HISTORY_BACKUP_DIR, exist_ok=True)
-        stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now))
-        dest_path = os.path.join(config.HISTORY_BACKUP_DIR,
-                                 "history-%s.db" % stamp)
-        n = 1
-        while os.path.exists(dest_path):  # same-second backup
-            n += 1
-            dest_path = os.path.join(
-                config.HISTORY_BACKUP_DIR, "history-%s-%d.db" % (stamp, n))
-        # Write to a temp file and rename: a failed/partial backup
-        # must never count toward rotation or replace a good one.
-        # Dedicated source connection + online backup API, so the
-        # write lock is not held for the whole copy.
-        tmp_path = dest_path + ".tmp-%d" % os.getpid()
-        src = sqlite3.connect(self.path)
-        try:
-            dest = sqlite3.connect(tmp_path)
-            try:
-                src.backup(dest)
-            finally:
-                dest.close()
-            os.replace(tmp_path, dest_path)
-        except Exception:
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
-            raise
-        finally:
-            src.close()
-        # Rotate by mtime (not filename: a stray future-dated name
-        # used to evict good backups), never the just-written file.
-        backups = []
-        for f in os.listdir(config.HISTORY_BACKUP_DIR):
-            if re.fullmatch(r"history-\d{8}-\d{6}(-\d+)?\.db", f):
-                fp = os.path.join(config.HISTORY_BACKUP_DIR, f)
-                try:
-                    backups.append((os.path.getmtime(fp), fp))
-                except OSError:
-                    pass
-        backups.sort()
-        excess = backups[:-max(1, config.HISTORY_BACKUP_KEEP)]
-        for _, old in excess:
-            if old == dest_path:
-                continue
-            try:
-                os.remove(old)
-            except OSError:
-                pass
-        return dest_path
-
-    def last_backup_time(self):
-        """Mtime of the newest backup, or 0. Seeds the recorder so
-        a restart does not immediately back up (and rotate) again:
-        seven restarts used to rotate out every older backup."""
-        try:
-            times = [os.path.getmtime(os.path.join(config.HISTORY_BACKUP_DIR, f))
-                     for f in os.listdir(config.HISTORY_BACKUP_DIR)
-                     if re.fullmatch(r"history-\d{8}-\d{6}(-\d+)?\.db", f)]
-            return max(times) if times else 0
-        except OSError:
-            return 0
-
-    def rows(self):
-        if not self.enabled:
-            return 0
-        count, at = self._rows_cache
-        if time.time() - at < 60:
-            return count
-        count = self._reader().execute(
-            "SELECT COUNT(*) FROM positions").fetchone()[0]
-        self._rows_cache = (count, time.time())
-        return count
-
-
 history = None  # created in main(); tests may assign their own
 
 
@@ -4170,7 +1067,7 @@ def _storage_enqueue(recs):
             continue
         _last_enqueued[hex_id] = r["_pos_time"]
         rec = dict(r)
-        rec["cls"] = classify_aircraft(r)
+        rec["cls"] = classify.classify_aircraft(r)
         if r.get("_source") in receiver_names:
             rec["receiver"] = r["_source"]
         rows.append(rec)
@@ -4184,16 +1081,16 @@ def _geofence_scan(recs, now):
     if geofence_tracker is None or not _fences_cache:
         return
     positions = []
-    wl = watchlist_all()
+    wl = watchlists.watchlist_all()
     for r in recs:
         if not merge._valid_lat_lon(r.get("lat"), r.get("lon")):
             continue
         flags = []
         if merge._finite_number(r.get("dbFlags")) and int(r["dbFlags"]) & 1:
             flags.append("military")
-        if str(r.get("squawk") or "") in EMERGENCY_SQUAWKS:
+        if str(r.get("squawk") or "") in alerts.EMERGENCY_SQUAWKS:
             flags.append("emergency")
-        if plane_alert_lookup(r.get("hex") or ""):
+        if planealert.plane_alert_lookup(r.get("hex") or ""):
             flags.append("plane-alert")
         if str(r.get("hex") or "").upper() in wl or \
                 str(r.get("flight") or "").strip().upper() in wl or \
@@ -4204,7 +1101,7 @@ def _geofence_scan(recs, now):
                           "ts": r.get("_pos_time") or now,
                           "flight": r.get("flight"),
                           "squawk": r.get("squawk"),
-                          "class": classify_aircraft(r),
+                          "class": classify.classify_aircraft(r),
                           "flags": flags,
                           "military": "military" in flags})
     # Dict lookups: linear next() per event made a 10k-aircraft x
@@ -4247,7 +1144,7 @@ def _flagged_hexes(cfg):
     cannot resolve yet and is downsampled until it is."""
     out = set()
     named = set()
-    for entry in watchlist_all():
+    for entry in watchlists.watchlist_all():
         e = str(entry).strip().lower().lstrip("~")
         if re.fullmatch(r"[0-9a-f]{1,6}", e):
             out.add(e.zfill(6))
@@ -4282,9 +1179,9 @@ def _flagged_hexes(cfg):
         e = str(entry).strip().lower().lstrip("~")
         if re.fullmatch(r"[0-9a-f]{1,6}", e):
             out.add(e.zfill(6))
-    if plane_alert is not None and plane_alert.enabled:
-        with plane_alert._lock:
-            out.update(plane_alert.entries.keys())
+    if planealert.plane_alert is not None and planealert.plane_alert.enabled:
+        with planealert.plane_alert._lock:
+            out.update(planealert.plane_alert.entries.keys())
     return out
 
 
@@ -4893,7 +1790,7 @@ def _routed_history(bbox, frm, to, limit, hex_id=None, kind=None,
                       key=lambda r: (r["ts"], r["hex"]))[:limit]
         if bbox:
             rows = [r for r in rows
-                    if in_bbox(r["lat"], r["lon"], bbox)]
+                    if geo.in_bbox(r["lat"], r["lon"], bbox)]
         for r in rows:
             r["t"] = r.get("type") or ""
             r["cls"] = r.get("class")
@@ -5157,19 +2054,19 @@ def _fire_event_alert(ev, test=False, sync=False):
     now = ev.get("ts", time.time())
     if not merge._finite_number(now):
         now = time.time()
-    category = alert_rule_category(ev.get("kind"))
+    category = alerts.alert_rule_category(ev.get("kind"))
     if not test:
-        if not alert_rule_enabled(category):
+        if not alerts.alert_rule_enabled(category):
             return None
-        if alert_muted(ev.get("hex"), ev.get("kind"), now=now):
+        if alerts.alert_muted(ev.get("hex"), ev.get("kind"), now=now):
             return None
-        cooldown = alert_cooldown_s(category, explicit_only=True)
+        cooldown = alerts.alert_cooldown_s(category, explicit_only=True)
         if cooldown:
             key = (str(ev.get("hex") or "").lower(), category)
             with airspace.lock:
-                if now - _event_alert_last.get(key, -1e18) < cooldown:
+                if now - alerts._event_alert_last.get(key, -1e18) < cooldown:
                     return None
-                _event_alert_last[key] = now
+                alerts._event_alert_last[key] = now
     alert = {"ts": now, "hex": ev["hex"],
              "flight": ev.get("flight", ""), "rule": ev["kind"],
              "message": ev.get("detail", ev["kind"]),
@@ -5177,7 +2074,7 @@ def _fire_event_alert(ev, test=False, sync=False):
     if test:
         alert["test"] = True
     with airspace.lock:
-        recent_alerts.appendleft(alert)
+        alerts.recent_alerts.appendleft(alert)
     if pg_store is not None and not ev.get("_event_persisted"):
         # Geofence/visitor callers already stored the event;
         # inserting again here would double-count geofence
@@ -5195,9 +2092,9 @@ def _fire_event_alert(ev, test=False, sync=False):
             pass
     if config.ALERT_WEBHOOK_URL:
         if sync:
-            alert["delivered"] = send_webhook(alert)
+            alert["delivered"] = alerts.send_webhook(alert)
         else:
-            threading.Thread(target=send_webhook, args=(alert,),
+            threading.Thread(target=alerts.send_webhook, args=(alert,),
                              daemon=True).start()
     elif sync:
         alert["delivered"] = False
@@ -5627,7 +2524,6 @@ def wikipedia_image(registration="", type_name="", type_code="",
 
 # ---------------------------------------------------------------- photo cache
 HEX_RE = re.compile(r"^[0-9a-fA-F]{6}$")
-ICON_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _IMAGE_EXT = {"image/jpeg": "jpg", "image/png": "png",
               "image/webp": "webp", "image/gif": "gif"}
 
@@ -5902,422 +2798,7 @@ def make_photo_cache():
                       fallback_dir=fallback)
 
 
-# ---------------------------------------------------------------- icons
-ICON_CATEGORIES = ["widebody", "narrowbody", "regional", "turboprop",
-                   "bizjet", "ga", "helicopter", "military", "glider",
-                   "default", "fallback"]
-ICON_SIZES = {"widebody": 36, "narrowbody": 30, "regional": 28,
-              "turboprop": 28, "bizjet": 28, "ga": 24, "helicopter": 24,
-              "military": 30, "glider": 28, "default": 28, "fallback": 24}
-BUILTIN_ICONS_DIR = str(Path(__file__).parent / "assets" / "iconpack")
-
-_TYPE_CATEGORY_GROUPS = {
-    "widebody": "B741 B742 B743 B744 B748 B762 B763 B764 B772 B773 B77L "
-                "B77W B788 B789 B78X A306 A310 A332 A333 A338 A339 A342 "
-                "A343 A345 A346 A359 A35K A388 MD11 L101 IL96",
-    "narrowbody": "A19N A20N A21N A318 A319 A320 A321 A220 BCS1 BCS3 "
-                  "B731 B732 B733 B734 B735 B736 B737 B738 B739 B37M "
-                  "B38M B39M B3XM B712 MD81 MD82 MD83 MD88 MD90",
-    "regional": "E135 E145 E170 E175 E190 E195 E75L E75S CRJ1 CRJ2 "
-                "CRJ7 CRJ9 CRJX RJ85 RJ1H F70 F100",
-    "turboprop": "AT43 AT45 AT72 AT73 AT75 AT76 DH8A DH8B DH8C DH8D "
-                 "SF34 B190 BE20 B350 BE9L PC12 C208 L410 SW4 DHC6",
-    "bizjet": "GLF2 GLF3 GLF4 GLF5 GLF6 GLEX GL7T FA10 FA20 FA50 FA7X "
-              "FA8X F900 CL30 CL35 CL60 C25A C25B C25C C500 C510 C525 "
-              "C550 C560 C56X C650 C680 C68A C750 C700 E50P E55P LJ35 "
-              "LJ45 LJ60 LJ75 H25B BE40 GALX",
-    "ga": "C150 C152 C162 C172 C175 C177 C180 C182 C185 C206 C207 C210 "
-          "PA18 PA22 PA24 PA28 PA30 PA32 PA34 PA44 PA46 SR20 SR22 DA20 "
-          "DA40 DA42 DA62 DR40 P28A P28B BE33 BE35 BE36 BE55 BE58 "
-          "M20P M20T RV7 RV8 RV10 AA5 DV20",
-    "helicopter": "EC20 EC25 EC30 EC35 EC45 EC55 EC75 H125 H130 H135 "
-                  "H145 H155 H160 H175 H215 H225 H500 H60 UH1 UH60 "
-                  "B06 B407 B412 B429 R22 R44 R66 AW09 AW109 AW119 "
-                  "AW139 AW169 AW189 S61 S64 S76 S92 MD52 MD60 AS50 "
-                  "AS55 AS65 BK17",
-    "military": "F14 F15 F16 F18 F22 F35 F4 F5 A10 A4 B1 B2 B52 C17 "
-                "C5 C130 C30J K35R KC10 KC46 E2 E3 E6 P3 P8 U2 T38 "
-                "T6 AV8B EUFI RFAL GR4 TOR C295 C27J A400",
-    "glider": "GLID ASW20 ASW24 ASW27 ASW28 ASG29 ASK13 ASK21 DG40 "
-              "DG80 LS4 LS6 LS8 SZD9 SZD50 VENT DISC NIMB ARC",
-}
-TYPE_CATEGORY = {t: cat for cat, types in _TYPE_CATEGORY_GROUPS.items()
-                 for t in types.split()}
-# Ordered prefix fallbacks (specific before generic). Exact designators
-# above always win, so e.g. C172 (ga) beats any C17-ish prefix.
-TYPE_PREFIXES = [
-    ("B77", "widebody"), ("B78", "widebody"), ("B74", "widebody"),
-    ("B76", "widebody"), ("A35", "widebody"), ("A33", "widebody"),
-    ("A34", "widebody"), ("A38", "widebody"), ("A30", "widebody"),
-    ("A20N", "narrowbody"), ("A21N", "narrowbody"),
-    ("A31", "narrowbody"), ("A32", "narrowbody"),
-    ("B73", "narrowbody"), ("B38", "narrowbody"), ("B39", "narrowbody"),
-    ("BCS", "narrowbody"),
-    ("E17", "regional"), ("E19", "regional"), ("E14", "regional"),
-    ("CRJ", "regional"),
-    ("AT7", "turboprop"), ("AT4", "turboprop"), ("DH8", "turboprop"),
-    ("GLF", "bizjet"), ("FA7", "bizjet"), ("FA8", "bizjet"),
-    ("CL6", "bizjet"), ("C56", "bizjet"), ("C68", "bizjet"),
-    ("C25", "bizjet"), ("LJ", "bizjet"),
-    ("EC", "helicopter"), ("H14", "helicopter"), ("H13", "helicopter"),
-    ("AW1", "helicopter"), ("UH", "helicopter"), ("R44", "helicopter"),
-    ("ASW", "glider"), ("ASG", "glider"), ("ASK", "glider"),
-    ("SZD", "glider"), ("GLID", "glider"),
-    ("C13", "military"), ("F15", "military"), ("F16", "military"),
-    ("F18", "military"), ("F22", "military"), ("F35", "military"),
-    ("SR2", "ga"), ("DA4", "ga"), ("PA28", "ga"), ("PA32", "ga"),
-    ("C15", "ga"), ("C18", "ga"), ("C20", "ga"),
-]
-
-# Icon-pack aliases: third-party packs (e.g. the free ADS-B Radar set)
-# name files by family/make (a320.svg, b737.svg, cessna.svg, ...) or by
-# ADS-B emitter category (a3.svg, b1.svg, ...). If such a file is in the
-# custom icons dir it is mapped to these type designators automatically;
-# icons.json and exact type files (b738.svg) still win. Category files
-# are matched in the frontend against ac.category.
-ICON_PACK_ALIASES = {
-    "a320": "A318 A319 A320 A321 A19N A20N A21N",
-    "a330": "A332 A333 A338 A339",
-    "a340": "A342 A343 A345 A346",
-    "a380": "A388",
-    "b737": "B731 B732 B733 B734 B735 B736 B737 B738 B739 B37M B38M "
-            "B39M B3XM",
-    "b747": "B741 B742 B743 B744 B748",
-    "b767": "B762 B763 B764",
-    "b777": "B772 B773 B77L B77W",
-    "b787": "B788 B789 B78X",
-    "md11": "MD11",
-    "c130": "C130 C30J",
-    "dh8a": "DH8A DH8B DH8C DH8D",
-    "e195": "E190 E195",
-    "erj": "E135 E145",
-    "crjx": "CRJ1 CRJ2 CRJ7 CRJ9 CRJX",
-    "f100": "F70 F100",
-    "glf5": "GLF2 GLF3 GLF4 GLF5 GLF6 GLEX GL7T",
-    "fa7x": "FA7X FA8X F900 FA50",
-    "learjet": "LJ35 LJ45 LJ60 LJ75",
-    "cessna": "C150 C152 C162 C172 C175 C177 C180 C182 C185 C206 C207 "
-              "C210",
-    "beechcraft": "BE33 BE35 BE36 BE55 BE58 BE20 B350 BE9L BE40",
-    "fighter": "F14 F15 F16 F18 F22 F35 F4 F5 A10 A4 AV8B EUFI RFAL "
-               "GR4 TOR",
-    "heavyfreighter": "C5 C17 A400 AN12 AN22 AN24 AN26 AN72 AN124",
-    "amphibian": "DHC2 DHC3 DHC6",
-    "tiltrotorcraft": "V22",
-}
-
-
-def category_for_type(type_code, dbflags=None):
-    """Icon category for an ICAO type designator (ac.t)."""
-    t = str(type_code or "").strip().upper()
-    if t in TYPE_CATEGORY:
-        return TYPE_CATEGORY[t]
-    if t:
-        for prefix, cat in TYPE_PREFIXES:
-            if t.startswith(prefix):
-                return cat
-    if isinstance(dbflags, int) and dbflags & 1:
-        return "military"
-    return "fallback"
-
-
-# ---------------------------------------------------------------- classes
-# Filter classes: one primary class per aircraft (snapshot field "cls")
-# plus frontend flag filters (military / emergency / plane-alert).
-# Heuristic by design: type designator first, then emitter category,
-# cargo callsign/operator hints. The same airframe can fly passenger
-# and cargo work, so cargo detection is best-effort, not ground truth.
-CARGO_TYPECODES = set(
-    "A124 A22 AN12 AN22 AN26 AN72 IL76 L100 A3ST B74F B744F B748F "
-    "B762F B763F B772F B77F B77LF MD11F DC10F A306F A310F A332F "
-    "A321F A320F B734F B738F B739F AT72F AT75F SF34F CRJ2F E190F "
-    "B77L".split())
-# B77L note: 777F shares the 777-200LR designator in most databases;
-# passenger 777-200LRs are rare vs the freighter fleet, so it is
-# classed cargo unless the callsign says otherwise below.
-CARGO_CALLSIGN_PREFIXES = set(
-    "FDX UPS GTI PAC CLX BOX DHK EAT ABX ATN CKS WGN NCR KYE CSB "
-    "AJT NAC LYC VTS BFL CJT KFA MAL KFS SRR MPH".split())
-PASSENGER_CALLSIGN_PREFIXES = set(
-    "UAL AAL DAL SWA JBU ASA FFT NKS AAY BAW DLH AFR KLM SAS FIN "
-    "IBE VLG EZY RYR WZZ THY UAE QTR ETD ANA JAL CPA SIA QFA ANZ "
-    "ACA WJA AMX VOI AZU GLO TAM AVA CMP".split())
-UAV_TYPECODES = set(
-    "Q4 MQ9 MQ1 MQ4 RQ4 RQ7 RQ11 RQ20 GHWK HERON TB2 AKINCI CH4 "
-    "CH5 GJ2 WINGLOONG PUMA RAVN SCAN UAV DRON VANT".split())
-SEAPLANE_TYPECODES = set("DHC2 DHC3 CL2P LA25 BE10 G21 HU16".split())
-CIVILIAN_TURBOPROPS = set("BE20 B350 BE9L PC12 C208".split())
-EMITTER_CLASS = {"B1": "glider", "B2": "balloon", "B3": "parachutist",
-                 "B4": "ultralight", "B6": "uav", "B7": "space",
-                 "A7": "helicopter"}
-
-
-_PA_UNSET = object()  # classify_aircraft: look the entry up itself
-
-
-def classify_aircraft(rec, pa=_PA_UNSET):
-    """Primary filter class for a merged aircraft record. `pa` may
-    carry a pre-fetched plane-alert entry (snapshot already has
-    it) to avoid a second lookup per aircraft per poll."""
-    t = str(rec.get("t") or "").strip().upper()
-    emitter = str(rec.get("category") or "").strip().upper()
-    flight = str(rec.get("flight") or "").strip().upper()
-    prefix = flight[:3] if flight[:3].isalpha() else ""
-    military = bool(merge._finite_number(rec.get("dbFlags"))
-                    and int(rec["dbFlags"]) & 1)
-    icon_cat = category_for_type(t) if t else "fallback"
-    # Special airframes first: a military helicopter is still a
-    # helicopter (the military flag filter catches it separately).
-    if emitter.startswith("C"):
-        return "ground"
-    if emitter in EMITTER_CLASS:
-        return EMITTER_CLASS[emitter]
-    if t in UAV_TYPECODES or t.startswith(("MQ", "RQ")):
-        return "uav"
-    if icon_cat == "helicopter" or t == "V22":
-        return "helicopter"
-    if icon_cat == "glider":
-        return "glider"
-    if t in SEAPLANE_TYPECODES:
-        return "seaplane"
-    if t in ("GYRO", "ULAC"):
-        return "ultralight"
-    if t in ("BALL", "SHIP"):
-        return "balloon"
-    if military or icon_cat == "military":
-        return "military"
-    if pa is _PA_UNSET:
-        pa = plane_alert_lookup(rec.get("hex") or "") \
-            if rec.get("hex") else None
-    operator = str((pa or {}).get("operator") or "").lower()
-    # An explicit freighter designator is cargo whoever flies it:
-    # Emirates/Qatar/Turkish/KLM cargo use the passenger callsign
-    # prefix (UAE/QTR/THY/KLM) on B77F/A332F/B744F. The passenger-
-    # prefix override exists only for the ambiguous B77L (777F
-    # shares the 777-200LR designator; see CARGO_TYPECODES note).
-    if t in CARGO_TYPECODES and t != "B77L":
-        return "cargo"
-    if (t == "B77L" or prefix in CARGO_CALLSIGN_PREFIXES
-            or any(w in operator for w in
-                   ("cargo", "freight", "fedex", "dhl", "atlas air",
-                    "kalitta", "cargolux"))):
-        if prefix not in PASSENGER_CALLSIGN_PREFIXES:
-            return "cargo"
-    if icon_cat in ("widebody", "narrowbody", "regional"):
-        return "passenger"
-    if icon_cat == "turboprop":
-        return "civilian" if t in CIVILIAN_TURBOPROPS else "passenger"
-    if icon_cat == "bizjet":
-        return "bizjet"
-    if icon_cat == "ga":
-        return "civilian"
-    # No usable type: fall back to emitter category size classes.
-    if emitter in ("A3", "A4", "A5"):
-        return "passenger"
-    if emitter in ("A1", "A2"):
-        return "civilian"
-    return "unknown"
-
-
-def custom_icons_dir():
-    if os.path.isdir(config.CUSTOM_ICONS_DIR):
-        return config.CUSTOM_ICONS_DIR
-    fallback = os.path.join(os.path.dirname(os.path.abspath(config.HISTORY_DB)),
-                            "icons")
-    return fallback if os.path.isdir(fallback) else config.CUSTOM_ICONS_DIR
-
-
-def _sanitize_icon_name(name):
-    name = str(name or "").strip().lower()
-    return name if ICON_NAME_RE.match(name) else None
-
-
-def resolve_icon(name, custom_dir=None, builtin_dir=None):
-    """Path for an icon name: user override first, then builtin."""
-    name = _sanitize_icon_name(name)
-    if not name:
-        return None
-    for directory in (custom_dir if custom_dir is not None
-                      else custom_icons_dir(),
-                      builtin_dir if builtin_dir is not None
-                      else BUILTIN_ICONS_DIR):
-        path = os.path.join(directory, name + ".svg")
-        # Belt and braces: resolved path must stay inside the directory.
-        if os.path.isfile(path) and os.path.abspath(path).startswith(
-                os.path.abspath(directory) + os.sep):
-            return path
-    return None
-
-
-def _custom_icon_names(custom_dir):
-    try:
-        return sorted(f[:-4] for f in os.listdir(custom_dir)
-                      if f.endswith(".svg")
-                      and _sanitize_icon_name(f[:-4]))
-    except OSError:
-        return []
-
-
-def _custom_type_map(custom_dir):
-    """icons.json flat mapping {"B738": "myfile"} (or {"types": {...}})."""
-    try:
-        with open(os.path.join(custom_dir, "icons.json"),
-                  encoding="utf-8") as fh:
-            data = json.load(fh)
-    except Exception:
-        return {}
-    if isinstance(data, dict) and isinstance(data.get("types"), dict):
-        data = data["types"]
-    if not isinstance(data, dict):
-        return {}
-    out = {}
-    for key, value in data.items():
-        name = _sanitize_icon_name(value)
-        if name and isinstance(key, str) and key.strip():
-            out[key.strip().upper()] = name
-    return out
-
-
-def icons_manifest(custom_dir=None):
-    """Per-typecode icon manifest.
-
-    Icon rule (README "user icons always win"): an icons.json
-    mapping to a USER file wins, then exact user
-    <typecode>.svg, then a user family/make alias file
-    (cessna.svg etc.), then an icons.json mapping to a bundled
-    file, then bundled assets/iconpack/<typecode>.svg, then a
-    bundled family alias, else fallback.svg (user fallback
-    overrides bundled). `typecodes`
-    lists every known designator (for the legend); files for
-    unlisted codes work too and are added.
-    """
-    custom_dir = custom_icons_dir() if custom_dir is None else custom_dir
-    custom = _custom_icon_names(custom_dir)
-    custom_set = set(custom)
-    bundled = _custom_icon_names(BUILTIN_ICONS_DIR)
-    bundled_set = set(bundled)
-    type_map = _custom_type_map(custom_dir)
-    # icons.json keys are designators too: a mapping for an
-    # unlisted type (QQQQ -> myplane) otherwise never entered
-    # `types`, so the map and coverage both showed fallback
-    # despite the user's explicit mapping.
-    typecodes = sorted(set(TYPE_CATEGORY) | set(type_map) |
-                       {n.upper() for n in custom + bundled
-                        if n not in ICON_CATEGORIES})
-    # Resolution per the docstring above: every user source
-    # (icons.json->user file, exact user, user family) beats
-    # every bundled source (icons.json->bundled, exact bundled,
-    # bundled family), else fallback.
-    alias_for = {}
-    for family, codes in ICON_PACK_ALIASES.items():
-        for code in codes.split():
-            alias_for.setdefault(code, family)
-    types = {}
-    for t in typecodes:
-        low = t.lower()
-        family = alias_for.get(t)
-        mapped = type_map.get(t)
-        if mapped and mapped in custom_set:
-            types[t] = mapped          # icons.json -> user file
-        elif low in custom_set:
-            # Exact user file beats an icons.json mapping to a
-            # BUNDLED file and the bundled exact icon alike:
-            # "user icons always win" (README).
-            types[t] = low
-        elif family and family in custom_set:
-            # User family file (cessna.svg) beats bundled
-            # sources for the same reason.
-            types[t] = family
-        elif mapped and mapped in bundled_set:
-            types[t] = mapped          # icons.json -> bundled
-        elif low in bundled_set:
-            types[t] = low             # exact bundled (incl. generated)
-        elif family and family in bundled_set:
-            types[t] = family
-        else:
-            types[t] = "fallback"
-    sizes = {"fallback": ICON_SIZES["fallback"]}
-    for t in typecodes:
-        cat = TYPE_CATEGORY.get(t)
-        if cat:
-            sizes[t.lower()] = ICON_SIZES.get(cat, 28)
-    return {"categories": ICON_CATEGORIES, "sizes": sizes,
-            "typecodes": typecodes, "types": types,
-            # Types an icons.json mapping deliberately covers
-            # (icon coverage counts these exact, not family).
-            "mapped_types": sorted(
-                t for t in typecodes
-                if type_map.get(t) and type_map[t] == types[t]
-                and types[t] != "fallback"),
-            "classes": dict(TYPE_CATEGORY),
-            "custom": custom,
-            "bundled": bundled,
-            # Bundled ADS-B Radar pack licence: free with a backlink;
-            # attribution always applies now the pack ships.
-            "attribution": "Icons: ADS-B Radar (adsb-radar.com)"}
-
-
-# ---------------------------------------------------------------- coverage
-# Dead-sector thresholds (item 13). A sector is "regressed" when
-# the previous period heard far, repeated traffic there and the
-# current period hears almost nothing -- the signature of a new
-# obstruction / antenna or feed problem, as opposed to a sector
-# that was always quiet (terrain, no airways), which must not
-# alert. A "notch" is the no-comparison view: a deep hole between
-# strong neighbours. Only regressed sectors alert.
-DEAD_SECTOR_PREV_MIN_NM = 50.0
-DEAD_SECTOR_PREV_MIN_COUNT = 20
-DEAD_SECTOR_DROP_RATIO = 0.35     # current <= 35% of previous max
-DEAD_SECTOR_NOTCH_RATIO = 0.3    # current <= 30% of neighbour median
-DEAD_SECTOR_NOTCH_MIN_NM = 80.0  # neighbours must be genuinely far
 _coverage_alert_last = 0.0
-
-
-def dead_sectors(current, previous=None):
-    """Dead/regressed bearing sectors from coverage polars.
-
-    `current`/`previous` are sector lists as returned by
-    History.coverage. Returns [{bearing_deg, kind, max_nm,
-    prev_max_nm, count, prev_count, drop_pct}] sorted by bearing.
-    Pure function: thresholds above, no I/O."""
-    out = []
-    n = len(current or [])
-    for i, sec in enumerate(current or []):
-        cur_nm = sec.get("max_nm") or 0.0
-        entry = None
-        if previous and i < len(previous):
-            prev = previous[i]
-            prev_nm = prev.get("max_nm") or 0.0
-            if prev_nm >= DEAD_SECTOR_PREV_MIN_NM \
-                    and (prev.get("count") or 0) \
-                    >= DEAD_SECTOR_PREV_MIN_COUNT \
-                    and cur_nm <= max(10.0, DEAD_SECTOR_DROP_RATIO
-                                      * prev_nm):
-                entry = {"kind": "regressed",
-                         "prev_max_nm": prev_nm,
-                         "prev_count": prev.get("count") or 0,
-                         "drop_pct": round(
-                             100.0 * (1 - cur_nm / prev_nm), 1)
-                         if prev_nm else None}
-        if entry is None and n >= 5:
-            neigh = sorted(
-                (current[(i + d) % n].get("max_nm") or 0.0)
-                for d in (-2, -1, 1, 2))
-            median = (neigh[1] + neigh[2]) / 2.0
-            if median >= DEAD_SECTOR_NOTCH_MIN_NM \
-                    and cur_nm <= DEAD_SECTOR_NOTCH_RATIO * median:
-                entry = {"kind": "notch", "prev_max_nm": None,
-                         "prev_count": None,
-                         "neighbour_median_nm": round(median, 1),
-                         "drop_pct": round(
-                             100.0 * (1 - cur_nm / median), 1)
-                         if median else None}
-        if entry is not None:
-            entry.update(bearing_deg=sec.get("bearing_deg"),
-                         max_nm=cur_nm,
-                         count=sec.get("count") or 0)
-            out.append(entry)
-    return out
 
 
 def coverage_dead_sector_check(now=None, force=False):
@@ -6347,7 +2828,7 @@ def coverage_dead_sector_check(now=None, force=False):
     if config.RECEIVER_LAT is None or config.RECEIVER_LON is None:
         status["reason"] = "receiver position not set"
         return status
-    cooldown = alert_cooldown_s("coverage", explicit_only=True)
+    cooldown = alerts.alert_cooldown_s("coverage", explicit_only=True)
     if cooldown is None:
         cooldown = config.COVERAGE_DEAD_SECTOR_COOLDOWN_S
     if not force and cooldown \
@@ -6391,8 +2872,8 @@ _interesting_last = {}
 def _trail_bearings(pts):
     out = []
     for (la1, lo1, _), (la2, lo2, _) in zip(pts, pts[1:]):
-        if haversine_nm(la1, lo1, la2, lo2) > 0.2:
-            out.append(bearing_deg(la1, lo1, la2, lo2))
+        if geo.haversine_nm(la1, lo1, la2, lo2) > 0.2:
+            out.append(geo.bearing_deg(la1, lo1, la2, lo2))
     return out
 
 
@@ -6459,7 +2940,7 @@ def validate_interesting_tuning(data):
               "min_score": (0, 100),
               "repeat_suppression_s": (0, 604800)}
     for field, (lo, hi) in bounds.items():
-        out[field] = _tuning_number(data.get(field), lo, hi, field)
+        out[field] = alerts._tuning_number(data.get(field), lo, hi, field)
     kinds = data.get("kinds")
     if kinds is None:
         kinds = {}
@@ -6543,7 +3024,7 @@ def interesting_suppression_s():
         return value
     if config.INTERESTING_REPEAT_SUPPRESSION_S > 0:
         return config.INTERESTING_REPEAT_SUPPRESSION_S
-    return alert_cooldown_s("interesting")
+    return alerts.alert_cooldown_s("interesting")
 
 
 def interesting_tuning_payload():
@@ -6620,7 +3101,7 @@ def interesting_aircraft(now=None):
         prev = _prev_squawk.get(rec["hex"])
         if prev and squawk and prev != squawk:
             flag("squawk-change", "squawk %s -> %s" % (prev, squawk),
-                 bonus=15.0 if squawk in EMERGENCY_SQUAWKS else 0.0)
+                 bonus=15.0 if squawk in alerts.EMERGENCY_SQUAWKS else 0.0)
         if squawk:
             _prev_squawk[rec["hex"]] = squawk
         pts = [pt for pt in trail_copy.get(rec["hex"], [])
@@ -6630,7 +3111,7 @@ def interesting_aircraft(now=None):
             turn = _heading_turn(bearings)
             lats = [pt[0] for pt in pts]
             lons = [pt[1] for pt in pts]
-            span_nm = haversine_nm(min(lats), min(lons),
+            span_nm = geo.haversine_nm(min(lats), min(lons),
                                    max(lats), max(lons))
             if turn >= cfg["orbit_turn_deg"] and span_nm < 25:
                 flag("orbiting",
@@ -6641,7 +3122,7 @@ def interesting_aircraft(now=None):
                 flag("racetrack",
                      "repeated reversals over %.0f nm" % span_nm,
                      bonus=(turn - cfg["racetrack_turn_deg"]) / 60.0)
-        pa = plane_alert_lookup(rec["hex"])
+        pa = planealert.plane_alert_lookup(rec["hex"])
         if pa:
             flag("plane-alert", "Plane-Alert: %s%s" % (
                 pa.get("category", "listed"),
@@ -6700,8 +3181,8 @@ def interesting_aircraft(now=None):
                 {k: item["_points"][k] for k in eff_kinds})
             if eff_score < cfg["min_score"]:
                 continue
-            if not alert_rule_enabled("interesting") \
-                    or alert_muted(item["hex"], "interesting",
+            if not alerts.alert_rule_enabled("interesting") \
+                    or alerts.alert_muted(item["hex"], "interesting",
                                    now=now):
                 continue
             fresh = [k for k in eff_kinds
@@ -6746,7 +3227,7 @@ def overhead_passes(now=None):
     out = []
     if config.RECEIVER_LAT is None:
         return {"passes": [], "error": "receiver position not set"}
-    watch = watchlist_all()
+    watch = watchlists.watchlist_all()
     with airspace.lock:
         recs = [dict(r) for r in airspace.aircraft.values()]
     for rec in recs:
@@ -6766,7 +3247,7 @@ def overhead_passes(now=None):
             continue
         if not (military or watched):
             continue
-        closest, eta = closest_approach(
+        closest, eta = geo.closest_approach(
             rec["lat"], rec["lon"], rec.get("track"), rec.get("gs"),
             config.RECEIVER_LAT, config.RECEIVER_LON)
         if closest is None or eta > 3600:
@@ -6784,7 +3265,7 @@ def overhead_passes(now=None):
         entry = {"hex": rec["hex"], "flight": flight,
                  "t": rec.get("t", ""), "military": military,
                  "watchlist": watched,
-                 "distance_nm": round(haversine_nm(
+                 "distance_nm": round(geo.haversine_nm(
                      config.RECEIVER_LAT, config.RECEIVER_LON, rec["lat"], rec["lon"]), 1),
                  "closest_nm": round(closest, 1), "eta_s": round(eta),
                  "lat": rec["lat"], "lon": rec["lon"],
@@ -6792,14 +3273,14 @@ def overhead_passes(now=None):
                  "ts": pos_ts,
                  "eta_ts": eta_ts}
         out.append(entry)
-        if config.PASS_ALERT_ENABLE and alert_rule_enabled("overhead-pass") \
-                and not alert_muted(rec["hex"], "overhead-pass",
+        if config.PASS_ALERT_ENABLE and alerts.alert_rule_enabled("overhead-pass") \
+                and not alerts.alert_muted(rec["hex"], "overhead-pass",
                                     now=now) \
-                and closest <= pass_radius_nm() \
-                and eta <= pass_eta_min() * 60:
+                and closest <= alerts.pass_radius_nm() \
+                and eta <= alerts.pass_eta_min() * 60:
             key = (rec["hex"], "pass")
             if now - _interesting_last.get(key, 0) \
-                    >= alert_cooldown_s("overhead-pass"):
+                    >= alerts.alert_cooldown_s("overhead-pass"):
                 fired = _fire_event_alert({
                     "ts": now, "hex": rec["hex"], "flight": flight,
                     "kind": "overhead-pass",
@@ -6895,7 +3376,7 @@ def snapshot(bbox=None, limit=3000):
         rows = list(airspace.aircraft.values())
         status = dict(airspace.source_status)
     if bbox:
-        rows = [r for r in rows if in_bbox(r["lat"], r["lon"], bbox)]
+        rows = [r for r in rows if geo.in_bbox(r["lat"], r["lon"], bbox)]
     # When the viewport holds more than `limit` (zoomed out), keep the
     # aircraft that matter most instead of an arbitrary freshest-first
     # slice that makes planes vanish/appear between zooms and polls:
@@ -6903,11 +3384,11 @@ def snapshot(bbox=None, limit=3000):
     # One plane-alert lookup per row, reused for sort priority,
     # the pa payload and the classifier's operator hint (was
     # three lock-taking lookups per aircraft per poll).
-    rows = [(r, plane_alert_lookup(r["hex"])) for r in rows]
+    rows = [(r, planealert.plane_alert_lookup(r["hex"])) for r in rows]
 
     def priority(pair):
         r, pa = pair
-        return (str(r.get("squawk") or "") in EMERGENCY_SQUAWKS,
+        return (str(r.get("squawk") or "") in alerts.EMERGENCY_SQUAWKS,
                 bool(merge._finite_number(r.get("dbFlags"))
                      and int(r["dbFlags"]) & 1),
                 pa is not None,
@@ -6932,7 +3413,7 @@ def trails_snapshot(bbox=None, limit=500, hex_id=None):
         items = [(h, pts) for h, pts in items if h.lower() == hex_id]
     out = {}
     for hex_id, pts in items:
-        if bbox and not in_bbox(pts[-1][0], pts[-1][1], bbox):
+        if bbox and not geo.in_bbox(pts[-1][0], pts[-1][1], bbox):
             continue
         out[hex_id] = pts
         if len(out) >= limit:
@@ -7418,7 +3899,7 @@ def _public_aircraft(rec, pa=None, now=None):
         if merge._finite_number(pos) else None
     if pa:
         item["pa"] = pa
-    item["cls"] = classify_aircraft(rec, pa=pa)
+    item["cls"] = classify.classify_aircraft(rec, pa=pa)
     return item
 
 
@@ -7476,7 +3957,7 @@ def search_aircraft(query, limit=50, now=None, rows=None):
     kinds = ("exact", "prefix", "contains")
     results = []
     for kind, _order, rec, field in scored[:limit]:
-        item = _public_aircraft(rec, pa=plane_alert_lookup(
+        item = _public_aircraft(rec, pa=planealert.plane_alert_lookup(
             rec.get("hex") or ""), now=now)
         item["match"] = {"field": field, "kind": kinds[kind]}
         results.append(item)
@@ -7825,7 +4306,7 @@ def stats():
         by_source[r["_source"]] = by_source.get(r["_source"], 0) + 1
         for rcv in feeds.receivers_list():
             if r["_source"] == rcv["name"] and rcv["lat"] is not None:
-                d = haversine_nm(rcv["lat"], rcv["lon"],
+                d = geo.haversine_nm(rcv["lat"], rcv["lon"],
                                  r["lat"], r["lon"])
                 max_range = d if max_range is None else max(max_range, d)
     rate = _messages_rate()
@@ -7843,7 +4324,7 @@ def stats():
                     "error": history.error if history else "not started"},
         "alerts_configured": bool(config.ALERT_WEBHOOK_URL),
         "storage": storage_status(),
-        "plane_alert": (plane_alert.status() if plane_alert else
+        "plane_alert": (planealert.plane_alert.status() if planealert.plane_alert else
                         {"enabled": config.PLANE_ALERT_ENABLE, "count": 0,
                          "error": "not started"}),
         "airports": (airports_db.status() if airports_db else
@@ -8101,8 +4582,8 @@ class Handler(BaseHTTPRequestHandler):
                         "history": {"enabled": bool(history and history.enabled),
                                     "error": history.error if history else None},
                         "alerts_configured": bool(config.ALERT_WEBHOOK_URL),
-                        "plane_alert": (plane_alert.status()
-                                        if plane_alert else
+                        "plane_alert": (planealert.plane_alert.status()
+                                        if planealert.plane_alert else
                                         {"enabled": config.PLANE_ALERT_ENABLE,
                                          "count": 0,
                                          "error": "not started"}),
@@ -8149,9 +4630,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(stats())
         elif path == "/api/alerts":
             with airspace.lock:
-                self.send_json({"alerts": list(recent_alerts)})
+                self.send_json({"alerts": list(alerts.recent_alerts)})
         elif path == "/api/alert-tuning":
-            self.send_json(alert_tuning_payload())
+            self.send_json(alerts.alert_tuning_payload())
         elif path.startswith("/api/detail/"):
             hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1])
             if not re.fullmatch(r"~?[0-9a-zA-Z-]{1,16}",
@@ -8258,7 +4739,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"receiver": name, "sectors": [],
                                 "dead_sectors": [],
                                 "available_sources": [],
-                                "settings": coverage_settings(history),
+                                "settings": historydb.coverage_settings(history),
                                 "error": "history disabled"})
             else:
                 data = history.coverage(
@@ -8289,7 +4770,7 @@ class Handler(BaseHTTPRequestHandler):
             days = min(90.0, max(1.0, days))
             self.send_json(history.rhythm(days) if history
                            else {"buckets": [],
-                                 "settings": rhythm_settings(None)})
+                                 "settings": historydb.rhythm_settings(None)})
         elif path == "/api/interesting":
             self.send_json(interesting_aircraft())
         elif path == "/api/interesting-tuning":
@@ -8318,7 +4799,7 @@ class Handler(BaseHTTPRequestHandler):
                                  "fallback": [], "covered_count": 0,
                                  "days": days, "source": "live-only",
                                  "settings":
-                                     icon_coverage_settings(None)})
+                                     historydb.icon_coverage_settings(None)})
         elif path == "/api/icon-coverage/export":
             days = float(qs.get("days", ["7"])[0])
             if not math.isfinite(days):
@@ -8333,26 +4814,26 @@ class Handler(BaseHTTPRequestHandler):
                 if history else {"family_only": [],
                                  "fallback": [],
                                  "source": "live-only"}
-            body, ctype, filename = icon_coverage_export(
+            body, ctype, filename = historydb.icon_coverage_export(
                 data, fmt, days)
             self.send_body(body, ctype, 200,
                            {"Content-Disposition":
                             "attachment; filename=" + filename})
         elif path == "/api/plane-alert":
-            self.send_json(plane_alert.status() if plane_alert else
+            self.send_json(planealert.plane_alert.status() if planealert.plane_alert else
                            {"enabled": config.PLANE_ALERT_ENABLE, "count": 0,
                             "categories": {}, "updated_at": None,
                             "source": config.PLANE_ALERT_URL,
                             "error": "not started"})
         elif path.startswith("/api/plane-alert/"):
             hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1])
-            entry = plane_alert_lookup(hex_id)
+            entry = planealert.plane_alert_lookup(hex_id)
             if entry is None:
                 self.send_json({"error": "not listed"}, 404)
             else:
-                self.send_json({"hex": _pa_key(hex_id), "pa": entry})
+                self.send_json({"hex": planealert._pa_key(hex_id), "pa": entry})
         elif path == "/api/watchlists":
-            self.send_json(watchlist_payload())
+            self.send_json(watchlists.watchlist_payload())
         elif path == "/api/export/aircraft.json":
             self.send_body(json.dumps(snapshot(parse_bbox(qs), 20000)),
                            "application/json", 200,
@@ -8363,7 +4844,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/export/history.csv":
             self.send_csv_history(qs)
         elif path == "/api/icons":
-            self.send_json(icons_manifest())
+            self.send_json(icons.icons_manifest())
         elif path.startswith("/icons/") and path.endswith(".svg"):
             self.handle_icon(path)
         elif path.startswith("/api/photo/") and path.endswith("/image"):
@@ -8449,14 +4930,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/watchlists":
             try:
-                watchlist_create(body.get("name"))
+                watchlists.watchlist_create(body.get("name"))
             except ValueError as exc:
                 self.send_json({"error": str(exc)}, 400)
                 return
             except Exception as exc:
                 self.send_json({"error": "save failed: %s" % exc}, 500)
                 return
-            self.send_json(watchlist_payload())
+            self.send_json(watchlists.watchlist_payload())
         elif path.startswith("/api/watchlists/"):
             parts = path.split("/")
             # /api/watchlists/{id}            update/rename/enable/default
@@ -8470,7 +4951,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/alert-tuning":
             self.handle_alert_tuning_write(body)
         elif path == "/api/alert-tuning/reset":
-            self.handle_alert_tuning_write(_default_tuning())
+            self.handle_alert_tuning_write(alerts._default_tuning())
         elif path == "/api/interesting-tuning/reset":
             self.handle_interesting_tuning_write(
                 _default_interesting_tuning())
@@ -8518,7 +4999,7 @@ class Handler(BaseHTTPRequestHandler):
     def handle_watchlist_entry_add(self, body, list_id=None):
         # No authentication, like geofences/alert tuning (README).
         try:
-            watchlist_add_entry(body.get("entry"), list_id)
+            watchlists.watchlist_add_entry(body.get("entry"), list_id)
         except KeyError:
             self.send_json({"error": "no such watchlist"}, 404)
             return
@@ -8528,11 +5009,11 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             self.send_json({"error": "save failed: %s" % exc}, 500)
             return
-        self.send_json(watchlist_payload())
+        self.send_json(watchlists.watchlist_payload())
 
     def handle_watchlist_entry_remove(self, entry, list_id=None):
         try:
-            watchlist_remove_entry(entry, list_id or None)
+            watchlists.watchlist_remove_entry(entry, list_id or None)
         except KeyError:
             self.send_json({"error": "no such watchlist"}, 404)
             return
@@ -8542,7 +5023,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             self.send_json({"error": "save failed: %s" % exc}, 500)
             return
-        self.send_json(watchlist_payload())
+        self.send_json(watchlists.watchlist_payload())
 
     def handle_watchlist_update(self, list_id, body):
         name = body.get("name") if "name" in body else None
@@ -8563,7 +5044,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         default = body.get("default") is True
         try:
-            watchlist_update(list_id, name=name, enabled=enabled,
+            watchlists.watchlist_update(list_id, name=name, enabled=enabled,
                              default=default)
         except KeyError:
             self.send_json({"error": "no such watchlist"}, 404)
@@ -8574,20 +5055,20 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             self.send_json({"error": "save failed: %s" % exc}, 500)
             return
-        self.send_json(watchlist_payload())
+        self.send_json(watchlists.watchlist_payload())
 
     def handle_alert_tuning_write(self, body):
         # No authentication, like watchlist/geofences: anyone who
         # can reach the map can retune alerts (README caveat).
         try:
-            save_alert_tuning(body)
+            alerts.save_alert_tuning(body)
         except ValueError as exc:
             self.send_json({"error": str(exc)}, 400)
             return
         except Exception as exc:
             self.send_json({"error": "save failed: %s" % exc}, 500)
             return
-        self.send_json(alert_tuning_payload())
+        self.send_json(alerts.alert_tuning_payload())
 
     def handle_interesting_tuning_write(self, body):
         # No authentication, like alert tuning (README caveat).
@@ -8730,7 +5211,7 @@ class Handler(BaseHTTPRequestHandler):
             parts = path.split("/")
             if len(parts) == 4:
                 try:
-                    watchlist_delete(parts[3])
+                    watchlists.watchlist_delete(parts[3])
                 except KeyError:
                     self.send_json({"error": "no such watchlist"}, 404)
                     return
@@ -8741,7 +5222,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(
                         {"error": "save failed: %s" % exc}, 500)
                     return
-                self.send_json(watchlist_payload())
+                self.send_json(watchlists.watchlist_payload())
             elif len(parts) == 5 and parts[4] == "entries":
                 self.handle_watchlist_entry_remove(
                     qs.get("entry", [""])[0], parts[3])
@@ -8839,7 +5320,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_icon(self, path):
         name = urllib.parse.unquote(path[len("/icons/"):-len(".svg")])
-        file_path = resolve_icon(name)
+        file_path = icons.resolve_icon(name)
         if not file_path:
             self.send_body("not found", "text/plain", 404)
             return
@@ -8941,38 +5422,38 @@ class Handler(BaseHTTPRequestHandler):
 def _expire_alert_state(now):
     """Cooldowns for hexes with no live aircraft must expire too,
     or the dicts grow for the process lifetime."""
-    for key in [k for k, ts in _alert_last.items()
-                if now - ts >= alert_cooldown_s(k[1])]:
-        del _alert_last[key]
+    for key in [k for k, ts in alerts._alert_last.items()
+                if now - ts >= alerts.alert_cooldown_s(k[1])]:
+        del alerts._alert_last[key]
     # Interesting-detector state for hexes no longer tracked
     # would otherwise accumulate every hex ever seen.
     for h in [h for h in _prev_squawk if h not in airspace.aircraft]:
         del _prev_squawk[h]
     for key in [k for k, ts in _interesting_last.items()
-                if now - ts >= max(alert_cooldown_s("interesting"),
-                                   alert_cooldown_s("overhead-pass"),
+                if now - ts >= max(alerts.alert_cooldown_s("interesting"),
+                                   alerts.alert_cooldown_s("overhead-pass"),
                                    interesting_suppression_s())]:
         del _interesting_last[key]
-    for key in [k for k, ts in _event_alert_last.items()
-                if now - ts >= (alert_cooldown_s(
+    for key in [k for k, ts in alerts._event_alert_last.items()
+                if now - ts >= (alerts.alert_cooldown_s(
                     k[1], explicit_only=True) or 0)]:
-        del _event_alert_last[key]
+        del alerts._event_alert_last[key]
 
 
-merge.on_accept.append(evaluate_alerts)
+merge.on_accept.append(alerts.evaluate_alerts)
 merge.on_expire.append(_expire_alert_state)
 
 
 def main():
-    global history, photo_cache, plane_alert, airports_db
-    history = History(config.HISTORY_DB, config.HISTORY_ENABLE)
+    global history, photo_cache, airports_db
+    history = historydb.History(config.HISTORY_DB, config.HISTORY_ENABLE)
     photo_cache = make_photo_cache()
-    plane_alert = PlaneAlertDB(enabled=config.PLANE_ALERT_ENABLE)
+    planealert.plane_alert = planealert.PlaneAlertDB(enabled=config.PLANE_ALERT_ENABLE)
     airports_db = AirportDB(enabled=config.AIRPORTS_ENABLE)
     init_storage()
     threads = [threading.Thread(target=recorder, daemon=True)]
     if config.PLANE_ALERT_ENABLE:
-        threads.append(threading.Thread(target=plane_alert_refresher,
+        threads.append(threading.Thread(target=planealert.plane_alert_refresher,
                                         daemon=True))
     if config.AIRPORTS_ENABLE:
         threads.append(threading.Thread(target=airports_refresher,
