@@ -23,7 +23,8 @@ class CanvasWiringTest(unittest.TestCase):
 
     def test_layers_built_on_leaflet_renderer(self):
         self.assertIn("const CanvasMarkerLayer = L.Renderer.extend({", HTML)
-        self.assertIn('new CanvasMarkerLayer({pane: "markerPane",', HTML)
+        self.assertIn('new CanvasMarkerLayer({pane: "aircraft",', HTML)
+        self.assertIn('map.getPane("aircraft").style.zIndex = 550', HTML)
         self.assertIn('new CanvasMarkerLayer({pane: "airports",', HTML)
         # added in init(), after every global the draw reads exists
         init = HTML[HTML.index("async function init() {"):]
@@ -58,6 +59,36 @@ class CanvasWiringTest(unittest.TestCase):
 
     def test_whole_world_fits_one_poll(self):
         self.assertIn('"&limit=20000"', HTML)
+
+    def test_line_canvases_ignore_the_mouse(self):
+        # stacked Leaflet canvases each grab every mouse event: the
+        # non-interactive line layers share a pane with none, so
+        # METAR (the one interactive Leaflet canvas) is never blocked
+        self.assertIn('map.getPane("trails").style.pointerEvents = "none"',
+                      HTML)
+        for r in ("corridorRenderer", "trailRenderer",
+                  "selectedTrailRenderer"):
+            self.assertIn("const %s = L.canvas({pane: \"trails\"" % r, HTML)
+        init = HTML[HTML.index("async function init() {"):]
+        self.assertLess(init.index("corridorRenderer.addTo(map)"),
+                        init.index("trailRenderer.addTo(map)"))
+        self.assertLess(init.index("trailRenderer.addTo(map)"),
+                        init.index("selectedTrailRenderer.addTo(map)"))
+        self.assertNotIn('const metarRenderer = L.canvas({pane: "trails"',
+                         HTML)
+
+    def test_selected_trail_and_corridors_on_canvas(self):
+        self.assertIn("renderer: selectedTrailRenderer", HTML)
+        # hover line stays SVG so scrubbing keeps its mouse events
+        self.assertIn("{color: \"#000\", weight: 16, opacity: 0, "
+                      "interactive: true})", HTML)
+        self.assertIn("renderer: corridorRenderer", HTML)
+        self.assertIn("corridorItems = items;", HTML)
+        self.assertIn("const corridorAt = ev =>", HTML)
+
+    def test_cluster_badges_on_canvas(self):
+        self.assertNotIn("clusterLayer", HTML)
+        self.assertIn("drawClusterBadge(this, ctx, p[0], p[1], c, dpr)", HTML)
 
     def test_trails_and_metar_on_canvas_renderer(self):
         self.assertIn("const trailRenderer = L.canvas(", HTML)
