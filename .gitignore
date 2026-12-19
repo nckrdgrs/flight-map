@@ -18,3 +18,5 @@ data/cold/*
 !data/postgres/.gitkeep
 docker-compose.override.yml
 postgis-backup.sql
+tests/e2e/node_modules/
+tests/e2e/package*.json

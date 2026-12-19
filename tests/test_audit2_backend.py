@@ -14,7 +14,14 @@ from pathlib import Path
 ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "globalmap"))
 import app  # noqa: E402
+import config  # noqa: E402
+import airspace  # noqa: E402
 import storage  # noqa: E402
+
+
+def _home(name):
+    """Module that owns a name a test swaps out and restores."""
+    return config if hasattr(config, name) else app
 
 BASE = 1700000000.0          # 2023-11-14T22:13:20Z
 
@@ -109,7 +116,7 @@ class RoutedPartialEmptyTest(unittest.TestCase):
     def setUp(self):
         app._quest_breaker_reset()
         self.tmp = tempfile.TemporaryDirectory()
-        self.saved = {k: getattr(app, k) for k in (
+        self.saved = {k: getattr(_home(k), k) for k in (
             "storage_cfg", "history", "_hot_count", "_cold_count",
             "_hot_fetch", "_cold_fetch")}
         app.storage_cfg = storage.StorageConfig(
@@ -120,7 +127,7 @@ class RoutedPartialEmptyTest(unittest.TestCase):
 
     def tearDown(self):
         for k, v in self.saved.items():
-            setattr(app, k, v)
+            setattr(_home(k), k, v)
         self.tmp.cleanup()
 
     def test_one_empty_layer_falls_back(self):
@@ -166,10 +173,10 @@ class SamplingCapTest(unittest.TestCase):
         # not tail-cut by the fetch LIMIT.
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        saved = {k: getattr(app, k) for k in (
+        saved = {k: getattr(_home(k), k) for k in (
             "storage_cfg", "history", "_hot_count", "_cold_count",
             "_hot_fetch", "_cold_fetch")}
-        self.addCleanup(lambda: [setattr(app, k, v)
+        self.addCleanup(lambda: [setattr(_home(k), k, v)
                                  for k, v in saved.items()])
         app.storage_cfg = storage.StorageConfig(
             questdb_enable=True, cold_enable=True,
@@ -239,7 +246,7 @@ class Isolation(unittest.TestCase):
     def setUp(self):
         app._quest_breaker_reset()
         self.tmp = tempfile.TemporaryDirectory()
-        self.saved = {k: getattr(app, k) for k in (
+        self.saved = {k: getattr(_home(k), k) for k in (
             "ALERT_TUNING_FILE", "_alert_tuning",
             "_alert_tuning_error", "INTERESTING_TUNING_FILE",
             "_interesting_tuning", "_interesting_tuning_error",
@@ -247,22 +254,22 @@ class Isolation(unittest.TestCase):
             "pg_store", "history", "INTERESTING_WEBHOOK",
             "PLANE_ALERT_ALERT_ENABLE", "plane_alert",
             "_watchlists", "ALERT_WATCHLIST")}
-        app.ALERT_TUNING_FILE = os.path.join(
+        config.ALERT_TUNING_FILE = os.path.join(
             self.tmp.name, "alert-tuning.json")
-        app.INTERESTING_TUNING_FILE = os.path.join(
+        config.INTERESTING_TUNING_FILE = os.path.join(
             self.tmp.name, "interesting-tuning.json")
         app._alert_tuning = None
         app._interesting_tuning = None
-        app.RECEIVER_LAT, app.RECEIVER_LON = 40.0, -74.0
-        app.ALERT_WEBHOOK_URL = ""
+        config.RECEIVER_LAT, config.RECEIVER_LON = 40.0, -74.0
+        config.ALERT_WEBHOOK_URL = ""
         app.pg_store = None
-        app.INTERESTING_WEBHOOK = False
-        app.PLANE_ALERT_ALERT_ENABLE = False
+        config.INTERESTING_WEBHOOK = False
+        config.PLANE_ALERT_ALERT_ENABLE = False
         app.plane_alert = None
         app._watchlists = app._default_watchlist_state()
-        app.ALERT_WATCHLIST = set()
-        app.aircraft.clear()
-        app.trails.clear()
+        config.ALERT_WATCHLIST = set()
+        airspace.aircraft.clear()
+        airspace.trails.clear()
         app._prev_squawk.clear()
         app._interesting_last.clear()
         app._event_alert_last.clear()
@@ -272,9 +279,9 @@ class Isolation(unittest.TestCase):
 
     def tearDown(self):
         for k, v in self.saved.items():
-            setattr(app, k, v)
-        app.aircraft.clear()
-        app.trails.clear()
+            setattr(_home(k), k, v)
+        airspace.aircraft.clear()
+        airspace.trails.clear()
         app._interesting_last.clear()
         app.recent_alerts.clear()
         self.tmp.cleanup()
@@ -288,7 +295,7 @@ class InterestingPlaneAlertTest(Isolation):
             def lookup(self, hex_id):
                 return {"category": "Dictators", "tags": []}
         app.plane_alert = FakePA()
-        app.INTERESTING_WEBHOOK = True
+        config.INTERESTING_WEBHOOK = True
 
     def test_mixed_kind_below_min_without_pa_points(self):
         self._setup_pa()
@@ -296,7 +303,7 @@ class InterestingPlaneAlertTest(Isolation):
         # min_score 50: panel item exists (score incl. PA) but
         # the webhook must not fire on PA points.
         app.save_interesting_tuning({"min_score": 50})
-        app.aircraft["abc123"] = rec(alt_baro=1000, gs=80)
+        airspace.aircraft["abc123"] = rec(alt_baro=1000, gs=80)
         out = app.interesting_aircraft(now=BASE)
         self.assertEqual(len(out["items"]), 1)
         self.assertIn("plane-alert", out["items"][0]["kinds"])
@@ -304,7 +311,7 @@ class InterestingPlaneAlertTest(Isolation):
 
     def test_mixed_kind_fires_without_pa_detail(self):
         self._setup_pa()
-        app.aircraft["abc123"] = rec(alt_baro=1000, gs=80,
+        airspace.aircraft["abc123"] = rec(alt_baro=1000, gs=80,
                                      baro_rate=-5000)
         out = app.interesting_aircraft(now=BASE)
         self.assertEqual(len(out["items"]), 1)
@@ -314,14 +321,14 @@ class InterestingPlaneAlertTest(Isolation):
         self.assertNotIn("Dictators", msg)
 
     def test_suppression_not_stamped_when_fire_suppressed(self):
-        app.INTERESTING_WEBHOOK = True
+        config.INTERESTING_WEBHOOK = True
         # Explicit interesting cooldown already consumed by a
         # prior event alert: _fire_event_alert will suppress.
         app.save_alert_tuning(
             {"rules": {"interesting": {"cooldown_s": 3600}}},
             now=BASE)
         app._event_alert_last[("abc123", "interesting")] = BASE
-        app.aircraft["abc123"] = rec(alt_baro=1000, gs=80,
+        airspace.aircraft["abc123"] = rec(alt_baro=1000, gs=80,
                                      baro_rate=-5000)
         app.interesting_aircraft(now=BASE + 10)
         self.assertEqual(len(app.recent_alerts), 0)

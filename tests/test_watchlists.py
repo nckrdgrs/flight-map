@@ -13,6 +13,7 @@ from http.server import ThreadingHTTPServer
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent
                        / "globalmap"))
 import app  # noqa: E402
+import config  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 HTML = (ROOT / "globalmap" / "index.html").read_text()
@@ -22,21 +23,21 @@ CSS = (ROOT / "globalmap" / "style.css").read_text()
 class WatchlistIsolation(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.old = (app.WATCHLIST_FILE, app._watchlists,
-                    app.ALERT_WATCHLIST)
-        app.WATCHLIST_FILE = os.path.join(self.tmp.name, "wl.json")
+        self.old = (config.WATCHLIST_FILE, app._watchlists,
+                    config.ALERT_WATCHLIST)
+        config.WATCHLIST_FILE = os.path.join(self.tmp.name, "wl.json")
         app._watchlists = None
-        app.ALERT_WATCHLIST = set()
+        config.ALERT_WATCHLIST = set()
 
     def tearDown(self):
-        (app.WATCHLIST_FILE, app._watchlists,
-         app.ALERT_WATCHLIST) = self.old
+        (config.WATCHLIST_FILE, app._watchlists,
+         config.ALERT_WATCHLIST) = self.old
         self.tmp.cleanup()
 
 
 class MigrationTest(WatchlistIsolation):
     def test_legacy_bare_list_migrates_to_default(self):
-        pathlib.Path(app.WATCHLIST_FILE).write_text(
+        pathlib.Path(config.WATCHLIST_FILE).write_text(
             json.dumps(["abc123", "N12345", "bad entry!", "abc123"]))
         payload = app.watchlist_payload()
         self.assertEqual(payload["default_list_id"], "default")
@@ -48,22 +49,22 @@ class MigrationTest(WatchlistIsolation):
                          ["ABC123", "N12345"])
         # Reading does not rewrite the legacy file...
         self.assertEqual(
-            json.loads(pathlib.Path(app.WATCHLIST_FILE).read_text()),
+            json.loads(pathlib.Path(config.WATCHLIST_FILE).read_text()),
             ["abc123", "N12345", "bad entry!", "abc123"])
         # ...the next save writes format v2.
         app.watchlist_add_entry("UAL123")
-        saved = json.loads(pathlib.Path(app.WATCHLIST_FILE).read_text())
+        saved = json.loads(pathlib.Path(config.WATCHLIST_FILE).read_text())
         self.assertEqual(saved["version"], 2)
         self.assertEqual(saved["lists"][0]["entries"],
                          ["ABC123", "N12345", "UAL123"])
 
     def test_corrupt_file_falls_back_to_empty_default(self):
-        pathlib.Path(app.WATCHLIST_FILE).write_text("{not json")
+        pathlib.Path(config.WATCHLIST_FILE).write_text("{not json")
         payload = app.watchlist_payload()
         self.assertEqual(payload["lists"][0]["entries"], [])
 
     def test_v2_roundtrip_and_bad_rows_skipped(self):
-        pathlib.Path(app.WATCHLIST_FILE).write_text(json.dumps({
+        pathlib.Path(config.WATCHLIST_FILE).write_text(json.dumps({
             "version": 2, "default_list_id": "gone",
             "lists": [
                 {"id": "tankers", "name": "Tankers", "enabled": False,
@@ -114,7 +115,7 @@ class CrudTest(WatchlistIsolation):
             app.watchlist_update("nope", enabled=True)
 
     def test_entries_per_list_and_env_builtin(self):
-        app.ALERT_WATCHLIST = {"ENV123"}
+        config.ALERT_WATCHLIST = {"ENV123"}
         lid = app.watchlist_create("Military")
         app.watchlist_add_entry("abc123")            # default list
         app.watchlist_add_entry("def456", lid)
@@ -128,7 +129,7 @@ class CrudTest(WatchlistIsolation):
         self.assertEqual(payload["env_list"]["entries"], ["ENV123"])
         self.assertIn("ENV123", app.watchlist_all())
         # Env entries are not persisted into the file.
-        saved = pathlib.Path(app.WATCHLIST_FILE).read_text()
+        saved = pathlib.Path(config.WATCHLIST_FILE).read_text()
         self.assertNotIn("ENV123", saved)
         # Remove from one list only; remove with no list_id
         # removes from the default list only.
@@ -149,8 +150,8 @@ class CrudTest(WatchlistIsolation):
         lid = app.watchlist_create("Off list")
         app.watchlist_add_entry("N12345", lid)
         app.watchlist_update(lid, enabled=False)
-        old = (app.RECEIVER_LAT, app.RECEIVER_LON)
-        app.RECEIVER_LAT, app.RECEIVER_LON = 40.0, -74.0
+        old = (config.RECEIVER_LAT, config.RECEIVER_LON)
+        config.RECEIVER_LAT, config.RECEIVER_LON = 40.0, -74.0
         try:
             import time
             rec = {"hex": "abc123", "lat": 41.0, "lon": -74.0,
@@ -162,15 +163,15 @@ class CrudTest(WatchlistIsolation):
             rules = [n for n, _ in app.alert_rules_for(rec)]
             self.assertIn("watchlist", rules)
         finally:
-            app.RECEIVER_LAT, app.RECEIVER_LON = old
+            config.RECEIVER_LAT, config.RECEIVER_LON = old
 
     def test_save_failure_rolls_back(self):
-        app.WATCHLIST_FILE = os.path.join(
+        config.WATCHLIST_FILE = os.path.join(
             self.tmp.name, "no-such-dir", "..", "wl.json")
         # Point at a path whose parent is a file: makedirs fails.
         blocker = os.path.join(self.tmp.name, "blocker")
         pathlib.Path(blocker).write_text("x")
-        app.WATCHLIST_FILE = os.path.join(blocker, "wl.json")
+        config.WATCHLIST_FILE = os.path.join(blocker, "wl.json")
         with self.assertRaises(Exception):
             app.watchlist_create("Tankers")
         self.assertEqual(

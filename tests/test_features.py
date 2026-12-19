@@ -8,6 +8,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "globalmap"))
 import app  # noqa: E402
+import config  # noqa: E402
+import airspace  # noqa: E402
+import net  # noqa: E402
+import merge  # noqa: E402
 
 
 def rec(hex_id="abc123", ts=1000.0, lat=40.0, lon=-74.0, **kw):
@@ -79,7 +83,7 @@ class HistoryFeaturesTest(unittest.TestCase):
         self.assertEqual([e["kind"] for e in events], ["first-seen"])
         self.assertIn("first ZZZZ seen", events[0]["detail"])
         # Rare return after the window.
-        later = now + (app.VISITOR_RARE_DAYS + 1) * 86400
+        later = now + (config.VISITOR_RARE_DAYS + 1) * 86400
         events = self.hist.note_seen([rec()], now=later)
         self.assertIn("rare-return", {e["kind"] for e in events})
         self.assertGreaterEqual(len(self.hist.visitors()), 2)
@@ -109,13 +113,13 @@ class HistoryFeaturesTest(unittest.TestCase):
         self.assertEqual(health["sources"]["local"]["uptime_pct"], 100.0)
         stats = self.hist.receiver_stats_data()
         self.assertEqual(stats["max_range_record_nm"], 120.0)
-        old_dir = app.HISTORY_BACKUP_DIR
-        app.HISTORY_BACKUP_DIR = os.path.join(self.tmp.name, "backups")
+        old_dir = config.HISTORY_BACKUP_DIR
+        config.HISTORY_BACKUP_DIR = os.path.join(self.tmp.name, "backups")
         try:
             path = self.hist.backup(now=now)
             self.assertTrue(os.path.exists(path))
         finally:
-            app.HISTORY_BACKUP_DIR = old_dir
+            config.HISTORY_BACKUP_DIR = old_dir
 
     def test_query_includes_gs_squawk_type(self):
         now = time.time()
@@ -128,24 +132,24 @@ class HistoryFeaturesTest(unittest.TestCase):
 
 class DetectorTest(unittest.TestCase):
     def setUp(self):
-        app.aircraft.clear()
-        app.trails.clear()
+        airspace.aircraft.clear()
+        airspace.trails.clear()
         app._prev_squawk.clear()
         self.tmp = tempfile.TemporaryDirectory()
         app.history = app.History(os.path.join(self.tmp.name, "h.db"))
 
     def tearDown(self):
         app.history = None
-        app.aircraft.clear()
-        app.trails.clear()
+        airspace.aircraft.clear()
+        airspace.trails.clear()
         self.tmp.cleanup()
 
     def test_interesting_kinds(self):
         now = time.time()
-        app.aircraft["abc123"] = rec(ts=now, alt_baro=1500, gs=80,
+        airspace.aircraft["abc123"] = rec(ts=now, alt_baro=1500, gs=80,
                                      baro_rate=-4000)
         app._prev_squawk["abc123"] = "1200"
-        app.aircraft["abc123"]["squawk"] = "7700"
+        airspace.aircraft["abc123"]["squawk"] = "7700"
         items = app.interesting_aircraft(now=now)["items"]
         kinds = set(items[0]["kinds"])
         self.assertTrue({"low-and-slow", "rapid-descent",
@@ -153,21 +157,21 @@ class DetectorTest(unittest.TestCase):
 
     def test_orbit_detection(self):
         now = time.time()
-        app.aircraft["orb001"] = rec(hex_id="orb001", ts=now)
+        airspace.aircraft["orb001"] = rec(hex_id="orb001", ts=now)
         pts = []
         for i in range(13):
             lat, lon = app.destination(40, -74, i * 30, 5)
             pts.append([lat, lon, now - 600 + i * 50])
-        app.trails["orb001"] = pts
+        airspace.trails["orb001"] = pts
         items = app.interesting_aircraft(now=now)["items"]
         self.assertIn("orbiting", items[0]["kinds"])
 
     def test_overhead_passes(self):
-        old = (app.RECEIVER_LAT, app.RECEIVER_LON)
-        app.RECEIVER_LAT, app.RECEIVER_LON = 40.0, -74.0
+        old = (config.RECEIVER_LAT, config.RECEIVER_LON)
+        config.RECEIVER_LAT, config.RECEIVER_LON = 40.0, -74.0
         try:
             now = time.time()
-            app.aircraft["ae0001"] = rec(
+            airspace.aircraft["ae0001"] = rec(
                 hex_id="ae0001", ts=now, lat=41.0, track=180, gs=240,
                 dbFlags=1)
             passes = app.overhead_passes(now=now)["passes"]
@@ -175,18 +179,18 @@ class DetectorTest(unittest.TestCase):
             self.assertLess(passes[0]["closest_nm"], 1)
             self.assertAlmostEqual(passes[0]["eta_s"], 900, delta=60)
         finally:
-            app.RECEIVER_LAT, app.RECEIVER_LON = old
+            config.RECEIVER_LAT, config.RECEIVER_LON = old
 
     def test_watchlist_roundtrip(self):
-        old_file, old_ui = app.WATCHLIST_FILE, app._watchlists
-        app.WATCHLIST_FILE = os.path.join(self.tmp.name, "wl.json")
+        old_file, old_ui = config.WATCHLIST_FILE, app._watchlists
+        config.WATCHLIST_FILE = os.path.join(self.tmp.name, "wl.json")
         app._watchlists = None
         try:
             app.watchlist_add_entry("ABC123")
             app._watchlists = None
             self.assertIn("ABC123", app.watchlist_all())
         finally:
-            app.WATCHLIST_FILE, app._watchlists = old_file, old_ui
+            config.WATCHLIST_FILE, app._watchlists = old_file, old_ui
 
 
 class AuditFixesTest(unittest.TestCase):
@@ -197,11 +201,11 @@ class AuditFixesTest(unittest.TestCase):
         self.hist = app.History(os.path.join(self.tmp.name, "h.db"))
         self.assertTrue(self.hist.enabled)
         app.history = self.hist
-        app.aircraft.clear()
+        airspace.aircraft.clear()
 
     def tearDown(self):
         app.history = None
-        app.aircraft.clear()
+        airspace.aircraft.clear()
         self.tmp.cleanup()
 
     def insert(self, ts, hex_id, lat, lon, military=0, typ="", source="local"):
@@ -268,7 +272,7 @@ class AuditFixesTest(unittest.TestCase):
         now = time.time()
         for typ in ("QQQQ", "QQQQ", "qqqq"):
             self.insert(now - 60, "abc123", 40.0, -74.0, typ=typ)
-        app.aircraft["abc123"] = rec(ts=now, t="QQQQ")
+        airspace.aircraft["abc123"] = rec(ts=now, t="QQQQ")
         cov = self.hist.icon_coverage(days=1)
         entry = [m for m in cov["fallback"] if m["t"] == "QQQQ"][0]
         self.assertEqual(entry["count"], 3)
@@ -287,10 +291,10 @@ class AuditFixesTest(unittest.TestCase):
         self.assertEqual(row, (2, 2))
 
     def test_backup_rotation_mtime_and_same_second(self):
-        old_dir, old_keep = app.HISTORY_BACKUP_DIR, app.HISTORY_BACKUP_KEEP
+        old_dir, old_keep = config.HISTORY_BACKUP_DIR, config.HISTORY_BACKUP_KEEP
         bdir = os.path.join(self.tmp.name, "backups")
         os.makedirs(bdir)
-        app.HISTORY_BACKUP_DIR, app.HISTORY_BACKUP_KEEP = bdir, 2
+        config.HISTORY_BACKUP_DIR, config.HISTORY_BACKUP_KEEP = bdir, 2
         try:
             now = time.time()
             for name, age in (("history-29990101-000000.db", 10000),
@@ -305,26 +309,26 @@ class AuditFixesTest(unittest.TestCase):
                 os.path.join(bdir, "history-20260102-000000.db")))
             self.assertFalse(os.path.exists(
                 os.path.join(bdir, "history-29990101-000000.db")))
-            app.HISTORY_BACKUP_KEEP = 10
+            config.HISTORY_BACKUP_KEEP = 10
             dest2 = self.hist.backup(now=now)
             self.assertNotEqual(dest, dest2)
             self.assertTrue(os.path.exists(dest))
             self.assertTrue(os.path.exists(dest2))
             self.assertGreaterEqual(self.hist.last_backup_time(), now - 5)
         finally:
-            app.HISTORY_BACKUP_DIR = old_dir
-            app.HISTORY_BACKUP_KEEP = old_keep
+            config.HISTORY_BACKUP_DIR = old_dir
+            config.HISTORY_BACKUP_KEEP = old_keep
 
     def test_watchlist_registration_matches_alert_and_pass(self):
-        old = (app.RECEIVER_LAT, app.RECEIVER_LON, app._watchlists)
-        app.RECEIVER_LAT, app.RECEIVER_LON = 40.0, -74.0
+        old = (config.RECEIVER_LAT, config.RECEIVER_LON, app._watchlists)
+        config.RECEIVER_LAT, config.RECEIVER_LON = 40.0, -74.0
         app._watchlists = app._default_watchlist_state({"N12345"})
         try:
             now = time.time()
             r = rec(ts=now, lat=41.0, track=180, gs=240, r="N12345")
             rules = [name for name, _ in app.alert_rules_for(r)]
             self.assertIn("watchlist", rules)
-            app.aircraft["abc123"] = r
+            airspace.aircraft["abc123"] = r
             passes = app.overhead_passes(now=now)["passes"]
             self.assertEqual(len(passes), 1)
             self.assertEqual((passes[0]["lat"], passes[0]["lon"]),
@@ -332,21 +336,21 @@ class AuditFixesTest(unittest.TestCase):
             r["alt_baro"] = "ground"  # taxiing: no pass
             self.assertEqual(app.overhead_passes(now=now)["passes"], [])
         finally:
-            app.RECEIVER_LAT, app.RECEIVER_LON, app._watchlists = old
+            config.RECEIVER_LAT, config.RECEIVER_LON, app._watchlists = old
 
     def test_expire_and_cache_bounds(self):
         app._prev_squawk["abc123"] = "1200"
         app._interesting_last[("abc123", "pass")] = 0
-        app.expire(now=time.time() + 100000)
+        merge.expire(now=time.time() + 100000)
         self.assertNotIn("abc123", app._prev_squawk)
         self.assertEqual(app._interesting_last, {})
-        app._cache.clear()
+        net._cache.clear()
         try:
             for i in range(5000):
-                app.cached("k%d" % i, 60, lambda: 1)
-            self.assertLessEqual(len(app._cache), 4096)
+                net.cached("k%d" % i, 60, lambda: 1)
+            self.assertLessEqual(len(net._cache), 4096)
         finally:
-            app._cache.clear()
+            net._cache.clear()
 
     def test_extra_receivers_dedup_reserved_zero(self):
         old = os.environ.get("EXTRA_RECEIVERS")
@@ -355,7 +359,7 @@ class AuditFixesTest(unittest.TestCase):
             "roof|http://z|42|-72;adsbfi|http://w|0|0;"
             "barn|http://v|0|0")
         try:
-            out = app._extra_receivers()
+            out = config._extra_receivers()
         finally:
             if old is None:
                 del os.environ["EXTRA_RECEIVERS"]
@@ -402,8 +406,8 @@ class AuditFixesTest(unittest.TestCase):
         import urllib.error
         import urllib.request
         from http.server import ThreadingHTTPServer
-        old_file, old_ui = app.WATCHLIST_FILE, app._watchlists
-        app.WATCHLIST_FILE = os.path.join(self.tmp.name, "wl.json")
+        old_file, old_ui = config.WATCHLIST_FILE, app._watchlists
+        config.WATCHLIST_FILE = os.path.join(self.tmp.name, "wl.json")
         app._watchlists = app._default_watchlist_state()
         server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
         port = server.server_address[1]
@@ -424,13 +428,13 @@ class AuditFixesTest(unittest.TestCase):
             self.assertEqual(post(b'{"entry": "N12345"}'), 200)
             self.assertIn("N12345", app.watchlist_enabled_entries())
             saved = json_mod.loads(
-                pathlib.Path(app.WATCHLIST_FILE).read_text())
+                pathlib.Path(config.WATCHLIST_FILE).read_text())
             self.assertEqual(saved["version"], 2)
             self.assertEqual(saved["lists"][0]["entries"], ["N12345"])
         finally:
             server.shutdown()
             server.server_close()
-            app.WATCHLIST_FILE, app._watchlists = old_file, old_ui
+            config.WATCHLIST_FILE, app._watchlists = old_file, old_ui
 
     def test_frontend_audit_fixes_present(self):
         html = (pathlib.Path(__file__).parent.parent
@@ -718,7 +722,7 @@ class Audit20261216Tests(unittest.TestCase):
         app.urllib.request.urlopen = lambda req, timeout=None: FakeResp()
         try:
             with self.assertRaises(ValueError):
-                app.fetch_text("https://example.com/x",
+                net.fetch_text("https://example.com/x",
                                max_bytes=100000)
         finally:
             app.urllib.request.urlopen = saved
@@ -729,15 +733,15 @@ class Audit20261216Tests(unittest.TestCase):
                                   categories=set())
             db.refresh(fetcher=lambda u:
                        "$ICAO,Category\nABC123,Historic\n")
-            saved = (app.plane_alert, app.INTERESTING_WEBHOOK,
-                     app.PLANE_ALERT_ALERT_ENABLE, app._fire_event_alert)
+            saved = (app.plane_alert, config.INTERESTING_WEBHOOK,
+                     config.PLANE_ALERT_ALERT_ENABLE, app._fire_event_alert)
             fired = []
             app.plane_alert = db
-            app.INTERESTING_WEBHOOK = True
-            app.PLANE_ALERT_ALERT_ENABLE = False
+            config.INTERESTING_WEBHOOK = True
+            config.PLANE_ALERT_ALERT_ENABLE = False
             app._fire_event_alert = fired.append
-            app.aircraft.clear()
-            app.aircraft["abc123"] = rec(
+            airspace.aircraft.clear()
+            airspace.aircraft["abc123"] = rec(
                 ts=time.time(), flight="TEST1", t="B738",
                 alt_baro=30000, gs=450, squawk="1200", dbFlags=0)
             try:
@@ -746,10 +750,10 @@ class Audit20261216Tests(unittest.TestCase):
                                  ["plane-alert"])  # panel still lists
                 self.assertEqual(fired, [])  # but no global webhook
             finally:
-                (app.plane_alert, app.INTERESTING_WEBHOOK,
-                 app.PLANE_ALERT_ALERT_ENABLE,
+                (app.plane_alert, config.INTERESTING_WEBHOOK,
+                 config.PLANE_ALERT_ALERT_ENABLE,
                  app._fire_event_alert) = saved
-                app.aircraft.clear()
+                airspace.aircraft.clear()
 
     def test_class_filter_logic_under_node(self):
         import shutil
@@ -852,13 +856,13 @@ class ClassifierTest(unittest.TestCase):
         self.assertEqual(self.cls(t="ZZZZ"), "unknown")
 
     def test_snapshot_carries_cls(self):
-        saved = dict(app.aircraft)
-        app.aircraft.clear()
-        app.aircraft["abc123"] = rec(ts=time.time(), t="B738", flight="UAL1",
+        saved = dict(airspace.aircraft)
+        airspace.aircraft.clear()
+        airspace.aircraft["abc123"] = rec(ts=time.time(), t="B738", flight="UAL1",
                                      lat=40.0, lon=-74.0)
         try:
             out = app.snapshot()
         finally:
-            app.aircraft.clear()
-            app.aircraft.update(saved)
+            airspace.aircraft.clear()
+            airspace.aircraft.update(saved)
         self.assertEqual(out["aircraft"][0]["cls"], "passenger")

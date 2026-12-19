@@ -1230,7 +1230,12 @@ docker-compose.yml      ultrafeeder + globalmap + questdb + postgis,
                         plus optional profile services (adsbhub,
                         uat978, airframes, piaware, fr24)
 .env.example            copy to .env and fill in
-globalmap/app.py        merger + API (stdlib, plus storage.py deps)
+globalmap/app.py        API server + everything not yet split out
+globalmap/config.py     all settings, read once from the environment
+globalmap/airspace.py   shared live state: aircraft, trails, lock
+globalmap/net.py        outbound HTTP + small TTL cache
+globalmap/merge.py      normalise + merge positions, expiry
+globalmap/feeds.py      position sources (pollers, ADSBHub stream)
 globalmap/storage.py    QuestDB/Parquet-DuckDB/PostGIS storage layers
 globalmap/index.html    Leaflet map (tiles/CDN loaded by the browser)
 globalmap/style.css     all map styling (linked from index.html)
@@ -1244,6 +1249,7 @@ scripts/setup-ubuntu.sh Ubuntu host prep (DVB blacklist, udev rule)
 scripts/install-icon-pack.sh  expand a family icon pack to typecodes
 scripts/generate-family-icons.py  regenerate the 36 exact icons
 tests/                  unit tests (python3 -m unittest discover tests)
+tests/e2e/smoke.js      browser smoke test (see Tests)
 data/                   globe_history + collectd volumes,
                         data/globalmap (SQLite history, photos/
                         cache, icons/ overrides; uid 65534),
@@ -1258,3 +1264,25 @@ starts it with no position sources (the plane-alert-db fetch and
 `/data/...` caches/history still run unless disabled, e.g.
 `PLANE_ALERT_ENABLE=false HISTORY_ENABLE=false`); point the URLs
 at real endpoints to merge live data.
+
+## Tests
+
+```sh
+python3 -m unittest discover tests      # or: python3 -m pytest tests
+```
+
+Most tests are unit/text checks and need only Python 3.11+ (two
+storage tests skip without `duckdb`). `tests/test_e2e_smoke.py`
+starts the real `globalmap/app.py` against a synthetic local feed
+(aircraft + airports) and drives the map in headless Chromium:
+drawing, clicks/drag, follow and search-follow, cluster badges,
+airports, trails vs METAR, playback and image export (~35 s). It
+needs Node 18+ with Playwright, and skips otherwise:
+
+```sh
+cd tests/e2e && npm install playwright && npx playwright install chromium
+```
+
+Nothing leaves the machine except Leaflet from unpkg (basemap
+tiles are blocked, detail-panel lookups stubbed). Offline, point
+`LEAFLET_DIR` at a local `leaflet/dist` folder.

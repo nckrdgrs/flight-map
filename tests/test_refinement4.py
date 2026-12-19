@@ -19,6 +19,13 @@ import xml.etree.ElementTree as ET
 ROOT = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "globalmap"))
 import app  # noqa: E402
+import config  # noqa: E402
+import airspace  # noqa: E402
+
+
+def _home(name):
+    """Module that owns a name a test swaps out and restores."""
+    return config if hasattr(config, name) else app
 
 HTML = (ROOT / "globalmap" / "index.html").read_text()
 README = (ROOT / "README.md").read_text()
@@ -44,7 +51,7 @@ def rec(hex_id="abc123", ts=BASE, lat=40.5, lon=-74.0, source="local",
 class Isolation(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self._saved = {k: getattr(app, k) for k in (
+        self._saved = {k: getattr(_home(k), k) for k in (
             "ALERT_TUNING_FILE", "_alert_tuning",
             "_alert_tuning_error", "INTERESTING_TUNING_FILE",
             "_interesting_tuning", "_interesting_tuning_error",
@@ -52,20 +59,20 @@ class Isolation(unittest.TestCase):
             "pg_store", "history", "INTERESTING_WEBHOOK",
             "COVERAGE_DEAD_SECTOR_ALERT_ENABLE",
             "_coverage_alert_last", "TRAIL_BACKFILL_ENABLE")}
-        app.ALERT_TUNING_FILE = os.path.join(
+        config.ALERT_TUNING_FILE = os.path.join(
             self.tmp.name, "alert-tuning.json")
-        app.INTERESTING_TUNING_FILE = os.path.join(
+        config.INTERESTING_TUNING_FILE = os.path.join(
             self.tmp.name, "interesting-tuning.json")
         app._alert_tuning = None
         app._interesting_tuning = None
-        app.RECEIVER_LAT, app.RECEIVER_LON = 40.0, -74.0
-        app.ALERT_WEBHOOK_URL = ""
+        config.RECEIVER_LAT, config.RECEIVER_LON = 40.0, -74.0
+        config.ALERT_WEBHOOK_URL = ""
         app.pg_store = None
-        app.INTERESTING_WEBHOOK = False
-        app.COVERAGE_DEAD_SECTOR_ALERT_ENABLE = False
+        config.INTERESTING_WEBHOOK = False
+        config.COVERAGE_DEAD_SECTOR_ALERT_ENABLE = False
         app._coverage_alert_last = 0.0
-        app.aircraft.clear()
-        app.trails.clear()
+        airspace.aircraft.clear()
+        airspace.trails.clear()
         app._prev_squawk.clear()
         app._interesting_last.clear()
         app._event_alert_last.clear()
@@ -76,9 +83,9 @@ class Isolation(unittest.TestCase):
 
     def tearDown(self):
         for k, v in self._saved.items():
-            setattr(app, k, v)
-        app.aircraft.clear()
-        app.trails.clear()
+            setattr(_home(k), k, v)
+        airspace.aircraft.clear()
+        airspace.trails.clear()
         app._interesting_last.clear()
         app.recent_alerts.clear()
         self.tmp.cleanup()
@@ -170,7 +177,7 @@ class DeadSectorAlertTest(Isolation):
 
     def test_opt_in_fires_once_then_cooldown(self):
         self.seed_dead()
-        app.COVERAGE_DEAD_SECTOR_ALERT_ENABLE = True
+        config.COVERAGE_DEAD_SECTOR_ALERT_ENABLE = True
         status = app.coverage_dead_sector_check(now=BASE)
         self.assertTrue(status["fired"], status)
         self.assertEqual(len(app.recent_alerts), 1)
@@ -188,7 +195,7 @@ class DeadSectorAlertTest(Isolation):
 
     def test_alert_tuning_rule_silences(self):
         self.seed_dead()
-        app.COVERAGE_DEAD_SECTOR_ALERT_ENABLE = True
+        config.COVERAGE_DEAD_SECTOR_ALERT_ENABLE = True
         tuning = app._default_tuning()
         tuning["rules"]["coverage"]["enabled"] = False
         app.save_alert_tuning(tuning)
@@ -235,14 +242,14 @@ class InterestingTuningTest(Isolation):
             with self.assertRaises(ValueError, msg=repr(bad)):
                 app.validate_interesting_tuning(bad)
         # Corrupt file: defaults + error, never a crash.
-        pathlib.Path(app.INTERESTING_TUNING_FILE).write_text("{bad")
+        pathlib.Path(config.INTERESTING_TUNING_FILE).write_text("{bad")
         app._interesting_tuning = None
         payload = app.interesting_tuning_payload()
         self.assertEqual(payload["effective"]["min_score"], 0.0)
         self.assertIn("ignored", payload["error"])
 
     def test_scoring_and_min_score_and_kind_toggle(self):
-        app.aircraft["abc123"] = rec(
+        airspace.aircraft["abc123"] = rec(
             ts=BASE, alt_baro=1000, gs=80, baro_rate=-5000)
         items = app.interesting_aircraft(now=BASE)["items"]
         self.assertEqual(len(items), 1)
@@ -271,10 +278,10 @@ class InterestingTuningTest(Isolation):
         self.assertEqual(items[0]["kinds"], ["rapid-descent"])
 
     def test_repeat_suppression_per_hex_kind(self):
-        app.INTERESTING_WEBHOOK = True
+        config.INTERESTING_WEBHOOK = True
         app.save_interesting_tuning({"repeat_suppression_s": 3600})
         r = rec(ts=BASE, alt_baro=1000, gs=80, baro_rate=-5000)
-        app.aircraft["abc123"] = r
+        airspace.aircraft["abc123"] = r
         out = app.interesting_aircraft(now=BASE)
         self.assertEqual(len(app.recent_alerts), 1)
         self.assertEqual(out["items"][0]["suppressed_kinds"], [])
@@ -338,12 +345,12 @@ class IconCoverageTest(Isolation):
 class TrailExportTest(Isolation):
     def setUp(self):
         super().setUp()
-        app.TRAIL_BACKFILL_ENABLE = False
+        config.TRAIL_BACKFILL_ENABLE = False
         # Own history points (with alt/gs) + in-memory point.
         self.hist.record(
             [rec("abc123", BASE - 600, 40.0, alt_baro=5000, gs=200)],
             now=BASE - 600)
-        app.trails["abc123"] = [[40.2, -74.0, BASE - 60]]
+        airspace.trails["abc123"] = [[40.2, -74.0, BASE - 60]]
 
     def test_csv_source_column_and_filename(self):
         filename, ctype, body = app.trail_export(

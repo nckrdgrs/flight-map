@@ -17,6 +17,7 @@ import unittest
 ROOT = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "globalmap"))
 import app  # noqa: E402
+import config  # noqa: E402
 
 HTML = (ROOT / "globalmap" / "index.html").read_text()
 BASE = 1700000000.0
@@ -25,13 +26,13 @@ BASE = 1700000000.0
 class CoverageRollupTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self._saved = (app.RECEIVER_LAT, app.RECEIVER_LON)
-        app.RECEIVER_LAT, app.RECEIVER_LON = 40.0, -74.0
+        self._saved = (config.RECEIVER_LAT, config.RECEIVER_LON)
+        config.RECEIVER_LAT, config.RECEIVER_LON = 40.0, -74.0
         self.hist = app.History(os.path.join(self.tmp.name, "h.db"))
         self.assertTrue(self.hist.enabled)
 
     def tearDown(self):
-        app.RECEIVER_LAT, app.RECEIVER_LON = self._saved
+        config.RECEIVER_LAT, config.RECEIVER_LON = self._saved
         self.tmp.cleanup()
 
     def insert_legacy(self, rows):
@@ -122,7 +123,7 @@ class CoverageRollupTest(unittest.TestCase):
         self.assertFalse(settings["history_open"])
         self.assertTrue(any("READSB_LAT" in r
                             for r in settings["required"]))
-        app.RECEIVER_LAT, app.RECEIVER_LON = None, None
+        config.RECEIVER_LAT, config.RECEIVER_LON = None, None
         settings = app.coverage_settings(self.hist)
         self.assertFalse(settings["available"])
         self.assertFalse(settings["receiver_position_set"])

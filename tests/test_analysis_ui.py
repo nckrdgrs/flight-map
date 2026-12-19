@@ -11,6 +11,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "globalmap"))
 import app  # noqa: E402
+import config  # noqa: E402
+import airspace  # noqa: E402
 
 HTML = (Path(__file__).parent.parent
         / "globalmap" / "index.html").read_text()
@@ -24,11 +26,11 @@ class IconCoverageSeenTypesTest(unittest.TestCase):
         self.hist = app.History(os.path.join(self.tmp.name, "h.db"))
         self.assertTrue(self.hist.enabled)
         app.history = self.hist
-        app.aircraft.clear()
+        airspace.aircraft.clear()
 
     def tearDown(self):
         app.history = None
-        app.aircraft.clear()
+        airspace.aircraft.clear()
         self.tmp.cleanup()
 
     def test_coverage_reads_seen_types_ledger(self):
@@ -65,7 +67,7 @@ class IconCoverageSeenTypesTest(unittest.TestCase):
 
     def test_analysis_items_carry_timestamps(self):
         now = time.time()
-        app.aircraft["abc123"] = {
+        airspace.aircraft["abc123"] = {
             "hex": "abc123", "lat": 40.1, "lon": -74.0,
             "alt_baro": 1000, "gs": 80, "flight": "TEST1",
             "t": "C172", "_source": "local", "_pos_time": now - 5,
@@ -74,17 +76,17 @@ class IconCoverageSeenTypesTest(unittest.TestCase):
             items = app.interesting_aircraft(now=now)["items"]
             self.assertTrue(items)
             self.assertEqual(items[0]["ts"], now - 5)
-            old_lat, old_lon = app.RECEIVER_LAT, app.RECEIVER_LON
-            app.RECEIVER_LAT, app.RECEIVER_LON = 40.0, -74.0
+            old_lat, old_lon = config.RECEIVER_LAT, config.RECEIVER_LON
+            config.RECEIVER_LAT, config.RECEIVER_LON = 40.0, -74.0
             try:
                 passes = app.overhead_passes(now=now)["passes"]
             finally:
-                app.RECEIVER_LAT, app.RECEIVER_LON = old_lat, old_lon
+                config.RECEIVER_LAT, config.RECEIVER_LON = old_lat, old_lon
             self.assertTrue(passes)
             self.assertEqual(passes[0]["ts"], now - 5)
             self.assertGreater(passes[0]["eta_ts"], now)
         finally:
-            app.aircraft.clear()
+            airspace.aircraft.clear()
 
 
 class AnalysisUiStaticTest(unittest.TestCase):
@@ -167,11 +169,11 @@ class IconCoverageAuditTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.hist = app.History(os.path.join(self.tmp.name, "h.db"))
         app.history = self.hist
-        app.aircraft.clear()
+        airspace.aircraft.clear()
 
     def tearDown(self):
         app.history = None
-        app.aircraft.clear()
+        airspace.aircraft.clear()
         self.tmp.cleanup()
 
     def seed_types(self, rows):
@@ -231,31 +233,31 @@ class IconCoverageAuditTest(unittest.TestCase):
         (icons / "myplane.svg").write_text("<svg/>")
         (icons / "icons.json").write_text(
             json.dumps({"QQQQ": "myplane"}))
-        old = app.CUSTOM_ICONS_DIR
-        app.CUSTOM_ICONS_DIR = str(icons)
+        old = config.CUSTOM_ICONS_DIR
+        config.CUSTOM_ICONS_DIR = str(icons)
         try:
             now = time.time()
             self.seed_types([("QQQQ", now, now, 5)])
             cov = self.hist.icon_coverage(days=7)
         finally:
-            app.CUSTOM_ICONS_DIR = old
+            config.CUSTOM_ICONS_DIR = old
         self.assertNotIn("QQQQ", [m["t"] for m in cov["fallback"]])
         self.assertGreaterEqual(cov["covered_count"], 1)
 
     def test_live_type_missing_or_nan_pos_time(self):
-        app.aircraft["def456"] = {"hex": "def456", "t": "NEW1",
+        airspace.aircraft["def456"] = {"hex": "def456", "t": "NEW1",
                                   "lat": 1, "lon": 2}
         cov = self.hist.icon_coverage(days=7)  # must not KeyError
         entry = [m for m in cov["fallback"] if m["t"] == "NEW1"][0]
         self.assertIsNone(entry["last_seen"])
-        app.aircraft["def456"]["_pos_time"] = float("nan")
+        airspace.aircraft["def456"]["_pos_time"] = float("nan")
         cov = self.hist.icon_coverage(days=7)
         json.dumps(cov, allow_nan=False)  # valid JSON for browser
 
     def test_pass_eta_anchored_at_position_time(self):
         now = time.time()
-        old_lat, old_lon = app.RECEIVER_LAT, app.RECEIVER_LON
-        app.RECEIVER_LAT, app.RECEIVER_LON = 40.0, -74.0
+        old_lat, old_lon = config.RECEIVER_LAT, config.RECEIVER_LON
+        config.RECEIVER_LAT, config.RECEIVER_LON = 40.0, -74.0
         base = {"hex": "abc123", "lat": 40.1, "lon": -74.0,
                 "alt_baro": 1000, "gs": 80, "flight": "T1",
                 "t": "C172", "_source": "local", "dbFlags": 1,
@@ -263,17 +265,17 @@ class IconCoverageAuditTest(unittest.TestCase):
         try:
             # ETA from the position is ~270 s; a 600 s-old
             # position has already passed closest approach.
-            app.aircraft["abc123"] = dict(base, _pos_time=now - 600)
+            airspace.aircraft["abc123"] = dict(base, _pos_time=now - 600)
             self.assertEqual(
                 app.overhead_passes(now=now)["passes"], [])
-            app.aircraft["abc123"] = dict(base, _pos_time=now - 60)
+            airspace.aircraft["abc123"] = dict(base, _pos_time=now - 60)
             passes = app.overhead_passes(now=now)["passes"]
             self.assertTrue(passes)
             self.assertAlmostEqual(passes[0]["eta_ts"] - now,
                                    passes[0]["eta_s"], delta=1.5)
             self.assertLess(passes[0]["eta_s"], 240)
         finally:
-            app.RECEIVER_LAT, app.RECEIVER_LON = old_lat, old_lon
+            config.RECEIVER_LAT, config.RECEIVER_LON = old_lat, old_lon
 
 
 class AnalysisFrontendBehaviourTest(unittest.TestCase):

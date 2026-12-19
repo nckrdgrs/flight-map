@@ -13,6 +13,8 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "globalmap"))
 import app  # noqa: E402
+import config  # noqa: E402
+import airspace  # noqa: E402
 
 HTML = (ROOT / "globalmap" / "index.html").read_text()
 BASE = 1700000000.0
@@ -21,20 +23,20 @@ BASE = 1700000000.0
 class WatchlistIsolation(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.old = (app.WATCHLIST_FILE, app._watchlists,
-                    app.ALERT_WATCHLIST, app._watchlist_load_failed)
-        app.WATCHLIST_FILE = os.path.join(self.tmp.name, "wl.json")
+        self.old = (config.WATCHLIST_FILE, app._watchlists,
+                    config.ALERT_WATCHLIST, app._watchlist_load_failed)
+        config.WATCHLIST_FILE = os.path.join(self.tmp.name, "wl.json")
         app._watchlists = None
         app._watchlist_load_failed = False
-        app.ALERT_WATCHLIST = set()
+        config.ALERT_WATCHLIST = set()
 
     def tearDown(self):
-        (app.WATCHLIST_FILE, app._watchlists,
-         app.ALERT_WATCHLIST, app._watchlist_load_failed) = self.old
+        (config.WATCHLIST_FILE, app._watchlists,
+         config.ALERT_WATCHLIST, app._watchlist_load_failed) = self.old
         self.tmp.cleanup()
 
     def write_file(self, data):
-        pathlib.Path(app.WATCHLIST_FILE).write_text(
+        pathlib.Path(config.WATCHLIST_FILE).write_text(
             data if isinstance(data, str) else json.dumps(data))
         app._watchlists = None
         app._watchlist_load_failed = False
@@ -82,11 +84,11 @@ class WatchlistAuditTest(WatchlistIsolation):
     def test_corrupt_file_backed_up_on_save(self):
         self.write_file("{not json")
         app.watchlist_add_entry("ABC123")
-        bak = pathlib.Path(app.WATCHLIST_FILE + ".bak")
+        bak = pathlib.Path(config.WATCHLIST_FILE + ".bak")
         self.assertTrue(bak.exists())
         self.assertEqual(bak.read_text(), "{not json")
         saved = json.loads(
-            pathlib.Path(app.WATCHLIST_FILE).read_text())
+            pathlib.Path(config.WATCHLIST_FILE).read_text())
         self.assertEqual(saved["version"], 2)
 
     def test_bogus_entries_rejected(self):
@@ -99,27 +101,27 @@ class WatchlistAuditTest(WatchlistIsolation):
             app.watchlist_remove_entry(None)
 
     def test_overhead_passes_strip_callsign(self):
-        old = (app.RECEIVER_LAT, app.RECEIVER_LON)
-        app.RECEIVER_LAT, app.RECEIVER_LON = 40.0, -74.0
+        old = (config.RECEIVER_LAT, config.RECEIVER_LON)
+        config.RECEIVER_LAT, config.RECEIVER_LON = 40.0, -74.0
         app.watchlist_add_entry("UAL123")
         now = time.time()
         rec = {"hex": "abc123", "lat": 40.1, "lon": -74.0,
                "flight": " UAL123 ", "r": "", "track": 180,
                "gs": 250, "alt_baro": 10000, "dbFlags": 0,
                "_pos_time": now}
-        with app.lock:
-            saved = dict(app.aircraft)
-            app.aircraft.clear()
-            app.aircraft["abc123"] = rec
+        with airspace.lock:
+            saved = dict(airspace.aircraft)
+            airspace.aircraft.clear()
+            airspace.aircraft["abc123"] = rec
         try:
             out = app.overhead_passes(now=now)
             self.assertEqual(
                 [p["hex"] for p in out["passes"]], ["abc123"])
         finally:
-            with app.lock:
-                app.aircraft.clear()
-                app.aircraft.update(saved)
-            app.RECEIVER_LAT, app.RECEIVER_LON = old
+            with airspace.lock:
+                airspace.aircraft.clear()
+                airspace.aircraft.update(saved)
+            config.RECEIVER_LAT, config.RECEIVER_LON = old
 
     def test_flagged_hexes_resolve_reg_entry(self):
         app.watchlist_add_entry("N12345")
@@ -143,13 +145,13 @@ class WatchlistAuditTest(WatchlistIsolation):
 class RollupAuditTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self._saved = (app.RECEIVER_LAT, app.RECEIVER_LON)
-        app.RECEIVER_LAT, app.RECEIVER_LON = 40.0, -74.0
+        self._saved = (config.RECEIVER_LAT, config.RECEIVER_LON)
+        config.RECEIVER_LAT, config.RECEIVER_LON = 40.0, -74.0
         self.hist = app.History(os.path.join(self.tmp.name, "h.db"))
         self.assertTrue(self.hist.enabled)
 
     def tearDown(self):
-        app.RECEIVER_LAT, app.RECEIVER_LON = self._saved
+        config.RECEIVER_LAT, config.RECEIVER_LON = self._saved
         self.tmp.cleanup()
 
     def insert(self, rows):

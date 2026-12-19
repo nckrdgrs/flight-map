@@ -18,7 +18,13 @@ from datetime import datetime, timezone
 ROOT = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "globalmap"))
 import app  # noqa: E402
+import config  # noqa: E402
 import storage  # noqa: E402
+
+
+def _home(name):
+    """Module that owns a name a test swaps out and restores."""
+    return config if hasattr(config, name) else app
 
 HTML = ((ROOT / "globalmap" / "index.html").read_text()
         + (ROOT / "globalmap" / "style.css").read_text())
@@ -52,17 +58,17 @@ class TuningIsolation(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self._saved = {
-            k: getattr(app, k) for k in (
+            k: getattr(_home(k), k) for k in (
                 "ALERT_TUNING_FILE", "_alert_tuning",
                 "_alert_tuning_error", "RECEIVER_LAT",
                 "RECEIVER_LON", "ALERT_WEBHOOK_URL", "pg_store",
                 "history", "_fences_cache", "geofence_tracker")}
-        app.ALERT_TUNING_FILE = os.path.join(
+        config.ALERT_TUNING_FILE = os.path.join(
             self.tmp.name, "alert-tuning.json")
         app._alert_tuning = None
         app._alert_tuning_error = ""
-        app.RECEIVER_LAT, app.RECEIVER_LON = 40.0, -74.0
-        app.ALERT_WEBHOOK_URL = ""
+        config.RECEIVER_LAT, config.RECEIVER_LON = 40.0, -74.0
+        config.ALERT_WEBHOOK_URL = ""
         app.pg_store = None
         app._alert_last.clear()
         app._event_alert_last.clear()
@@ -71,7 +77,7 @@ class TuningIsolation(unittest.TestCase):
 
     def tearDown(self):
         for k, v in self._saved.items():
-            setattr(app, k, v)
+            setattr(_home(k), k, v)
         app._alert_last.clear()
         app._event_alert_last.clear()
         app._interesting_last.clear()
@@ -192,9 +198,9 @@ class AlertTuningTest(TuningIsolation):
     def test_env_defaults_then_persisted_overrides(self):
         payload = app.alert_tuning_payload(now=BASE)
         self.assertEqual(payload["effective"]["radius_nm"],
-                         app.ALERT_RADIUS_NM)
+                         config.ALERT_RADIUS_NM)
         self.assertEqual(payload["effective"]["cooldown_s"],
-                         app.ALERT_COOLDOWN_S)
+                         config.ALERT_COOLDOWN_S)
         self.assertIsNone(payload["tuning"]["radius_nm"])
         app.save_alert_tuning(
             {"radius_nm": 25, "cooldown_s": 600,
@@ -217,11 +223,11 @@ class AlertTuningTest(TuningIsolation):
         self.assertFalse(app.alert_muted(
             "abc123", "watchlist", now=4102444801))
         on_disk = json.loads(pathlib.Path(
-            app.ALERT_TUNING_FILE).read_text())
+            config.ALERT_TUNING_FILE).read_text())
         self.assertEqual(on_disk["radius_nm"], 25)
         # reset = env defaults again (nulls follow .env)
         app.save_alert_tuning(app._default_tuning(), now=BASE)
-        self.assertEqual(app.alert_radius_nm(), app.ALERT_RADIUS_NM)
+        self.assertEqual(app.alert_radius_nm(), config.ALERT_RADIUS_NM)
         self.assertTrue(app.alert_rule_enabled("military"))
 
     def test_validation_and_corrupt_file(self):
@@ -240,11 +246,11 @@ class AlertTuningTest(TuningIsolation):
             {"mutes": [{"hex": "abc123", "expires_at": BASE - 1}]},
             now=BASE)
         self.assertEqual(out["mutes"], [])
-        pathlib.Path(app.ALERT_TUNING_FILE).write_text("{not json")
+        pathlib.Path(config.ALERT_TUNING_FILE).write_text("{not json")
         app._alert_tuning = None
         payload = app.alert_tuning_payload(now=BASE)
         self.assertEqual(payload["effective"]["radius_nm"],
-                         app.ALERT_RADIUS_NM)
+                         config.ALERT_RADIUS_NM)
         self.assertIn("ignored", payload["error"])
 
     def test_radius_rule_and_mute_gate_alerts(self):
@@ -428,7 +434,7 @@ class GeofencePolishTest(TuningIsolation):
         sent = []
         old_send = app.send_webhook
         app.send_webhook = lambda alert: sent.append(alert) or True
-        app.ALERT_WEBHOOK_URL = "https://example.invalid/hook"
+        config.ALERT_WEBHOOK_URL = "https://example.invalid/hook"
         # even muted/disabled tuning does not block the test
         app.save_alert_tuning(
             {"rules": {"geofence": {"enabled": False}}}, now=BASE)

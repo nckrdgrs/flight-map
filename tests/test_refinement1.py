@@ -9,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "globalmap"))
 import app  # noqa: E402
+import airspace  # noqa: E402
 import storage  # noqa: E402
 
 NOW = 1_800_000_000.0
@@ -341,7 +342,7 @@ class HandlerTest(unittest.TestCase):
         app._quest_breaker_reset()
         self.old_history = app.history
         self.old_cfg = app.storage_cfg
-        self.old_aircraft = dict(app.aircraft)
+        self.old_aircraft = dict(airspace.aircraft)
         app.storage_cfg = None
         self.tmp = tempfile.TemporaryDirectory()
         app.history = app.History(
@@ -350,8 +351,8 @@ class HandlerTest(unittest.TestCase):
     def tearDown(self):
         app.history = self.old_history
         app.storage_cfg = self.old_cfg
-        app.aircraft.clear()
-        app.aircraft.update(self.old_aircraft)
+        airspace.aircraft.clear()
+        airspace.aircraft.update(self.old_aircraft)
         self.tmp.cleanup()
 
     def handler(self):
@@ -364,8 +365,8 @@ class HandlerTest(unittest.TestCase):
 
     def test_search_endpoint_global(self):
         now = time.time()
-        app.aircraft.clear()
-        app.aircraft["abc123"] = rec("abc123", now, flight="UAL123")
+        airspace.aircraft.clear()
+        airspace.aircraft["abc123"] = rec("abc123", now, flight="UAL123")
         h = self.handler()
         h.route("/api/search", {"q": ["ual"]})
         obj, _code = h.sent[0]
