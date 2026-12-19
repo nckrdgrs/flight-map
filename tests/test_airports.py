@@ -11,6 +11,7 @@ import xml.etree.ElementTree as ET
 sys.path.insert(
     0, os.path.join(os.path.dirname(__file__), "..", "globalmap"))
 import app  # noqa: E402
+import config  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -118,11 +119,11 @@ class DBTests(unittest.TestCase):
         self.db = app.AirportDB(cache_file=self.cache, enabled=True)
         # Fixtures are ~1k rows; the production floor expects a
         # full ~70k-entry airports.csv (tested separately).
-        self._min_entries = app.AIRPORTS_MIN_ENTRIES
-        app.AIRPORTS_MIN_ENTRIES = 1000
+        self._min_entries = config.AIRPORTS_MIN_ENTRIES
+        config.AIRPORTS_MIN_ENTRIES = 1000
 
     def tearDown(self):
-        app.AIRPORTS_MIN_ENTRIES = self._min_entries
+        config.AIRPORTS_MIN_ENTRIES = self._min_entries
         self.tmp.cleanup()
 
     def test_refresh_writes_per_type_files_and_reloads(self):
@@ -377,12 +378,12 @@ class AuditRegressionTests(unittest.TestCase):
     def test_refresh_floor_and_shrink_guards(self):
         # Production floor: a 1001-entry "full" download on first
         # boot is truncated and must not be stamped fresh.
-        app.AIRPORTS_MIN_ENTRIES = self._min_entries
-        self.assertGreaterEqual(app.AIRPORTS_MIN_ENTRIES, 50000)
+        config.AIRPORTS_MIN_ENTRIES = self._min_entries
+        self.assertGreaterEqual(config.AIRPORTS_MIN_ENTRIES, 50000)
         self.assertFalse(self.db.refresh(
             fetcher=lambda url: big_csv()))
         self.assertEqual(self.db.status()["count"], 0)
-        app.AIRPORTS_MIN_ENTRIES = 1000
+        config.AIRPORTS_MIN_ENTRIES = 1000
         self.assertTrue(self.db.refresh(
             fetcher=lambda url: big_csv(2000)))
         # 40% total shrink refused, stale kept.

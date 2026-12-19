@@ -8,6 +8,8 @@ import unittest
 sys.path.insert(
     0, os.path.join(os.path.dirname(__file__), "..", "globalmap"))
 import app  # noqa: E402
+import config  # noqa: E402
+import airspace  # noqa: E402
 
 DB_CSV = """$ICAO,$Registration,$Operator,$Type,$ICAO Type,#CMPG,$Tag 1,$#Tag 2,$#Tag 3,Category,$#Link
 ABC123,N123,"Acme, Inc.",Boeing 737,B738,Civ,Taggy,,,"Dictator Alert",https://example.com/a
@@ -99,33 +101,33 @@ class DBTests(unittest.TestCase):
                "t": "B738", "lat": 40.0, "lon": -74.0,
                "alt_baro": 10000, "squawk": "1200", "dbFlags": 0,
                "_pos_time": now, "_source": "local"}
-        with app.lock:
-            saved = dict(app.aircraft)
-            app.aircraft.clear()
-            app.aircraft["abc123"] = rec
+        with airspace.lock:
+            saved = dict(airspace.aircraft)
+            airspace.aircraft.clear()
+            airspace.aircraft["abc123"] = rec
         try:
             snap = app.snapshot()
             self.assertEqual(snap["aircraft"][0]["pa"]["category"],
                              "Dictator Alert")
         finally:
-            with app.lock:
-                app.aircraft.clear()
-                app.aircraft.update(saved)
+            with airspace.lock:
+                airspace.aircraft.clear()
+                airspace.aircraft.update(saved)
         # Alert rule: opt-in + near receiver.
-        saved_lat, saved_lon = app.RECEIVER_LAT, app.RECEIVER_LON
-        saved_flag = app.PLANE_ALERT_ALERT_ENABLE
+        saved_lat, saved_lon = config.RECEIVER_LAT, config.RECEIVER_LON
+        saved_flag = config.PLANE_ALERT_ALERT_ENABLE
         try:
-            app.RECEIVER_LAT, app.RECEIVER_LON = 40.0, -74.0
-            app.PLANE_ALERT_ALERT_ENABLE = False
+            config.RECEIVER_LAT, config.RECEIVER_LON = 40.0, -74.0
+            config.PLANE_ALERT_ALERT_ENABLE = False
             self.assertNotIn("plane-alert",
                              [r for r, _ in app.alert_rules_for(rec)])
-            app.PLANE_ALERT_ALERT_ENABLE = True
+            config.PLANE_ALERT_ALERT_ENABLE = True
             rules = dict(app.alert_rules_for(rec))
             self.assertIn("plane-alert", rules)
             self.assertIn("Dictator Alert", rules["plane-alert"])
         finally:
-            app.RECEIVER_LAT, app.RECEIVER_LON = saved_lat, saved_lon
-            app.PLANE_ALERT_ALERT_ENABLE = saved_flag
+            config.RECEIVER_LAT, config.RECEIVER_LON = saved_lat, saved_lon
+            config.PLANE_ALERT_ALERT_ENABLE = saved_flag
 
 
 class Audit20261216Tests(unittest.TestCase):
@@ -190,16 +192,16 @@ class Audit20261216Tests(unittest.TestCase):
         db_path = pathlib.Path(self.tmp.name) / "plane-alert-db.csv"
         old = time.time() - 10 * 86400
         os.utime(db_path, (old, old))
-        saved = (app.PLANE_ALERT_PIA_ENABLE,
-                 app.PLANE_ALERT_IMAGES_ENABLE)
-        app.PLANE_ALERT_PIA_ENABLE = False
-        app.PLANE_ALERT_IMAGES_ENABLE = False
+        saved = (config.PLANE_ALERT_PIA_ENABLE,
+                 config.PLANE_ALERT_IMAGES_ENABLE)
+        config.PLANE_ALERT_PIA_ENABLE = False
+        config.PLANE_ALERT_IMAGES_ENABLE = False
         try:
             again = app.PlaneAlertDB(cache_dir=self.tmp.name,
                                      enabled=True, categories=set())
         finally:
-            (app.PLANE_ALERT_PIA_ENABLE,
-             app.PLANE_ALERT_IMAGES_ENABLE) = saved
+            (config.PLANE_ALERT_PIA_ENABLE,
+             config.PLANE_ALERT_IMAGES_ENABLE) = saved
         self.assertEqual(again.status()["count"], 3)  # no PIA row
         self.assertEqual(again.pia, 0)
         self.assertEqual(again.images, 0)

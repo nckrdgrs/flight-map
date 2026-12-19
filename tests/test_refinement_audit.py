@@ -10,6 +10,9 @@ import unittest
 ROOT = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "globalmap"))
 import app  # noqa: E402
+import net  # noqa: E402
+import merge  # noqa: E402
+import feeds  # noqa: E402
 
 HTML = (ROOT / "globalmap" / "index.html").read_text()
 README = (ROOT / "README.md").read_text()
@@ -173,11 +176,11 @@ class BackendAuditTest(unittest.TestCase):
     def test_normalize_rejects_unendpointable_hex_and_caps(self):
         now = NOW
         for hx in ("abc_123", "a.b", "=abc"):
-            self.assertEqual(list(app.normalize(
+            self.assertEqual(list(merge.normalize(
                 {"now": now, "aircraft": [
                     {"hex": hx, "lat": 40, "lon": -74}]},
                 "local", now)), [])
-        rec = list(app.normalize(
+        rec = list(merge.normalize(
             {"now": now, "aircraft": [
                 {"hex": "~abc123", "lat": 40, "lon": -74,
                  "t": "b738", "flight": "X" * 500}]},
@@ -252,7 +255,7 @@ class BackendAuditTest(unittest.TestCase):
             _time.sleep(0.1)
             return 42
         threads = [threading.Thread(
-            target=lambda: app.cached("audit-k", 60, producer))
+            target=lambda: net.cached("audit-k", 60, producer))
             for _ in range(3)]
         for t in threads:
             t.start()
@@ -301,9 +304,9 @@ class BackendAudit2Test(unittest.TestCase):
         line = ",".join(["MSG", "1", "1", "1", "abc_123"] +
                         [""] * 5 + ["X" * 100] + [""] * 6 +
                         ["9" * 100] + [""] * 4)
-        self.assertIsNone(app.parse_sbs(line))
+        self.assertIsNone(feeds.parse_sbs(line))
         line = line.replace("abc_123", "abc123")
-        hex_id, fields = app.parse_sbs(line)
+        hex_id, fields = feeds.parse_sbs(line)
         self.assertEqual(hex_id, "abc123")
         self.assertLessEqual(len(fields["flight"]), 16)
         self.assertLessEqual(len(fields["squawk"]), 16)

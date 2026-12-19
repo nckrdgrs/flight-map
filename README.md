@@ -1230,7 +1230,12 @@ docker-compose.yml      ultrafeeder + globalmap + questdb + postgis,
                         plus optional profile services (adsbhub,
                         uat978, airframes, piaware, fr24)
 .env.example            copy to .env and fill in
-globalmap/app.py        merger + API (stdlib, plus storage.py deps)
+globalmap/app.py        API server + everything not yet split out
+globalmap/config.py     all settings, read once from the environment
+globalmap/airspace.py   shared live state: aircraft, trails, lock
+globalmap/net.py        outbound HTTP + small TTL cache
+globalmap/merge.py      normalise + merge positions, expiry
+globalmap/feeds.py      position sources (pollers, ADSBHub stream)
 globalmap/storage.py    QuestDB/Parquet-DuckDB/PostGIS storage layers
 globalmap/index.html    Leaflet map (tiles/CDN loaded by the browser)
 globalmap/style.css     all map styling (linked from index.html)

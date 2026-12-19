@@ -6,6 +6,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "globalmap"))
 import app  # noqa: E402
+import config  # noqa: E402
+import airspace  # noqa: E402
+import net  # noqa: E402
+import merge  # noqa: E402
+import feeds  # noqa: E402
 
 
 class NormalizeTest(unittest.TestCase):
@@ -15,7 +20,7 @@ class NormalizeTest(unittest.TestCase):
              "lon": -74.0, "alt_baro": 10000, "seen_pos": 2.0},
             {"hex": "def456", "alt_baro": "ground"},  # no position
         ]}
-        rows = list(app.normalize(payload, "local", 1000.0))
+        rows = list(merge.normalize(payload, "local", 1000.0))
         self.assertEqual(len(rows), 1)
         hex_id, rec = rows[0]
         self.assertEqual(hex_id, "abc123")
@@ -25,13 +30,13 @@ class NormalizeTest(unittest.TestCase):
     def test_v2_payload_ms_timestamp(self):
         payload = {"now": 1000000000000, "ac": [  # ms epoch, v2 style
             {"hex": "abc123", "lat": 1.0, "lon": 2.0, "seen_pos": 5}]}
-        rows = list(app.normalize(payload, "adsbfi", 1000000000.0))
+        rows = list(merge.normalize(payload, "adsbfi", 1000000000.0))
         self.assertEqual(rows[0][1]["_pos_time"], 999999995.0)
 
 
 class MergeTest(unittest.TestCase):
     def setUp(self):
-        app.aircraft.clear()
+        airspace.aircraft.clear()
 
     def rec(self, source, pos_time, **kw):
         base = {"hex": "abc123", "lat": 1.0, "lon": 2.0,
@@ -40,23 +45,23 @@ class MergeTest(unittest.TestCase):
         return ("abc123", base)
 
     def test_freshest_wins(self):
-        app.merge([self.rec("adsbfi", 100, lat=1.0)])
-        app.merge([self.rec("local", 90, lat=9.0)])
-        self.assertEqual(app.aircraft["abc123"]["lat"], 1.0)
-        app.merge([self.rec("local", 110, lat=9.0)])
-        self.assertEqual(app.aircraft["abc123"]["lat"], 9.0)
+        merge.merge([self.rec("adsbfi", 100, lat=1.0)])
+        merge.merge([self.rec("local", 90, lat=9.0)])
+        self.assertEqual(airspace.aircraft["abc123"]["lat"], 1.0)
+        merge.merge([self.rec("local", 110, lat=9.0)])
+        self.assertEqual(airspace.aircraft["abc123"]["lat"], 9.0)
 
     def test_local_wins_ties_and_keeps_enrichment(self):
-        app.merge([self.rec("adsbfi", 100, r="N123UA", t="B738")])
-        app.merge([self.rec("local", 100.2)])
-        rec = app.aircraft["abc123"]
+        merge.merge([self.rec("adsbfi", 100, r="N123UA", t="B738")])
+        merge.merge([self.rec("local", 100.2)])
+        rec = airspace.aircraft["abc123"]
         self.assertEqual(rec["_source"], "local")
         self.assertEqual(rec["r"], "N123UA")
 
     def test_expire(self):
-        app.merge([self.rec("local", 100)])
-        self.assertEqual(app.expire(now=100 + app.EXPIRE_S + 1), 1)
-        self.assertEqual(len(app.aircraft), 0)
+        merge.merge([self.rec("local", 100)])
+        self.assertEqual(merge.expire(now=100 + config.EXPIRE_S + 1), 1)
+        self.assertEqual(len(airspace.aircraft), 0)
 
 
 class BboxTest(unittest.TestCase):
@@ -70,9 +75,9 @@ class BboxTest(unittest.TestCase):
 
 class SnapshotTest(unittest.TestCase):
     def test_snapshot_shape(self):
-        app.aircraft.clear()
+        airspace.aircraft.clear()
         now = time.time()
-        app.merge([("abc123", {"hex": "abc123", "lat": 1.0, "lon": 2.0,
+        merge.merge([("abc123", {"hex": "abc123", "lat": 1.0, "lon": 2.0,
                                 "_source": "local", "_pos_time": now})])
         snap = app.snapshot()
         self.assertEqual(snap["total"], 1)
@@ -80,13 +85,13 @@ class SnapshotTest(unittest.TestCase):
         self.assertNotIn("_pos_time", snap["aircraft"][0])
 
     def test_trails_snapshot_hex_filter(self):
-        app.trails.clear()
-        app.trails["abc123"] = [[1.0, 2.0, 100], [1.1, 2.1, 110]]
-        app.trails["def456"] = [[3.0, 4.0, 100], [3.1, 4.1, 110]]
+        airspace.trails.clear()
+        airspace.trails["abc123"] = [[1.0, 2.0, 100], [1.1, 2.1, 110]]
+        airspace.trails["def456"] = [[3.0, 4.0, 100], [3.1, 4.1, 110]]
         out = app.trails_snapshot(hex_id="ABC123")
         self.assertEqual(list(out["trails"]), ["abc123"])
         self.assertEqual(len(app.trails_snapshot()["trails"]), 2)
-        app.trails.clear()
+        airspace.trails.clear()
 
 
 if __name__ == "__main__":
@@ -98,7 +103,7 @@ class SbsTest(unittest.TestCase):
         line = ("MSG,3,1,1,ABC123,1,2026/12/14,23:00:00.000,"
                 "2026/12/14,23:00:00.000,,10000,250,90,40.7,-74.0,0,"
                 "1200,0,0,0,0")
-        hex_id, fields = app.parse_sbs(line)
+        hex_id, fields = feeds.parse_sbs(line)
         self.assertEqual(hex_id, "abc123")
         self.assertEqual(fields["lat"], 40.7)
         self.assertEqual(fields["alt_baro"], 10000)
@@ -106,33 +111,33 @@ class SbsTest(unittest.TestCase):
 
     def test_parse_callsign_and_ground(self):
         line = ("MSG,1,1,1,abc123,1,d,t,d,t,UAL123 ,,,,,,,,0,0,0,-1")
-        hex_id, fields = app.parse_sbs(line)
+        hex_id, fields = feeds.parse_sbs(line)
         self.assertEqual(fields["flight"], "UAL123")
         self.assertEqual(fields["alt_baro"], "ground")
 
     def test_parse_garbage(self):
-        self.assertIsNone(app.parse_sbs("hello"))
-        self.assertIsNone(app.parse_sbs("MSG,3,1"))
+        self.assertIsNone(feeds.parse_sbs("hello"))
+        self.assertIsNone(feeds.parse_sbs("MSG,3,1"))
 
     def test_partial_merge_pending_then_position(self):
-        app.aircraft.clear(); app.pending_fields.clear()
-        app.merge_partial("abc123", {"flight": "UAL123"}, "adsbhub", 100)
-        self.assertNotIn("abc123", app.aircraft)
-        app.merge_partial("abc123", {"lat": 1.0, "lon": 2.0}, "adsbhub", 101)
-        self.assertEqual(app.aircraft["abc123"]["flight"], "UAL123")
-        app.merge_partial("abc123", {"squawk": "7700"}, "adsbhub", 102)
-        self.assertEqual(app.aircraft["abc123"]["squawk"], "7700")
+        airspace.aircraft.clear(); airspace.pending_fields.clear()
+        merge.merge_partial("abc123", {"flight": "UAL123"}, "adsbhub", 100)
+        self.assertNotIn("abc123", airspace.aircraft)
+        merge.merge_partial("abc123", {"lat": 1.0, "lon": 2.0}, "adsbhub", 101)
+        self.assertEqual(airspace.aircraft["abc123"]["flight"], "UAL123")
+        merge.merge_partial("abc123", {"squawk": "7700"}, "adsbhub", 102)
+        self.assertEqual(airspace.aircraft["abc123"]["squawk"], "7700")
 
 
 class AlertTest(unittest.TestCase):
     def setUp(self):
         app.recent_alerts.clear()
         app._alert_last.clear()
-        self._lat, self._lon = app.RECEIVER_LAT, app.RECEIVER_LON
-        app.RECEIVER_LAT, app.RECEIVER_LON = 40.0, -74.0
+        self._lat, self._lon = config.RECEIVER_LAT, config.RECEIVER_LON
+        config.RECEIVER_LAT, config.RECEIVER_LON = 40.0, -74.0
 
     def tearDown(self):
-        app.RECEIVER_LAT, app.RECEIVER_LON = self._lat, self._lon
+        config.RECEIVER_LAT, config.RECEIVER_LON = self._lat, self._lon
 
     def rec(self, **kw):
         base = {"hex": "abc123", "flight": "UAL123", "lat": 40.1,
@@ -146,10 +151,10 @@ class AlertTest(unittest.TestCase):
         self.assertEqual(fired[0]["rule"], "emergency-7700")
         # within cooldown: deduped
         self.assertEqual(app.evaluate_alerts(
-            self.rec(squawk="7700"), now=1000 + app.ALERT_COOLDOWN_S - 1), [])
+            self.rec(squawk="7700"), now=1000 + config.ALERT_COOLDOWN_S - 1), [])
         # after cooldown: fires again
         self.assertEqual(len(app.evaluate_alerts(
-            self.rec(squawk="7700"), now=1000 + app.ALERT_COOLDOWN_S + 1)), 1)
+            self.rec(squawk="7700"), now=1000 + config.ALERT_COOLDOWN_S + 1)), 1)
 
     def test_military_only_near(self):
         near = app.evaluate_alerts(self.rec(dbFlags=1), now=2000)
@@ -158,13 +163,13 @@ class AlertTest(unittest.TestCase):
         self.assertEqual(app.evaluate_alerts(far, now=2000), [])
 
     def test_watchlist(self):
-        old = app.ALERT_WATCHLIST
-        app.ALERT_WATCHLIST = {"UAL123"}
+        old = config.ALERT_WATCHLIST
+        config.ALERT_WATCHLIST = {"UAL123"}
         try:
             fired = app.evaluate_alerts(self.rec(), now=3000)
             self.assertEqual([a["rule"] for a in fired], ["watchlist"])
         finally:
-            app.ALERT_WATCHLIST = old
+            config.ALERT_WATCHLIST = old
 
     def test_webhook_payloads(self):
         alert = {"ts": 0, "hex": "abc123", "flight": "UAL123",
@@ -178,12 +183,12 @@ class AlertTest(unittest.TestCase):
     def test_alerts_feature_on_without_webhook(self):
         # Alerts are recorded for the panel even with no webhook;
         # config must not gate the panel on webhook delivery.
-        old = app.ALERT_WEBHOOK_URL
-        app.ALERT_WEBHOOK_URL = ""
+        old = config.ALERT_WEBHOOK_URL
+        config.ALERT_WEBHOOK_URL = ""
         try:
-            features = app.config()["features"]
+            features = app.config_payload()["features"]
         finally:
-            app.ALERT_WEBHOOK_URL = old
+            config.ALERT_WEBHOOK_URL = old
         self.assertTrue(features["alerts"])
         self.assertFalse(features["alerts_webhook"])
 
@@ -249,17 +254,17 @@ class HistoryTest(unittest.TestCase):
     def test_snapshot_limit_keeps_military_and_emergency(self):
         import time as _t
         now = _t.time()
-        with app.lock:
-            saved = dict(app.aircraft)
-            app.aircraft.clear()
+        with airspace.lock:
+            saved = dict(airspace.aircraft)
+            airspace.aircraft.clear()
             for i in range(10):  # fresh civil traffic fills the limit
-                app.aircraft["civ%04d" % i] = {
+                airspace.aircraft["civ%04d" % i] = {
                     "hex": "civ%04d" % i, "lat": 40.0, "lon": -74.0,
                     "_pos_time": now, "_source": "adsbfi", "dbFlags": 0}
-            app.aircraft["mil0001"] = {
+            airspace.aircraft["mil0001"] = {
                 "hex": "mil0001", "lat": 40.0, "lon": -74.0,
                 "_pos_time": now - 30, "_source": "adsbfi", "dbFlags": 1}
-            app.aircraft["emg0001"] = {
+            airspace.aircraft["emg0001"] = {
                 "hex": "emg0001", "lat": 40.0, "lon": -74.0,
                 "_pos_time": now - 60, "_source": "adsbfi",
                 "dbFlags": 0, "squawk": "7700"}
@@ -270,8 +275,8 @@ class HistoryTest(unittest.TestCase):
             self.assertIn("emg0001", hexes)
             self.assertEqual(out["total"], 12)
         finally:
-            with app.lock:
-                app.aircraft.clear(); app.aircraft.update(saved)
+            with airspace.lock:
+                airspace.aircraft.clear(); airspace.aircraft.update(saved)
 
     def test_bbox_normalizes_past_antimeridian(self):
         bbox = app.parse_bbox({"bbox": ["-10,150,10,210"]})
@@ -330,9 +335,9 @@ class EnrichmentTest(unittest.TestCase):
 
     def test_cache(self):
         calls = []
-        app._cache.clear()
-        v1 = app.cached("k", 60, lambda: calls.append(1) or 42)
-        v2 = app.cached("k", 60, lambda: calls.append(1) or 43)
+        net._cache.clear()
+        v1 = net.cached("k", 60, lambda: calls.append(1) or 42)
+        v2 = net.cached("k", 60, lambda: calls.append(1) or 43)
         self.assertEqual((v1, v2, len(calls)), (42, 42, 1))
 
 
@@ -349,11 +354,11 @@ class StatsTest(unittest.TestCase):
 
     def test_point_url(self):
         self.assertEqual(
-            app.build_point_url("https://api.adsb.lol", 40.7, -74.0, 250),
+            feeds.build_point_url("https://api.adsb.lol", 40.7, -74.0, 250),
             "https://api.adsb.lol/v2/point/40.7/-74.0/250")
 
     def test_priority_order(self):
-        p = app.PRIORITY
+        p = merge.PRIORITY
         self.assertGreater(p["local"], p["adsbhub"])
         self.assertGreater(p["adsbhub"], p["flyitaly"])
         self.assertGreater(p["flyitaly"], p["adsblol"])
@@ -745,14 +750,14 @@ class PhotoImageHttpTest(unittest.TestCase):
 
     def test_route_callsign_is_url_quoted_upstream(self):
         seen = []
-        orig = app.fetch_json
-        app.fetch_json = lambda url, headers=None, timeout=20: (
+        orig = net.fetch_json
+        net.fetch_json = lambda url, headers=None, timeout=20: (
             seen.append(url) or {"response": {}})
-        app._cache.pop("route:UAL123?ADMIN=1", None)
+        net._cache.pop("route:UAL123?ADMIN=1", None)
         try:
             status, _, _ = self._get("/api/route/UAL123%3fadmin%3d1")
         finally:
-            app.fetch_json = orig
+            net.fetch_json = orig
         self.assertEqual(status, 404)
         self.assertEqual(
             seen, ["https://api.adsbdb.com/v0/callsign/UAL123%3FADMIN%3D1"])
@@ -765,8 +770,8 @@ class MalformedUpstreamTest(unittest.TestCase):
     fresher local positions with a future timestamp."""
 
     def setUp(self):
-        app.aircraft.clear(); app.trails.clear()
-        app.pending_fields.clear(); app._alert_last.clear()
+        airspace.aircraft.clear(); airspace.trails.clear()
+        airspace.pending_fields.clear(); app._alert_last.clear()
         app.recent_alerts.clear()
 
     def test_bad_positions_rejected_bad_fields_dropped(self):
@@ -782,14 +787,14 @@ class MalformedUpstreamTest(unittest.TestCase):
              "alt_baro": float("inf"), "track": float("nan"),
              "gs": -5, "squawk": 7700, "dbFlags": 1.0},
         ]}
-        rows = list(app.normalize(payload, "adsbfi", now))
+        rows = list(merge.normalize(payload, "adsbfi", now))
         self.assertEqual([h for h, _ in rows], ["abc123"])
         rec = rows[0][1]
         for dropped in ("flight", "t", "alt_baro", "track", "gs"):
             self.assertNotIn(dropped, rec)
         self.assertEqual(rec["squawk"], "7700")
         self.assertEqual(rec["dbFlags"], 1)
-        app.merge(rows)
+        merge.merge(rows)
         # snapshot must be strict JSON (browser JSON.parse rejects NaN)
         json.dumps(app.snapshot(), allow_nan=False)
         self.assertTrue(math.isfinite(rec["_pos_time"]))
@@ -797,44 +802,44 @@ class MalformedUpstreamTest(unittest.TestCase):
     def test_future_and_stale_timestamps(self):
         # envelope an hour ahead: clamped to receipt, so a fresher
         # local position a few seconds later still wins
-        rows = list(app.normalize(
+        rows = list(merge.normalize(
             {"now": 4600.0, "aircraft": [
                 {"hex": "abc123", "lat": 1.0, "lon": 2.0}]},
             "adsbfi", 1000.0))
         self.assertEqual(rows[0][1]["_pos_time"], 1000.0)
-        app.merge(rows)
-        app.merge(list(app.normalize(
+        merge.merge(rows)
+        merge.merge(list(merge.normalize(
             {"now": 1005.0, "aircraft": [
                 {"hex": "abc123", "lat": 9.0, "lon": 9.0}]},
             "local", 1005.0)))
-        self.assertEqual(app.aircraft["abc123"]["lat"], 9.0)
+        self.assertEqual(airspace.aircraft["abc123"]["lat"], 9.0)
         # already-expired position: dropped, no stale alert/trail
-        stale = list(app.normalize(
+        stale = list(merge.normalize(
             {"now": 1000.0, "aircraft": [
                 {"hex": "def456", "lat": 1.0, "lon": 2.0,
-                 "seen_pos": app.EXPIRE_S + 60, "squawk": "7700"}]},
+                 "seen_pos": config.EXPIRE_S + 60, "squawk": "7700"}]},
             "adsbfi", 1000.0))
         self.assertEqual(stale, [])
 
     def test_sbs_nonfinite_fields_do_not_crash(self):
         line = ("MSG,3,1,1,ABC123,1,d,t,d,t,,inf,250,90,nan,inf,0,"
                 "1200,0,0,0,0")
-        hex_id, fields = app.parse_sbs(line)
+        hex_id, fields = feeds.parse_sbs(line)
         self.assertEqual(hex_id, "abc123")
         for absent in ("alt_baro", "lat", "lon"):
             self.assertNotIn(absent, fields)
         # partial with an invalid position is stored as a partial,
         # then expires instead of leaking in pending_fields forever
-        app.merge_partial("abc123", {"lat": float("nan"), "lon": 0.0,
+        merge.merge_partial("abc123", {"lat": float("nan"), "lon": 0.0,
                                      "flight": "UAL123"}, "adsbhub", 100)
-        self.assertNotIn("abc123", app.aircraft)
-        self.assertIn("abc123", app.pending_fields)
-        app.expire(now=100 + app.EXPIRE_S + 1)
-        self.assertEqual(app.pending_fields, {})
+        self.assertNotIn("abc123", airspace.aircraft)
+        self.assertIn("abc123", airspace.pending_fields)
+        merge.expire(now=100 + config.EXPIRE_S + 1)
+        self.assertEqual(airspace.pending_fields, {})
 
     def test_alert_cooldown_entries_expire(self):
         app._alert_last[("abc123", "emergency-7700")] = 1000.0
-        app.expire(now=1000.0 + app.ALERT_COOLDOWN_S)
+        merge.expire(now=1000.0 + config.ALERT_COOLDOWN_S)
         self.assertEqual(app._alert_last, {})
 
     def test_dict_flight_cannot_crash_alerts_or_history(self):

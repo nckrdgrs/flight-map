@@ -25,6 +25,12 @@ custom per-type SVG icons, OurAirports airport layer,
 Airframes datalink lookup,
 SDR-Enthusiasts plane-alert-db interesting-aircraft list,
 receiver stats. Serves Leaflet map at / and JSON under /api/.
+
+Being split into modules (each says what it owns in its docstring):
+config (settings), airspace (shared live state), net (HTTP + cache),
+merge (normalise/merge/expire), feeds (position sources). Other
+modules read moved names through their owner (config.X,
+airspace.aircraft), so tests replace them there.
 """
 import csv
 import gzip
@@ -34,18 +40,22 @@ import json
 import math
 import os
 import re
-import socket
 import sqlite3
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import zlib
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+
+import config
+import airspace
+import net
+import merge
+import feeds
 
 try:
     import storage as _storage
@@ -53,616 +63,8 @@ except Exception:  # storage layer optional; SQLite path remains
     _storage = None
 
 
-def _env_bool(name, default=False):
-    v = os.environ.get(name)
-    if v is None or v == "":
-        return default
-    return v.strip().lower() in ("1", "true", "yes", "on")
-
-
-def _env_float(name, default):
-    try:
-        value = float(os.environ.get(name, "") or default)
-    except ValueError:
-        return float(default)
-    # nan/inf in .env would silently disable expiry, polling, TTLs, ...
-    return value if math.isfinite(value) else float(default)
-
-
-PORT = int(os.environ.get("GLOBALMAP_PORT", "8081"))
-LOCAL_URL = os.environ.get("LOCAL_AIRCRAFT_URL",
-                           "http://ultrafeeder/data/aircraft.json")
-LOCAL_POLL_S = _env_float("LOCAL_POLL_S", 2)
-STATS_URL = os.environ.get("ULTRAFEEDER_STATS_URL",
-                           "http://ultrafeeder/data/stats.json")
-ADSBFI_URL = os.environ.get("ADSBFI_SNAPSHOT_URL",
-                            "https://opendata.adsb.fi/api/v2/snapshot")
-ADSBFI_POLL_S = _env_float("ADSBFI_POLL_S", 30)
-FIA_KEY = os.environ.get("FIA_API_KEY", "").strip()
-# Explicit FIA_URL wins; otherwise the query is centred on the
-# receiver (READSB_LAT/LON) at the feeder API's maximum radius.
-# A lat/0/lon/0 centre is open ocean in the Gulf of Guinea and
-# returns ~nothing.
-FIA_URL = os.environ.get("FIA_URL", "").strip()
-FIA_DIST_KM = 1000  # feeder API access allows up to 1000 km
-FIA_POLL_S = _env_float("FIA_POLL_S", 30)
-EXPIRE_S = _env_float("EXPIRE_S", 90)
-USER_AGENT = "flight-map-merger/2.0 (personal feeder map; +https://github.com/)"
-
-def _receiver():
-    try:
-        lat = float(os.environ.get("READSB_LAT", "") or "nan")
-        lon = float(os.environ.get("READSB_LON", "") or "nan")
-    except ValueError:
-        return None, None
-    if not math.isfinite(lat) or not math.isfinite(lon) \
-            or abs(lat) > 90 or abs(lon) > 180 \
-            or (lat == 0.0 and lon == 0.0):
-        return None, None
-    return lat, lon
-
-
-RECEIVER_LAT, RECEIVER_LON = _receiver()
-VIEWPORT_RADIUS_NM = int(_env_float("VIEWPORT_RADIUS_NM", 250))
-
-ADSBHUB_ENABLE = _env_bool("ADSBHUB_ENABLE")
-ADSBHUB_HOST = os.environ.get("ADSBHUB_HOST", "data.adsbhub.org")
-ADSBHUB_PORT = int(_env_float("ADSBHUB_PORT", 5002))
-
-ADSB_LOL_ENABLE = _env_bool("ADSB_LOL_ENABLE")
-ADSB_LOL_KEY = os.environ.get("ADSB_LOL_API_KEY", "").strip()
-# No-key adsb.lol is 500 req/day/IP: 180 s poll = 480/day. With a
-# feeder key (7200/day) 60 s is fine. Explicit env wins.
-ADSB_LOL_POLL_S = _env_float("ADSB_LOL_POLL_S", 60 if ADSB_LOL_KEY else 180)
-# Trail backfill on aircraft select: merge own history with the
-# adsb.lol stored trace (metered /1/trace/full/{hex}; feeder key
-# via ADSB_LOL_API_KEY raises quota). Cached per hex.
-TRAIL_BACKFILL_ENABLE = _env_bool("TRAIL_BACKFILL_ENABLE", True)
-TRAIL_BACKFILL_HOURS = min(72.0, max(1.0, _env_float(
-    "TRAIL_BACKFILL_HOURS", 24)))
-TRAIL_BACKFILL_CACHE_S = max(30.0, _env_float(
-    "TRAIL_BACKFILL_CACHE_S", 300))
-TRAIL_BACKFILL_MAX_POINTS = int(min(10000, max(100, _env_float(
-    "TRAIL_BACKFILL_MAX_POINTS", 3000))))
-AIRPLANES_ENABLE = _env_bool("AIRPLANES_LIVE_ENABLE")
-AIRPLANES_POLL_S = _env_float("AIRPLANES_POLL_S", 60)
-
-ALERT_WEBHOOK_URL = os.environ.get("ALERT_WEBHOOK_URL", "").strip()
-ALERT_FORMAT = os.environ.get("ALERT_FORMAT", "generic").strip().lower()
-ALERT_RADIUS_NM = _env_float("ALERT_RADIUS_NM", 100)
-ALERT_COOLDOWN_S = _env_float("ALERT_COOLDOWN_S", 1800)
-ALERT_WATCHLIST = {w.strip().upper() for w in
-                   os.environ.get("ALERT_WATCHLIST", "").split(",") if w.strip()}
-
-HISTORY_ENABLE = _env_bool("HISTORY_ENABLE", True)
-HISTORY_DB = os.environ.get("HISTORY_DB", "/data/history.db")
-# Military and all other aircraft are recorded/retained separately:
-# military at full rate for longer, everything else sparser/shorter.
-HISTORY_MILITARY_ENABLE = _env_bool("HISTORY_MILITARY_ENABLE", True)
-HISTORY_MILITARY_INTERVAL_S = _env_float("HISTORY_MILITARY_INTERVAL_S", 10)
-HISTORY_MILITARY_RETENTION_DAYS = _env_float(
-    "HISTORY_MILITARY_RETENTION_DAYS", 90)
-HISTORY_OTHER_ENABLE = _env_bool("HISTORY_OTHER_ENABLE", True)
-HISTORY_OTHER_INTERVAL_S = _env_float("HISTORY_OTHER_INTERVAL_S", 60)
-HISTORY_OTHER_RETENTION_DAYS = _env_float(
-    "HISTORY_OTHER_RETENTION_DAYS", 7)
-
-METAR_ENABLE = _env_bool("METAR_ENABLE", True)
-
-# OurAirports airport locations (public-domain nightly CSV; see
-# README). Parsed once server-side into per-type JSON cache files
-# under /data/airports/ so map pans are bbox queries against an
-# in-memory grid, never a 12 MB CSV download/parse in the browser
-# or per request. AIRPORTS_CACHE_FILE names the legacy single-file
-# cache; its directory holds the airports/ cache directory.
-AIRPORTS_ENABLE = _env_bool("AIRPORTS_ENABLE", True)
-AIRPORTS_URL = (os.environ.get("AIRPORTS_URL", "").strip() or
-                "https://davidmegginson.github.io/"
-                "ourairports-data/airports.csv")
-AIRPORTS_CACHE_FILE = os.environ.get(
-    "AIRPORTS_CACHE_FILE", "/data/airports.json")
-AIRPORTS_REFRESH_H = max(1.0, _env_float("AIRPORTS_REFRESH_H", 24))
-# A full OurAirports airports.csv keeps ~70k large/medium/small
-# airports, heliports and seaplane bases. A refresh parsing far
-# fewer is a truncated/partial download, not a real dataset:
-# refuse it rather than stamp it fresh for a day (first boot has
-# no stale cache for the shrink guard to compare against).
-AIRPORTS_MIN_ENTRIES = 50000
-
-# Local Planespotters thumbnail cache under the /data volume.
-# Planespotters terms: responses cacheable up to 24 h, photographer
-# credit + photo-page link must stay with the image (popup keeps both).
-PHOTO_CACHE_ENABLE = _env_bool("PHOTO_CACHE_ENABLE", True)
-PHOTO_CACHE_DIR = os.environ.get("PHOTO_CACHE_DIR", "/data/photos")
-PHOTO_CACHE_TTL_H = _env_float("PHOTO_CACHE_TTL_H", 24)
-PHOTO_CACHE_MAX_MB = _env_float("PHOTO_CACHE_MAX_MB", 512)
-PHOTO_MAX_BYTES = 2 * 1024 * 1024
-# User icon overrides (SVG) live here; bundled pack ships in
-# assets/iconpack/ as fallback source.
-CUSTOM_ICONS_DIR = os.environ.get("CUSTOM_ICONS_DIR", "/data/icons")
-AIRFRAMES_KEY = os.environ.get("AIRFRAMES_API_KEY", "").strip()
-CARTO_API_KEY = os.environ.get("CARTO_API_KEY", "").strip()
-AIRFRAMES_BASE = os.environ.get("AIRFRAMES_API_BASE",
-                                "https://api.airframes.io/v1").rstrip("/")
-
-# Extra local receivers (second site/dongle): semicolon-separated
-# "name|aircraft.json URL|lat|lon" entries; lat/lon optional (needed
-# for that receiver's rings/coverage). Off unless set.
-def _extra_receivers():
-    out = []
-    seen_names = set()
-    for entry in os.environ.get("EXTRA_RECEIVERS", "").split(";"):
-        parts = [x.strip() for x in entry.split("|")]
-        if len(parts) < 2 or not parts[0] or not parts[1]:
-            continue
-        lat = lon = None
-        if len(parts) >= 4:
-            try:
-                lat, lon = float(parts[2]), float(parts[3])
-                if not (math.isfinite(lat) and math.isfinite(lon)
-                        and abs(lat) <= 90 and abs(lon) <= 180) \
-                        or (lat == 0 and lon == 0):
-                    lat = lon = None
-            except ValueError:
-                lat = lon = None
-        name = re.sub(r"[^A-Za-z0-9_-]", "-", parts[0])[:32]
-        # A name colliding with a builtin source (or another extra)
-        # makes two pollers fight over source_status/coverage.
-        if name in ("local", "adsbhub", "flyitaly", "adsblol",
-                        "airplanes", "adsbfi") or name in seen_names:
-            continue
-        seen_names.add(name)
-        out.append({"name": name, "url": parts[1], "lat": lat, "lon": lon})
-    return out
-
-
-EXTRA_RECEIVERS = _extra_receivers()
-EXTRA_RECEIVER_POLL_S = _env_float("EXTRA_RECEIVER_POLL_S", 2)
-
-# Interesting-aircraft detector + overhead-pass pre-alerts. Detection
-# always runs for the panel; webhook delivery is opt-in.
-INTERESTING_ENABLE = _env_bool("INTERESTING_ENABLE", True)
-INTERESTING_WEBHOOK = _env_bool("INTERESTING_WEBHOOK")
-# Detector tuning edited in the UI (sensitivity thresholds, kind
-# toggles, min score, repeat-suppression window) persists
-# server-side here -- the detector + webhook run with no browser
-# open, so localStorage would not do. Null fields in the file mean
-# "env/default" (see interesting_tuning_payload).
-INTERESTING_TUNING_FILE = os.environ.get(
-    "INTERESTING_TUNING_FILE", "/data/interesting-tuning.json")
-INTERESTING_MIN_SCORE = min(100.0, max(0.0, _env_float(
-    "INTERESTING_MIN_SCORE", 0)))
-# Repeat-suppression window per hex+kind for detector webhooks.
-# 0/unset = fall back to the interesting alert cooldown (alert
-# tuning / ALERT_COOLDOWN_S), the pre-bundle-4 behaviour.
-INTERESTING_REPEAT_SUPPRESSION_S = max(0.0, _env_float(
-    "INTERESTING_REPEAT_SUPPRESSION_S", 0))
-# Coverage dead-sector alert (item 13): opt-in webhook when a
-# bearing sector that heard far traffic in the previous period
-# goes quiet in the current one. Default off; the alert-tuning
-# "coverage" rule toggle/cooldown can silence/retime it, but the
-# env opt-in is required (tuning never enables a webhook).
-COVERAGE_DEAD_SECTOR_ALERT_ENABLE = _env_bool(
-    "COVERAGE_DEAD_SECTOR_ALERT_ENABLE")
-COVERAGE_DEAD_SECTOR_DAYS = min(90.0, max(1.0, _env_float(
-    "COVERAGE_DEAD_SECTOR_DAYS", 7)))
-COVERAGE_DEAD_SECTOR_COOLDOWN_S = max(0.0, _env_float(
-    "COVERAGE_DEAD_SECTOR_COOLDOWN_S", 86400))
-COVERAGE_CHECK_INTERVAL_H = min(168.0, max(0.25, _env_float(
-    "COVERAGE_CHECK_INTERVAL_H", 6)))
-PASS_ALERT_ENABLE = _env_bool("PASS_ALERT_ENABLE")
-PASS_ALERT_ETA_MIN = _env_float("PASS_ALERT_ETA_MIN", 10)
-PASS_ALERT_RADIUS_NM = _env_float("PASS_ALERT_RADIUS_NM", 25)
-
-# Watchlist entries added in the UI persist here (env entries seed it
-# and stay read-only in the UI).
-WATCHLIST_FILE = os.environ.get("WATCHLIST_FILE", "/data/watchlist.json")
-# Alert tuning edited in the UI (radius / cooldowns / rule toggles /
-# mutes) persists here, server-side, so the webhook engine honours
-# it with no browser open. Env values above remain the defaults
-# wherever the file leaves a field unset (null).
-ALERT_TUNING_FILE = os.environ.get("ALERT_TUNING_FILE",
-                                   "/data/alert-tuning.json")
-
-# History compaction: civil positions older than the raw retention are
-# folded into hourly rollups (kept far longer) instead of vanishing.
-HISTORY_COMPACT_ENABLE = _env_bool("HISTORY_COMPACT_ENABLE", True)
-HISTORY_ROLLUP_RETENTION_DAYS = _env_float(
-    "HISTORY_ROLLUP_RETENTION_DAYS", 365)
-# Scheduled history DB backups (sqlite online backup API).
-HISTORY_BACKUP_ENABLE = _env_bool("HISTORY_BACKUP_ENABLE", True)
-HISTORY_BACKUP_DIR = os.environ.get("HISTORY_BACKUP_DIR", "/data/backups")
-HISTORY_BACKUP_INTERVAL_H = _env_float("HISTORY_BACKUP_INTERVAL_H", 24)
-HISTORY_BACKUP_KEEP = int(_env_float("HISTORY_BACKUP_KEEP", 7))
-# First-seen / rare-visitor window.
-VISITOR_RARE_DAYS = _env_float("VISITOR_RARE_DAYS", 30)
-
-# SDR-Enthusiasts plane-alert-db: community list of interesting
-# aircraft (ODbL 1.0; see README). One CSV fetch a day from GitHub,
-# cached under /data; on by default, PLANE_ALERT_ENABLE=false stops
-# both the fetch and all matching. Webhook alerts for listed
-# aircraft are separate opt-in (PLANE_ALERT_ALERT_ENABLE).
-PLANE_ALERT_ENABLE = _env_bool("PLANE_ALERT_ENABLE", True)
-PLANE_ALERT_BASE = ("https://raw.githubusercontent.com/"
-                    "sdr-enthusiasts/plane-alert-db/main/")
-PLANE_ALERT_URL = (os.environ.get("PLANE_ALERT_URL", "").strip()
-                   or PLANE_ALERT_BASE + "plane-alert-db.csv")
-PLANE_ALERT_IMAGES_ENABLE = _env_bool("PLANE_ALERT_IMAGES_ENABLE", True)
-PLANE_ALERT_IMAGES_URL = (os.environ.get(
-    "PLANE_ALERT_IMAGES_URL", "").strip()
-    or PLANE_ALERT_BASE + "plane_images.csv")
-PLANE_ALERT_PIA_ENABLE = _env_bool("PLANE_ALERT_PIA_ENABLE", True)
-PLANE_ALERT_PIA_URL = (os.environ.get(
-    "PLANE_ALERT_PIA_URL", "").strip()
-    or PLANE_ALERT_BASE + "plane-alert-pia.csv")
-PLANE_ALERT_REFRESH_H = max(1.0, _env_float("PLANE_ALERT_REFRESH_H", 24))
-PLANE_ALERT_CATEGORIES = {c.strip().lower() for c in
-                          os.environ.get("PLANE_ALERT_CATEGORIES", "")
-                          .split(",") if c.strip()}
-PLANE_ALERT_ALERT_ENABLE = _env_bool("PLANE_ALERT_ALERT_ENABLE")
-PLANE_ALERT_CACHE_DIR = os.environ.get("PLANE_ALERT_CACHE_DIR",
-                                       "/data/plane-alert")
-# Wikipedia lead-image fallback when Planespotters + plane-alert
-# images both miss. Type/operator article image, not the airframe.
-WIKIPEDIA_IMAGE_ENABLE = _env_bool("WIKIPEDIA_IMAGE_ENABLE", True)
-WIKIPEDIA_IMAGE_CACHE_DIR = os.environ.get(
-    "WIKIPEDIA_IMAGE_CACHE_DIR", "/data/wikipedia-images")
-WIKIPEDIA_IMAGE_TTL_DAYS = _env_float("WIKIPEDIA_IMAGE_TTL_DAYS", 30)
-
-START_TIME = time.time()
-
-# Higher wins when two sources report equally fresh positions.
-PRIORITY = {"local": 6, "adsbhub": 5, "flyitaly": 4, "adsblol": 3,
-            "airplanes": 3, "adsbfi": 1}
-
-
-def priority_of(source):
-    # Extra local receivers rank with the primary local receiver.
-    if source in PRIORITY:
-        return PRIORITY[source]
-    return 6 if any(r["name"] == source for r in EXTRA_RECEIVERS) else 0
-
-
-def receivers_list():
-    out = [{"name": "local", "lat": RECEIVER_LAT, "lon": RECEIVER_LON,
-            "primary": True}]
-    for r in EXTRA_RECEIVERS:
-        out.append({"name": r["name"], "lat": r["lat"], "lon": r["lon"],
-                    "primary": False})
-    return out
-KEEP = ("hex", "flight", "r", "t", "lat", "lon", "alt_baro", "alt_geom",
-        "gs", "track", "baro_rate", "squawk", "category", "dbFlags")
-
-lock = threading.Lock()
-aircraft = {}          # hex -> record (with _pos_time, _source)
-pending_fields = {}    # hex -> (ts, partial fields awaiting a position)
-trails = {}            # hex -> [[lat, lon, ts], ...]
-source_status = {}     # name -> {ok, count, error, at}
 recent_alerts = deque(maxlen=100)
 _alert_last = {}       # (hex, rule) -> ts
-
-
-# ---------------------------------------------------------------- fetch
-def _gunzip_bounded(raw, max_bytes):
-    """gzip-decompress with an output cap: a small compressed body
-    must not expand without bound in the 1G container."""
-    out = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(
-        raw, max_bytes + 1)
-    if len(out) > max_bytes:
-        raise ValueError("response too large")
-    return out
-
-
-def fetch_json(url, headers=None, timeout=20,
-               max_bytes=64 * 1024 * 1024):
-    req = urllib.request.Request(url, headers={
-        "User-Agent": USER_AGENT,
-        "Accept-Encoding": "gzip",
-        **(headers or {}),
-    })
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read(max_bytes + 1)
-        if len(raw) > max_bytes:
-            raise ValueError("response too large")
-        if resp.headers.get("Content-Encoding") == "gzip" \
-                or raw[:2] == b"\x1f\x8b":
-            # adsb.lol trace responses are gzip JSON; do not rely
-            # solely on the header being present.
-            raw = _gunzip_bounded(raw, max_bytes)
-    return json.loads(raw.decode("utf-8"))
-
-
-def fetch_text(url, timeout=30, max_bytes=16 * 1024 * 1024):
-    req = urllib.request.Request(url, headers={
-        "User-Agent": USER_AGENT, "Accept-Encoding": "gzip"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read(max_bytes + 1)
-        if len(raw) > max_bytes:
-            raise ValueError("response too large")
-        if resp.headers.get("Content-Encoding") == "gzip":
-            raw = _gunzip_bounded(raw, max_bytes)
-    return raw.decode("utf-8-sig", "replace")
-
-
-_cache = {}
-_cache_lock = threading.Lock()
-
-
-_cache_inflight = {}
-
-
-def cached(key, ttl, producer):
-    now = time.time()
-    while True:
-        with _cache_lock:
-            hit = _cache.get(key)
-            if hit and hit[0] > now:
-                return hit[1]
-            if hit:
-                del _cache[key]
-            event = _cache_inflight.get(key)
-            if event is None:
-                event = threading.Event()
-                _cache_inflight[key] = event
-                break
-        event.wait()  # coalesce concurrent same-key producers
-    try:
-        value = producer()
-    except Exception:
-        with _cache_lock:
-            if _cache_inflight.get(key) is event:
-                del _cache_inflight[key]
-        event.set()
-        raise
-    with _cache_lock:
-        # Keys can be caller-chosen (route/aircraft-info lookups):
-        # bound the cache so unique keys cannot grow it forever.
-        if len(_cache) >= 4096:
-            for k in [k for k, (exp, _) in _cache.items() if exp <= now]:
-                del _cache[k]
-            while len(_cache) >= 4096:
-                _cache.pop(next(iter(_cache)))
-        _cache[key] = (now + ttl, value)
-        if _cache_inflight.get(key) is event:
-            del _cache_inflight[key]
-    event.set()
-    return value
-
-
-# ---------------------------------------------------------------- merge
-def _finite_number(value):
-    return isinstance(value, (int, float)) \
-        and not isinstance(value, bool) and math.isfinite(value)
-
-
-def _valid_lat_lon(lat, lon):
-    return _finite_number(lat) and _finite_number(lon) \
-        and abs(lat) <= 90 and abs(lon) <= 180
-
-
-def _clean_fields(row):
-    """KEEP fields from an upstream row, with types the rest of the
-    app (alerts, SQLite history, JSON snapshot, frontend) can rely
-    on. Upstream payloads are not trusted to be well-typed: a dict
-    `flight` used to crash alert evaluation and every history batch,
-    and NaN/Infinity numbers produced invalid JSON that stopped the
-    browser updating aircraft at all."""
-    rec = {}
-    for key in KEEP:
-        if key not in row or key in ("hex", "lat", "lon"):
-            continue
-        value = row[key]
-        if key in ("flight", "r", "t", "category"):
-            if isinstance(value, str):
-                # Cap upstream string lengths; type designators
-                # are uppercase (b738/B738 split sightings).
-                rec[key] = value.strip()[:16]
-                if key == "t":
-                    rec[key] = rec[key].upper()
-        elif key == "squawk":
-            if isinstance(value, str):
-                rec[key] = value.strip()[:16]
-            elif isinstance(value, int) and not isinstance(value, bool):
-                rec[key] = str(value).zfill(4)
-        elif key == "alt_baro":
-            if value == "ground" or _finite_number(value):
-                rec[key] = value
-        elif key == "dbFlags":
-            if _finite_number(value):
-                rec[key] = int(value)
-        elif _finite_number(value):  # alt_geom, gs, track, baro_rate
-            rec[key] = value
-    if "track" in rec:
-        rec["track"] %= 360
-    if rec.get("gs", 0) < 0:
-        del rec["gs"]
-    return rec
-
-
-def payload_now(payload, fallback):
-    """Envelope timestamp in epoch seconds. v2 APIs use ms, readsb uses s."""
-    now = payload.get("now")
-    if _finite_number(now) and now > 0:
-        return now / 1000.0 if now > 1e11 else float(now)
-    return fallback
-
-
-def normalize(payload, source, received_at):
-    """Yield (hex, record) from a readsb aircraft.json or v2 ac payload."""
-    rows = payload.get("aircraft")
-    if rows is None:
-        rows = payload.get("ac") or []
-    now = payload_now(payload, received_at)
-    expire_s = EXPIRE_S if _finite_number(EXPIRE_S) and EXPIRE_S > 0 else 90
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        hex_id = row.get("hex")
-        if not isinstance(hex_id, str):
-            continue
-        hex_id = hex_id.strip().lower()
-        # readsb uses a "~" prefix for non-ICAO addresses; keep
-        # those. Only forms the endpoints accept (~?[0-9a-z-]{1,16}):
-        # abc_123/a.b used to reach the map but 400 on trail/detail.
-        if not re.fullmatch(r"~?[0-9a-z-]{1,16}", hex_id):
-            continue
-        lat, lon = row.get("lat"), row.get("lon")
-        if not _valid_lat_lon(lat, lon):
-            continue
-        seen_pos = row.get("seen_pos")
-        pos_time = now - seen_pos if _finite_number(seen_pos) else now
-        if pos_time < received_at - expire_s:
-            continue  # already expired: would only fire stale alerts
-        if pos_time > received_at + max(60.0, expire_s):
-            # Upstream clock far ahead (or negative seen_pos): clamping
-            # stops one source's future timestamps from outranking
-            # fresher local positions for the whole skew duration.
-            pos_time = received_at
-        rec = _clean_fields(row)
-        rec.update(hex=hex_id, lat=lat, lon=lon,
-                   _pos_time=pos_time, _source=source)
-        if isinstance(row.get("type"), str):
-            rec["_pos_type"] = row["type"].strip().lower()[:24]
-        yield hex_id, rec
-
-
-# Fields that change during a flight. When a winning record omits
-# one, the previous value is carried forward only while it is
-# recent: an unbounded carry kept e.g. a cleared 7700 squawk, or a
-# stale speed/altitude, from another source alive indefinitely.
-VOLATILE_FIELDS = ("alt_baro", "alt_geom", "gs", "track", "baro_rate",
-                   "squawk")
-VOLATILE_CARRY_S = _env_float("VOLATILE_CARRY_S", 60)
-
-
-def _stamp_fields(rec, keys, ts):
-    """Record when each volatile field in `keys` was last reported."""
-    ft = dict(rec.get("_ft") or {})
-    for k in keys:
-        if k in VOLATILE_FIELDS:
-            ft[k] = ts
-    rec["_ft"] = ft
-
-
-def _carry_forward(rec, old):
-    """Fill fields the new record lacks from the old one; volatile
-    fields only while their last report is within VOLATILE_CARRY_S."""
-    old_ft = old.get("_ft") or {}
-    ft = rec["_ft"]
-    for k, v in old.items():
-        if k in rec:
-            continue
-        if k in VOLATILE_FIELDS:
-            reported = old_ft.get(k, old.get("_pos_time", 0))
-            if rec["_pos_time"] - reported > VOLATILE_CARRY_S:
-                continue
-            ft[k] = reported
-        rec[k] = v
-
-
-def _record_trail(rec):
-    pts = trails.setdefault(rec["hex"], [])
-    if not pts or rec["_pos_time"] - pts[-1][2] >= 5:
-        pts.append([rec["lat"], rec["lon"], rec["_pos_time"]])
-        del pts[:-200]
-
-
-def merge(records):
-    """Merge normalized records; freshest position wins, priority breaks ties."""
-    changed = 0
-    accepted = []
-    with lock:
-        for hex_id, rec in records:
-            old = aircraft.get(hex_id)
-            if old is None or rec["_pos_time"] > old["_pos_time"] + 0.5 or (
-                    abs(rec["_pos_time"] - old["_pos_time"]) <= 0.5
-                    and priority_of(rec["_source"]) > priority_of(old["_source"])):
-                _stamp_fields(rec, list(rec), rec["_pos_time"])
-                pend = pending_fields.pop(hex_id, None)
-                if pend:
-                    for k, v in pend[1].items():
-                        if k not in rec:
-                            rec[k] = v
-                            if k in VOLATILE_FIELDS:
-                                rec["_ft"][k] = pend[0]
-                if old:
-                    _carry_forward(rec, old)
-                aircraft[hex_id] = rec
-                _record_trail(rec)
-                accepted.append(rec)
-                changed += 1
-            else:
-                # Loser still contributes enrichment the winner lacks.
-                for k in ("flight", "r", "t", "squawk", "category",
-                          "dbFlags"):
-                    if k in rec and k not in old:
-                        old[k] = rec[k]
-    for rec in accepted:
-        evaluate_alerts(rec)
-    return changed
-
-
-def merge_partial(hex_id, fields, source, ts):
-    """SBS partial-field update (callsign/velocity/squawk without position)."""
-    if not isinstance(hex_id, str) or not hex_id.strip():
-        return 0
-    hex_id = hex_id.strip().lower()
-    cleaned = _clean_fields(fields)
-    lat, lon = fields.get("lat"), fields.get("lon")
-    if _valid_lat_lon(lat, lon):
-        rec = dict(cleaned)
-        rec.update(hex=hex_id, lat=lat, lon=lon,
-                    _pos_time=ts, _source=source)
-        return merge([(hex_id, rec)])
-    with lock:
-        old = aircraft.get(hex_id)
-        if old is not None:
-            old.update(cleaned)
-            _stamp_fields(old, cleaned, ts)
-            rec = dict(old)
-        else:
-            # Timestamped so expire() can drop partials for aircraft
-            # that never report a position (previously leaked forever).
-            _, pend = pending_fields.get(hex_id, (ts, {}))
-            pend.update(cleaned)
-            pending_fields[hex_id] = (ts, pend)
-            rec = None
-    if rec is not None:
-        evaluate_alerts(rec)
-    return 0
-
-
-def expire(now=None):
-    now = time.time() if now is None else now
-    with lock:
-        stale = [h for h, r in aircraft.items()
-                 if now - r["_pos_time"] > EXPIRE_S]
-        for h in stale:
-            del aircraft[h]
-            trails.pop(h, None)
-            pending_fields.pop(h, None)
-        # Partials/alert-cooldowns for hexes with no live aircraft
-        # must expire too, or both dicts grow for the process lifetime.
-        for h in [h for h, (ts, _) in pending_fields.items()
-                  if now - ts > EXPIRE_S]:
-            del pending_fields[h]
-        for key in [k for k, ts in _alert_last.items()
-                    if now - ts >= alert_cooldown_s(k[1])]:
-            del _alert_last[key]
-        # Interesting-detector state for hexes no longer tracked
-        # would otherwise accumulate every hex ever seen.
-        for h in [h for h in _prev_squawk if h not in aircraft]:
-            del _prev_squawk[h]
-        for key in [k for k, ts in _interesting_last.items()
-                    if now - ts >= max(alert_cooldown_s("interesting"),
-                                       alert_cooldown_s("overhead-pass"),
-                                       interesting_suppression_s())]:
-            del _interesting_last[key]
-        for key in [k for k, ts in _event_alert_last.items()
-                    if now - ts >= (alert_cooldown_s(
-                        k[1], explicit_only=True) or 0)]:
-            del _event_alert_last[key]
-    return len(stale)
 
 
 # ---------------------------------------------------------------- geo
@@ -697,7 +99,7 @@ def destination(lat, lon, bearing, dist_nm):
 
 def closest_approach(lat, lon, track, gs_kt, rlat, rlon):
     """(closest_nm, eta_s) for straight-line motion, or (None, None)."""
-    if not (_finite_number(track) and _finite_number(gs_kt) and gs_kt > 10):
+    if not (merge._finite_number(track) and merge._finite_number(gs_kt) and gs_kt > 10):
         return None, None
     dist = haversine_nm(lat, lon, rlat, rlon)
     brg = bearing_deg(lat, lon, rlat, rlon)
@@ -838,7 +240,7 @@ class AirportDB:
         self.enabled = enabled
         # cache_file is the legacy single-file cache path; the
         # per-type cache lives in an airports/ directory beside it.
-        self.cache_file = cache_file or AIRPORTS_CACHE_FILE
+        self.cache_file = cache_file or config.AIRPORTS_CACHE_FILE
         self.cache_dir = os.path.join(
             os.path.dirname(os.path.abspath(self.cache_file)),
             "airports")
@@ -846,7 +248,7 @@ class AirportDB:
         self.type_files = {t: os.path.join(self.cache_dir,
                                            t + ".json")
                            for t in AIRPORT_TYPES}
-        self.url = url or AIRPORTS_URL
+        self.url = url or config.AIRPORTS_URL
         self._lock = threading.Lock()
         # Serializes refresh() so two writers cannot interleave
         # per-type files from different generations under one meta.
@@ -1228,11 +630,11 @@ class AirportDB:
 
     def _refresh_locked(self, fetcher=None):
         fetcher = fetcher or (
-            lambda url: fetch_text(url, timeout=60,
+            lambda url: net.fetch_text(url, timeout=60,
                                    max_bytes=32 * 1024 * 1024))
         try:
             entries = parse_airports_csv(fetcher(self.url))
-            if len(entries) < AIRPORTS_MIN_ENTRIES:
+            if len(entries) < config.AIRPORTS_MIN_ENTRIES:
                 raise ValueError(
                     "airports.csv parsed only %d entries "
                     "(expected ~70k; truncated download?)"
@@ -1352,7 +754,7 @@ def airports_refresher():
             if airports_db is not None and airports_db.enabled:
                 age = (time.time() - airports_db.updated_at
                        if airports_db.updated_at else None)
-                if age is None or age >= AIRPORTS_REFRESH_H * 3600:
+                if age is None or age >= config.AIRPORTS_REFRESH_H * 3600:
                     ok = airports_db.refresh()
                     print("airports refresh %s (%d entries)%s"
                           % ("ok" if ok else "failed",
@@ -1462,8 +864,8 @@ class PlaneAlertDB:
 
     def __init__(self, cache_dir=None, enabled=True, categories=None):
         self.enabled = enabled
-        self.cache_dir = cache_dir or PLANE_ALERT_CACHE_DIR
-        self.categories = (PLANE_ALERT_CATEGORIES if categories is None
+        self.cache_dir = cache_dir or config.PLANE_ALERT_CACHE_DIR
+        self.categories = (config.PLANE_ALERT_CATEGORIES if categories is None
                            else categories)
         self._lock = threading.Lock()
         self.entries = {}
@@ -1479,11 +881,11 @@ class PlaneAlertDB:
         return {k: os.path.join(self.cache_dir, f) for k, f in self.FILES}
 
     def _urls(self):
-        urls = {"db": PLANE_ALERT_URL}
-        if PLANE_ALERT_PIA_ENABLE:
-            urls["pia"] = PLANE_ALERT_PIA_URL
-        if PLANE_ALERT_IMAGES_ENABLE:
-            urls["images"] = PLANE_ALERT_IMAGES_URL
+        urls = {"db": config.PLANE_ALERT_URL}
+        if config.PLANE_ALERT_PIA_ENABLE:
+            urls["pia"] = config.PLANE_ALERT_PIA_URL
+        if config.PLANE_ALERT_IMAGES_ENABLE:
+            urls["images"] = config.PLANE_ALERT_IMAGES_URL
         return urls
 
     def _apply(self, texts, updated_at):
@@ -1571,7 +973,7 @@ class PlaneAlertDB:
         to their cached copy and the error is noted."""
         if not self.enabled:
             return False
-        fetcher = fetcher or fetch_text
+        fetcher = fetcher or net.fetch_text
         urls = self._urls()
         texts, fetched_ok, partial = {}, set(), []
         try:
@@ -1661,11 +1063,11 @@ class PlaneAlertDB:
             "count": count,
             "categories": categories,
             "updated_at": updated,
-            "source": PLANE_ALERT_URL,
+            "source": config.PLANE_ALERT_URL,
             "error": error,
             "images": images,
             "pia": pia,
-            "alert_enable": PLANE_ALERT_ALERT_ENABLE,
+            "alert_enable": config.PLANE_ALERT_ALERT_ENABLE,
             "categories_filter": sorted(self.categories),
             "attribution": ("Plane-Alert data: SDR-Enthusiasts "
                             "plane-alert-db (ODbL 1.0)"),
@@ -1687,7 +1089,7 @@ def plane_alert_refresher():
             if plane_alert is not None and plane_alert.enabled:
                 age = (time.time() - plane_alert.updated_at
                        if plane_alert.updated_at else None)
-                if age is None or age >= PLANE_ALERT_REFRESH_H * 3600:
+                if age is None or age >= config.PLANE_ALERT_REFRESH_H * 3600:
                     ok = plane_alert.refresh()
                     print("plane-alert-db refresh %s (%d entries)%s"
                           % ("ok" if ok else "failed",
@@ -1812,7 +1214,7 @@ def _load_watchlists():
             # Bounded read: 50 lists x 1000 entries is well under
             # this; a multi-MB file is corrupt/hostile, not a
             # watchlist, and must not be loaded whole.
-            with open(WATCHLIST_FILE, "rb") as fh:
+            with open(config.WATCHLIST_FILE, "rb") as fh:
                 raw = fh.read(4 * 1024 * 1024 + 1)
             if len(raw) > 4 * 1024 * 1024:
                 raise ValueError("watchlist file too large")
@@ -1861,7 +1263,7 @@ def _hex_alias(entry):
 
 
 def watchlist_all():
-    entries = ALERT_WATCHLIST | watchlist_enabled_entries()
+    entries = config.ALERT_WATCHLIST | watchlist_enabled_entries()
     return entries | {a for a in (_hex_alias(e) for e in entries)
                       if a}
 
@@ -1880,7 +1282,7 @@ def watchlist_payload():
             "env_list": {"id": "env", "name": "Server env",
                          "enabled": True, "builtin": True,
                          "default": False,
-                         "entries": sorted(ALERT_WATCHLIST)},
+                         "entries": sorted(config.ALERT_WATCHLIST)},
         }
 
 
@@ -1895,26 +1297,26 @@ def watchlist_save():
                            "enabled": l["enabled"],
                            "entries": sorted(l["entries"])}
                           for l in state["lists"]]}
-        parent = os.path.dirname(os.path.abspath(WATCHLIST_FILE))
+        parent = os.path.dirname(os.path.abspath(config.WATCHLIST_FILE))
         os.makedirs(parent, exist_ok=True)
         global _watchlist_load_failed
         if _watchlist_load_failed:
             # Preserve the unparseable original beside the new
             # file instead of silently destroying it on save.
             try:
-                if os.path.exists(WATCHLIST_FILE):
-                    os.replace(WATCHLIST_FILE,
-                               WATCHLIST_FILE + ".bak")
+                if os.path.exists(config.WATCHLIST_FILE):
+                    os.replace(config.WATCHLIST_FILE,
+                               config.WATCHLIST_FILE + ".bak")
             except OSError:
                 pass
             _watchlist_load_failed = False
-        tmp = "%s.tmp-%d" % (WATCHLIST_FILE, threading.get_ident())
+        tmp = "%s.tmp-%d" % (config.WATCHLIST_FILE, threading.get_ident())
         try:
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump(data, fh)
                 fh.flush()
                 os.fsync(fh.fileno())
-            os.replace(tmp, WATCHLIST_FILE)
+            os.replace(tmp, config.WATCHLIST_FILE)
         except Exception:
             try:
                 os.remove(tmp)
@@ -2107,7 +1509,7 @@ def alert_rule_category(rule):
 def _tuning_number(value, lo, hi, field):
     if value is None:
         return None
-    if isinstance(value, bool) or not _finite_number(value):
+    if isinstance(value, bool) or not merge._finite_number(value):
         raise ValueError("%s must be a number or null" % field)
     if not lo <= float(value) <= hi:
         raise ValueError("%s must be between %s and %s"
@@ -2191,7 +1593,7 @@ def validate_alert_tuning(data, now=None):
         if not hex_id and not rule:
             raise ValueError("a mute needs a hex, a rule, or both")
         expires = mute.get("expires_at")
-        if expires is not None and not _finite_number(expires):
+        if expires is not None and not merge._finite_number(expires):
             raise ValueError("mute expires_at must be epoch seconds")
         if expires is not None and expires <= now:
             continue            # expired mutes prune on save/load
@@ -2200,7 +1602,7 @@ def validate_alert_tuning(data, now=None):
             "hex": hex_id or None, "rule": rule or None,
             "expires_at": float(expires) if expires else None,
             "created_at": float(created)
-            if _finite_number(created) else now})
+            if merge._finite_number(created) else now})
     return out
 
 
@@ -2210,7 +1612,7 @@ def _alert_tuning_state():
         with _alert_tuning_lock:
             if _alert_tuning is None:
                 try:
-                    with open(ALERT_TUNING_FILE,
+                    with open(config.ALERT_TUNING_FILE,
                               encoding="utf-8") as fh:
                         _alert_tuning = validate_alert_tuning(
                             json.load(fh))
@@ -2234,13 +1636,13 @@ def save_alert_tuning(data, now=None):
     global _alert_tuning, _alert_tuning_error
     cleaned = validate_alert_tuning(data, now=now)
     with _alert_tuning_lock:
-        parent = os.path.dirname(os.path.abspath(ALERT_TUNING_FILE))
+        parent = os.path.dirname(os.path.abspath(config.ALERT_TUNING_FILE))
         os.makedirs(parent, exist_ok=True)
-        tmp = "%s.tmp-%d" % (ALERT_TUNING_FILE, threading.get_ident())
+        tmp = "%s.tmp-%d" % (config.ALERT_TUNING_FILE, threading.get_ident())
         try:
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump(cleaned, fh, indent=1, sort_keys=True)
-            os.replace(tmp, ALERT_TUNING_FILE)
+            os.replace(tmp, config.ALERT_TUNING_FILE)
         except Exception:
             try:
                 os.remove(tmp)
@@ -2254,7 +1656,7 @@ def save_alert_tuning(data, now=None):
 
 def alert_radius_nm():
     value = _alert_tuning_state()["radius_nm"]
-    return ALERT_RADIUS_NM if value is None else value
+    return config.ALERT_RADIUS_NM if value is None else value
 
 
 def alert_cooldown_s(rule=None, explicit_only=False):
@@ -2270,18 +1672,18 @@ def alert_cooldown_s(rule=None, explicit_only=False):
             return override
     if explicit_only:
         return None
-    return ALERT_COOLDOWN_S if state["cooldown_s"] is None \
+    return config.ALERT_COOLDOWN_S if state["cooldown_s"] is None \
         else state["cooldown_s"]
 
 
 def pass_radius_nm():
     value = _alert_tuning_state()["pass_radius_nm"]
-    return PASS_ALERT_RADIUS_NM if value is None else value
+    return config.PASS_ALERT_RADIUS_NM if value is None else value
 
 
 def pass_eta_min():
     value = _alert_tuning_state()["pass_eta_min"]
-    return PASS_ALERT_ETA_MIN if value is None else value
+    return config.PASS_ALERT_ETA_MIN if value is None else value
 
 
 def alert_rule_enabled(rule):
@@ -2331,12 +1733,12 @@ def alert_tuning_payload(now=None):
             "pass_eta_min": pass_eta_min(),
             "rule_cooldown_s": {
                 r: alert_cooldown_s(r) for r in ALERT_RULES}},
-        "env_defaults": {"radius_nm": ALERT_RADIUS_NM,
-                         "cooldown_s": ALERT_COOLDOWN_S,
-                         "pass_radius_nm": PASS_ALERT_RADIUS_NM,
-                         "pass_eta_min": PASS_ALERT_ETA_MIN},
+        "env_defaults": {"radius_nm": config.ALERT_RADIUS_NM,
+                         "cooldown_s": config.ALERT_COOLDOWN_S,
+                         "pass_radius_nm": config.PASS_ALERT_RADIUS_NM,
+                         "pass_eta_min": config.PASS_ALERT_ETA_MIN},
         "rules": list(ALERT_RULES),
-        "webhook_configured": bool(ALERT_WEBHOOK_URL),
+        "webhook_configured": bool(config.ALERT_WEBHOOK_URL),
         "error": _alert_tuning_error or None,
     }
 
@@ -2354,12 +1756,12 @@ def alert_rules_for(rec):
         out.append(("emergency-%s" % squawk,
                     "%s squawking %s" % (label, squawk)))
     dist = None
-    if RECEIVER_LAT is not None and _valid_lat_lon(
+    if config.RECEIVER_LAT is not None and merge._valid_lat_lon(
             rec.get("lat"), rec.get("lon")):
-        dist = haversine_nm(RECEIVER_LAT, RECEIVER_LON, rec["lat"], rec["lon"])
+        dist = haversine_nm(config.RECEIVER_LAT, config.RECEIVER_LON, rec["lat"], rec["lon"])
     near = dist is not None and dist <= alert_radius_nm()
     if near and alert_rule_enabled("military") \
-            and _finite_number(rec.get("dbFlags")) and int(rec["dbFlags"]) & 1:
+            and merge._finite_number(rec.get("dbFlags")) and int(rec["dbFlags"]) & 1:
         out.append(("military",
                     "Military %s (%s) %.0f nm away" % (label, rec.get("t", "?"), dist)))
     reg_key = reg.strip().upper() if isinstance(reg, str) else ""
@@ -2369,7 +1771,7 @@ def alert_rules_for(rec):
                  or (reg_key and reg_key in watch)):
         out.append(("watchlist",
                     "Watchlist %s %.0f nm away" % (label, dist)))
-    if near and PLANE_ALERT_ALERT_ENABLE \
+    if near and config.PLANE_ALERT_ALERT_ENABLE \
             and alert_rule_enabled("plane-alert"):
         pa = plane_alert_lookup(rec["hex"])
         if pa:
@@ -2457,14 +1859,14 @@ def send_webhook(alert):
     when no webhook is configured or delivery failed. Callers
     that fire-and-forget ignore it; the geofence test button
     reports it. Never logs the webhook URL (it is a secret)."""
-    if not ALERT_WEBHOOK_URL:
+    if not config.ALERT_WEBHOOK_URL:
         return False
     try:
-        body = json.dumps(build_webhook_payload(ALERT_FORMAT, alert)).encode()
+        body = json.dumps(build_webhook_payload(config.ALERT_FORMAT, alert)).encode()
         req = urllib.request.Request(
-            ALERT_WEBHOOK_URL, data=body,
+            config.ALERT_WEBHOOK_URL, data=body,
             headers={"Content-Type": "application/json",
-                     "User-Agent": USER_AGENT})
+                     "User-Agent": config.USER_AGENT})
         urllib.request.urlopen(req, timeout=10).read()
         return True
     except Exception:
@@ -2480,7 +1882,7 @@ def evaluate_alerts(rec, now=None):
         if alert_muted(rec["hex"], rule, now=now):
             continue
         key = (rec["hex"], rule)
-        with lock:
+        with airspace.lock:
             if key in _alert_last and now - _alert_last[key] \
                     < alert_cooldown_s(rule):
                 continue
@@ -2491,7 +1893,7 @@ def evaluate_alerts(rec, now=None):
                      "lat": rec.get("lat"), "lon": rec.get("lon")}
             recent_alerts.appendleft(alert)
         fired.append(alert)
-        if ALERT_WEBHOOK_URL:
+        if config.ALERT_WEBHOOK_URL:
             threading.Thread(target=send_webhook, args=(alert,),
                              daemon=True).start()
     return fired
@@ -2499,7 +1901,7 @@ def evaluate_alerts(rec, now=None):
 
 # ---------------------------------------------------------------- history
 def _iso_ts(epoch):
-    if not _finite_number(epoch) or not epoch:
+    if not merge._finite_number(epoch) or not epoch:
         return ""
     return time.strftime("%Y-%m-%dT%H:%M:%SZ",
                          time.gmtime(epoch))
@@ -2515,12 +1917,12 @@ def icon_coverage_settings(hist=None):
     enabled = bool(hist is not None and hist.enabled)
     return {
         "available": enabled,
-        "history_enable": HISTORY_ENABLE,
+        "history_enable": config.HISTORY_ENABLE,
         "history_open": enabled,
         "history_error": (hist.error if hist is not None
                           else "history not started"),
-        "history_military_enable": HISTORY_MILITARY_ENABLE,
-        "history_other_enable": HISTORY_OTHER_ENABLE,
+        "history_military_enable": config.HISTORY_MILITARY_ENABLE,
+        "history_other_enable": config.HISTORY_OTHER_ENABLE,
         "required": [
             "HISTORY_ENABLE=true in .env (default true)",
             "data/globalmap writable by uid 65534 so history.db "
@@ -2540,7 +1942,7 @@ def coverage_settings(hist=None):
     with both off, no positions are recorded and the polar stays
     empty even though history itself is on."""
     base = icon_coverage_settings(hist)
-    receiver_set = RECEIVER_LAT is not None and RECEIVER_LON is not None
+    receiver_set = config.RECEIVER_LAT is not None and config.RECEIVER_LON is not None
     base.update({
         "available": bool(base["available"] and receiver_set),
         "receiver_position_set": receiver_set,
@@ -2808,19 +2210,19 @@ class History:
             # One malformed record must not fail the whole batch
             # (a dict `flight` used to raise on every recorder pass).
             if not isinstance(rec.get("hex"), str) \
-                    or not _valid_lat_lon(rec.get("lat"), rec.get("lon")) \
-                    or not _finite_number(rec.get("_pos_time")):
+                    or not merge._valid_lat_lon(rec.get("lat"), rec.get("lon")) \
+                    or not merge._finite_number(rec.get("_pos_time")):
                 continue
-            military = bool(_finite_number(rec.get("dbFlags"))
+            military = bool(merge._finite_number(rec.get("dbFlags"))
                             and int(rec["dbFlags"]) & 1)
             if military:
-                if not HISTORY_MILITARY_ENABLE:
+                if not config.HISTORY_MILITARY_ENABLE:
                     continue
-                interval = HISTORY_MILITARY_INTERVAL_S
+                interval = config.HISTORY_MILITARY_INTERVAL_S
             else:
-                if not HISTORY_OTHER_ENABLE:
+                if not config.HISTORY_OTHER_ENABLE:
                     continue
-                interval = HISTORY_OTHER_INTERVAL_S
+                interval = config.HISTORY_OTHER_INTERVAL_S
             squawk = rec.get("squawk") if isinstance(
                 rec.get("squawk"), str) else ""
             emergency = squawk in EMERGENCY_SQUAWKS
@@ -2834,7 +2236,7 @@ class History:
                 self._last_squawk.get(rec["hex"]) not in EMERGENCY_SQUAWKS
             self._last_squawk[rec["hex"]] = squawk
             if emergency:
-                interval = min(interval, HISTORY_MILITARY_INTERVAL_S)
+                interval = min(interval, config.HISTORY_MILITARY_INTERVAL_S)
             if not transition and \
                     now - self._last.get(rec["hex"], 0) < interval:
                 continue
@@ -2842,12 +2244,12 @@ class History:
             alt = rec.get("alt_baro")
             flight = rec.get("flight")
             rows.append((rec["_pos_time"], rec["hex"], rec["lat"],
-                         rec["lon"], alt if _finite_number(alt) else None,
+                         rec["lon"], alt if merge._finite_number(alt) else None,
                          flight if isinstance(flight, str) else "",
                          rec.get("_source") if isinstance(
                              rec.get("_source"), str) else "",
                          1 if military else 0, squawk,
-                         rec.get("gs") if _finite_number(
+                         rec.get("gs") if merge._finite_number(
                              rec.get("gs")) else None,
                          rec.get("t") if isinstance(
                              rec.get("t"), str) else ""))
@@ -2868,8 +2270,8 @@ class History:
         # retention just accumulated every hex ever seen. Dropping
         # _last_squawk with it means a returning emergency squawk
         # records immediately -- harmless, arguably desirable.
-        horizon = max(HISTORY_MILITARY_INTERVAL_S,
-                      HISTORY_OTHER_INTERVAL_S, 0)
+        horizon = max(config.HISTORY_MILITARY_INTERVAL_S,
+                      config.HISTORY_OTHER_INTERVAL_S, 0)
         keep_from = now - horizon
         self._last = {h: ts for h, ts in self._last.items()
                       if ts > keep_from}
@@ -2878,9 +2280,9 @@ class History:
         deleted = 0
         gate_rowid = self._coverage_delete_gate_rowid()
         for military, days in (
-                (1, HISTORY_MILITARY_RETENTION_DAYS),
-                (0, HISTORY_OTHER_RETENTION_DAYS)):
-            if not military and HISTORY_COMPACT_ENABLE:
+                (1, config.HISTORY_MILITARY_RETENTION_DAYS),
+                (0, config.HISTORY_OTHER_RETENTION_DAYS)):
+            if not military and config.HISTORY_COMPACT_ENABLE:
                 # compact() owns civil deletion (it folds first,
                 # under the same gates); prune deleting here
                 # directly could beat them.
@@ -3040,7 +2442,7 @@ class History:
                 "squawk,gs,type")
         try:
             if sampled and count > limit and bucket_width \
-                    and _finite_number(bucket_width) \
+                    and merge._finite_number(bucket_width) \
                     and bucket_width > 0 and per_bucket:
                 origin = float(bucket_origin if bucket_origin
                                is not None else (frm or 0))
@@ -3149,7 +2551,7 @@ class History:
         if not self.enabled:
             return []
         now = time.time() if now is None else now
-        rare_before = now - VISITOR_RARE_DAYS * 86400
+        rare_before = now - config.VISITOR_RARE_DAYS * 86400
         records = [r for r in records
                    if isinstance(r.get("hex"), str) and r.get("hex")]
         events = {}            # hex -> event tuple (coalesced)
@@ -3211,13 +2613,13 @@ class History:
                 and now - ty_first < 3600)
             for rec in records:
                 hex_id = rec["hex"]
-                military = bool(_finite_number(rec.get("dbFlags"))
+                military = bool(merge._finite_number(rec.get("dbFlags"))
                                 and int(rec["dbFlags"]) & 1)
                 typ = rec.get("t") if isinstance(rec.get("t"), str) else ""
                 flight = rec.get("flight") if isinstance(
                     rec.get("flight"), str) else ""
                 reg = rec.get("r") if isinstance(rec.get("r"), str) else ""
-                lat = rec.get("lat") if _valid_lat_lon(
+                lat = rec.get("lat") if merge._valid_lat_lon(
                     rec.get("lat"), rec.get("lon")) else None
                 lon = rec.get("lon") if lat is not None else None
                 row = self._conn.execute(
@@ -3292,9 +2694,9 @@ class History:
             "SELECT ts,hex,kind,detail,type,flight,reg,military,lat,lon"
             " FROM visitor_log ORDER BY ts DESC LIMIT ?",
             (int(limit),)).fetchall()
-        with lock:
+        with airspace.lock:
             live = {h: (r.get("lat"), r.get("lon"))
-                    for h, r in aircraft.items()}
+                    for h, r in airspace.aircraft.items()}
         out = []
         for r in rows:
             lat, lon = live.get(r[1], (r[8], r[9]))
@@ -3380,10 +2782,10 @@ class History:
             return None
         firsts = [v for v in (row[0] if row else None,
                               agg[0] if agg else None)
-                  if _finite_number(v)]
+                  if merge._finite_number(v)]
         lasts = [v for v in (row[1] if row else None,
                              agg[1] if agg else None)
-                 if _finite_number(v)]
+                 if merge._finite_number(v)]
         return {"first_ts": min(firsts) if firsts else None,
                 "last_ts": max(lasts) if lasts else None,
                 "sightings": row[2] if row else None,
@@ -3416,15 +2818,15 @@ class History:
         origin keeps its folded rollup; if the antenna moves
         back it resumes from its watermark."""
         out = []
-        for rcv in receivers_list():
-            if _valid_lat_lon(rcv.get("lat"), rcv.get("lon")):
+        for rcv in feeds.receivers_list():
+            if merge._valid_lat_lon(rcv.get("lat"), rcv.get("lon")):
                 out.append(self._coverage_origin_key(
                     rcv["lat"], rcv["lon"]))
         return out
 
     def _ensure_receiver_coverage_origins(self):
-        for rcv in receivers_list():
-            if _valid_lat_lon(rcv.get("lat"), rcv.get("lon")):
+        for rcv in feeds.receivers_list():
+            if merge._valid_lat_lon(rcv.get("lat"), rcv.get("lon")):
                 self._ensure_coverage_origin(rcv["lat"], rcv["lon"])
 
     def _coverage_pending_rows(self, origin):
@@ -3490,7 +2892,7 @@ class History:
             for origin, rlat, rlon, watermark in origins:
                 if budget <= 0:
                     break
-                if not _valid_lat_lon(rlat, rlon):
+                if not merge._valid_lat_lon(rlat, rlon):
                     continue
                 watermark = watermark or 0
                 max_rowid = self._reader().execute(
@@ -3532,8 +2934,8 @@ class History:
                         break
                     agg = {}
                     for _rowid, ts, lat, lon, source in rows:
-                        if not _finite_number(ts) or \
-                                not _valid_lat_lon(lat, lon):
+                        if not merge._finite_number(ts) or \
+                                not merge._valid_lat_lon(lat, lon):
                             continue
                         hour = int(ts // 3600) * 3600
                         sector = int(bearing_deg(rlat, rlon, lat, lon)
@@ -3672,7 +3074,7 @@ class History:
         span = days * 86400
         rollup = None
         origin = None
-        if self.enabled and _valid_lat_lon(rlat, rlon):
+        if self.enabled and merge._valid_lat_lon(rlat, rlon):
             rollup = self._ensure_coverage_rollup(rlat, rlon)
             origin = rollup["origin"]
         cur = self._coverage_window(rlat, rlon, source,
@@ -3718,12 +3120,12 @@ class History:
         from the sector rollup (primary receiver origin): the
         old GROUP BY over positions scanned every recorded
         report from every source in the window."""
-        if not self.enabled or not _valid_lat_lon(RECEIVER_LAT,
-                                                  RECEIVER_LON):
+        if not self.enabled or not merge._valid_lat_lon(config.RECEIVER_LAT,
+                                                  config.RECEIVER_LON):
             return []
         now = time.time() if now is None else now
         origin = self._ensure_coverage_rollup(
-            RECEIVER_LAT, RECEIVER_LON)["origin"]
+            config.RECEIVER_LAT, config.RECEIVER_LON)["origin"]
         rows = self._reader().execute(
             "SELECT source, SUM(reports) FROM coverage_rollup"
             " WHERE origin=? AND hour>=? GROUP BY source"
@@ -4071,9 +3473,9 @@ class History:
             entry = buckets[bucket].setdefault(
                 typ, {"t": typ, "count": 0, "last_seen": None,
                       "resolution": bucket, "icon": icon})
-            if _finite_number(n):
+            if merge._finite_number(n):
                 entry["count"] += n
-            if _finite_number(last):
+            if merge._finite_number(last):
                 entry["last_seen"] = max(entry["last_seen"] or 0,
                                           last)
 
@@ -4126,8 +3528,8 @@ class History:
                     else:
                         note(typ, n, last)
         # Live aircraft may carry types history has not recorded yet.
-        with lock:
-            live = list(aircraft.values())
+        with airspace.lock:
+            live = list(airspace.aircraft.values())
         seen = set()
         for bucket in buckets.values():
             seen.update(bucket)
@@ -4215,8 +3617,8 @@ class History:
                     if len(kept) > 120:
                         del kept[-2]
                 entry["samples"] = kept
-        with lock:
-            status = dict(source_status)
+        with airspace.lock:
+            status = dict(airspace.source_status)
         for name, st in status.items():
             entry = out.setdefault(name, {"samples": [],
                                           "uptime_pct": None})
@@ -4260,13 +3662,13 @@ class History:
     def compact(self, now=None):
         """Fold civil positions past raw retention into hourly rollups,
         then prune raw rows. Military raw data is never compacted."""
-        if not self.enabled or not HISTORY_COMPACT_ENABLE:
+        if not self.enabled or not config.HISTORY_COMPACT_ENABLE:
             return 0
         now = time.time() if now is None else now
         # Fold whole hours only: a continuously-moving cutoff folded
         # an hour in slices, and MAX() then undercounted distinct
         # aircraft (max of slices, not the union).
-        cutoff = int((now - HISTORY_OTHER_RETENTION_DAYS * 86400)
+        cutoff = int((now - config.HISTORY_OTHER_RETENTION_DAYS * 86400)
                      // 3600) * 3600
         # Deletion gates (see _coverage_delete_gate_rowid): do
         # not fold/delete rows coverage or rhythm have not
@@ -4334,24 +3736,24 @@ class History:
         with self._lock:
             self._conn.execute(
                 "DELETE FROM hourly_rollups WHERE hour<?",
-                (now - HISTORY_ROLLUP_RETENTION_DAYS * 86400,))
+                (now - config.HISTORY_ROLLUP_RETENTION_DAYS * 86400,))
             self._conn.commit()
         return folded
 
     def backup(self, now=None):
         """Online-backup the DB to HISTORY_BACKUP_DIR, rotate old."""
-        if not self.enabled or not HISTORY_BACKUP_ENABLE:
+        if not self.enabled or not config.HISTORY_BACKUP_ENABLE:
             return None
         now = time.time() if now is None else now
-        os.makedirs(HISTORY_BACKUP_DIR, exist_ok=True)
+        os.makedirs(config.HISTORY_BACKUP_DIR, exist_ok=True)
         stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now))
-        dest_path = os.path.join(HISTORY_BACKUP_DIR,
+        dest_path = os.path.join(config.HISTORY_BACKUP_DIR,
                                  "history-%s.db" % stamp)
         n = 1
         while os.path.exists(dest_path):  # same-second backup
             n += 1
             dest_path = os.path.join(
-                HISTORY_BACKUP_DIR, "history-%s-%d.db" % (stamp, n))
+                config.HISTORY_BACKUP_DIR, "history-%s-%d.db" % (stamp, n))
         # Write to a temp file and rename: a failed/partial backup
         # must never count toward rotation or replace a good one.
         # Dedicated source connection + online backup API, so the
@@ -4376,15 +3778,15 @@ class History:
         # Rotate by mtime (not filename: a stray future-dated name
         # used to evict good backups), never the just-written file.
         backups = []
-        for f in os.listdir(HISTORY_BACKUP_DIR):
+        for f in os.listdir(config.HISTORY_BACKUP_DIR):
             if re.fullmatch(r"history-\d{8}-\d{6}(-\d+)?\.db", f):
-                fp = os.path.join(HISTORY_BACKUP_DIR, f)
+                fp = os.path.join(config.HISTORY_BACKUP_DIR, f)
                 try:
                     backups.append((os.path.getmtime(fp), fp))
                 except OSError:
                     pass
         backups.sort()
-        excess = backups[:-max(1, HISTORY_BACKUP_KEEP)]
+        excess = backups[:-max(1, config.HISTORY_BACKUP_KEEP)]
         for _, old in excess:
             if old == dest_path:
                 continue
@@ -4399,8 +3801,8 @@ class History:
         a restart does not immediately back up (and rotate) again:
         seven restarts used to rotate out every older backup."""
         try:
-            times = [os.path.getmtime(os.path.join(HISTORY_BACKUP_DIR, f))
-                     for f in os.listdir(HISTORY_BACKUP_DIR)
+            times = [os.path.getmtime(os.path.join(config.HISTORY_BACKUP_DIR, f))
+                     for f in os.listdir(config.HISTORY_BACKUP_DIR)
                      if re.fullmatch(r"history-\d{8}-\d{6}(-\d+)?\.db", f)]
             return max(times) if times else 0
         except OSError:
@@ -4687,7 +4089,7 @@ def test_geofence_webhook(fence_id, now=None):
     fence, status, error = _pg_fence_or_error(fence_id)
     if error:
         return {"ok": False, "test": True, "error": error}, status
-    if not ALERT_WEBHOOK_URL:
+    if not config.ALERT_WEBHOOK_URL:
         return {"ok": False, "test": True,
                 "webhook_configured": False,
                 "geofence": {"id": fence.get("id"),
@@ -4755,10 +4157,10 @@ def _storage_enqueue(recs):
     if quest_writer is None:
         return
     rows = []
-    fresh_after = time.time() - EXPIRE_S
-    receiver_names = {r["name"] for r in receivers_list()}
+    fresh_after = time.time() - config.EXPIRE_S
+    receiver_names = {r["name"] for r in feeds.receivers_list()}
     for r in recs:
-        if not _finite_number(r.get("_pos_time")) \
+        if not merge._finite_number(r.get("_pos_time")) \
                 or r["_pos_time"] < fresh_after:
             continue
         hex_id = str(r.get("hex") or "").lower()
@@ -4784,10 +4186,10 @@ def _geofence_scan(recs, now):
     positions = []
     wl = watchlist_all()
     for r in recs:
-        if not _valid_lat_lon(r.get("lat"), r.get("lon")):
+        if not merge._valid_lat_lon(r.get("lat"), r.get("lon")):
             continue
         flags = []
-        if _finite_number(r.get("dbFlags")) and int(r["dbFlags"]) & 1:
+        if merge._finite_number(r.get("dbFlags")) and int(r["dbFlags"]) & 1:
             flags.append("military")
         if str(r.get("squawk") or "") in EMERGENCY_SQUAWKS:
             flags.append("emergency")
@@ -4851,8 +4253,8 @@ def _flagged_hexes(cfg):
             out.add(e.zfill(6))
         named.add(str(entry).strip().upper())
     if named:
-        with lock:
-            for hex_id, rec in aircraft.items():
+        with airspace.lock:
+            for hex_id, rec in airspace.aircraft.items():
                 keys = {str(rec.get("r") or "").strip().upper(),
                         str(rec.get("flight") or "").strip().upper()}
                 if keys & named:
@@ -5385,7 +4787,7 @@ def _routed_history(bbox, frm, to, limit, hex_id=None, kind=None,
     cfg = storage_cfg
     if not cfg or not cfg.storage_reads or _storage is None:
         return None
-    if not (_finite_number(frm) and _finite_number(to)) or to < frm:
+    if not (merge._finite_number(frm) and merge._finite_number(to)) or to < frm:
         return None
     limit = max(1, int(limit))
     try:
@@ -5577,12 +4979,12 @@ def _rotate_pg_backups():
     (they were never rotated and grew without bound)."""
     try:
         dumps = []
-        for f in os.listdir(HISTORY_BACKUP_DIR):
+        for f in os.listdir(config.HISTORY_BACKUP_DIR):
             if re.fullmatch(r"postgres-\d+\.sql", f):
-                fp = os.path.join(HISTORY_BACKUP_DIR, f)
+                fp = os.path.join(config.HISTORY_BACKUP_DIR, f)
                 dumps.append((os.path.getmtime(fp), fp))
         dumps.sort()
-        for _mtime, old in dumps[:-max(1, HISTORY_BACKUP_KEEP)]:
+        for _mtime, old in dumps[:-max(1, config.HISTORY_BACKUP_KEEP)]:
             try:
                 os.remove(old)
             except OSError:
@@ -5610,16 +5012,16 @@ def recorder():
     # then every COVERAGE_CHECK_INTERVAL_H; the alert cooldown
     # inside the check is the real rate limit.
     last_coverage_check = time.time() \
-        - COVERAGE_CHECK_INTERVAL_H * 3600 + 600
+        - config.COVERAGE_CHECK_INTERVAL_H * 3600 + 600
     # Seed from the newest existing backup: backing up on every
     # start rotated out older backups on restart churn.
     last_backup = history.last_backup_time() \
         if history is not None and history.enabled else 0
     while True:
         time.sleep(5)
-        with lock:
-            recs = list(aircraft.values())
-            status = dict(source_status)
+        with airspace.lock:
+            recs = list(airspace.aircraft.values())
+            status = dict(airspace.source_status)
         try:
             _storage_enqueue(recs)
             _geofence_scan(recs, time.time())
@@ -5651,7 +5053,7 @@ def recorder():
                             dict(ev, kind=ev.get(
                                 "kind", "first_seen"))) is not None:
                         ev["_event_persisted"] = True
-            if INTERESTING_WEBHOOK and events:
+            if config.INTERESTING_WEBHOOK and events:
                 # Cap a first-seen flood (new source seeding) instead
                 # of one webhook thread per event.
                 for ev in events[:20]:
@@ -5682,21 +5084,21 @@ def recorder():
                                st["max_range_nm"], now=now)
             except Exception as exc:
                 print("history sample failed: %s" % exc, flush=True)
-        if (INTERESTING_WEBHOOK or PASS_ALERT_ENABLE) \
+        if (config.INTERESTING_WEBHOOK or config.PASS_ALERT_ENABLE) \
                 and now - last_scan >= 60:
             # Webhook detection must run without a browser open;
             # these were previously only reached via the UI polls.
             last_scan = now
             try:
-                if INTERESTING_WEBHOOK:
+                if config.INTERESTING_WEBHOOK:
                     interesting_aircraft(now=now)
-                if PASS_ALERT_ENABLE:
+                if config.PASS_ALERT_ENABLE:
                     overhead_passes(now=now)
             except Exception as exc:
                 print("alert scan failed: %s" % exc, flush=True)
-        if COVERAGE_DEAD_SECTOR_ALERT_ENABLE \
+        if config.COVERAGE_DEAD_SECTOR_ALERT_ENABLE \
                 and now - last_coverage_check \
-                >= COVERAGE_CHECK_INTERVAL_H * 3600:
+                >= config.COVERAGE_CHECK_INTERVAL_H * 3600:
             last_coverage_check = now
             try:
                 coverage_dead_sector_check(now=now)
@@ -5717,8 +5119,8 @@ def recorder():
             except Exception as exc:
                 print("history compact/prune failed: %s" % exc,
                       flush=True)
-        if HISTORY_BACKUP_ENABLE and \
-                now - last_backup >= HISTORY_BACKUP_INTERVAL_H * 3600:
+        if config.HISTORY_BACKUP_ENABLE and \
+                now - last_backup >= config.HISTORY_BACKUP_INTERVAL_H * 3600:
             last_backup = now
             try:
                 if hist_on:
@@ -5730,9 +5132,9 @@ def recorder():
             if pg_store is not None:
                 try:
                     dest = os.path.join(
-                        HISTORY_BACKUP_DIR,
+                        config.HISTORY_BACKUP_DIR,
                         "postgres-%d.sql" % int(now))
-                    os.makedirs(HISTORY_BACKUP_DIR, exist_ok=True)
+                    os.makedirs(config.HISTORY_BACKUP_DIR, exist_ok=True)
                     result = pg_store.backup(dest)
                     print("postgres backup: %s" % result, flush=True)
                     if result.get("ok"):
@@ -5753,7 +5155,7 @@ def _fire_event_alert(ev, test=False, sync=False):
     tuning/cooldown -- that is the point of testing -- but still
     needs a configured webhook to deliver anywhere."""
     now = ev.get("ts", time.time())
-    if not _finite_number(now):
+    if not merge._finite_number(now):
         now = time.time()
     category = alert_rule_category(ev.get("kind"))
     if not test:
@@ -5764,7 +5166,7 @@ def _fire_event_alert(ev, test=False, sync=False):
         cooldown = alert_cooldown_s(category, explicit_only=True)
         if cooldown:
             key = (str(ev.get("hex") or "").lower(), category)
-            with lock:
+            with airspace.lock:
                 if now - _event_alert_last.get(key, -1e18) < cooldown:
                     return None
                 _event_alert_last[key] = now
@@ -5774,7 +5176,7 @@ def _fire_event_alert(ev, test=False, sync=False):
              "lat": ev.get("lat"), "lon": ev.get("lon")}
     if test:
         alert["test"] = True
-    with lock:
+    with airspace.lock:
         recent_alerts.appendleft(alert)
     if pg_store is not None and not ev.get("_event_persisted"):
         # Geofence/visitor callers already stored the event;
@@ -5791,7 +5193,7 @@ def _fire_event_alert(ev, test=False, sync=False):
                          "geofence_name": ev.get("geofence_name")})
         except Exception:
             pass
-    if ALERT_WEBHOOK_URL:
+    if config.ALERT_WEBHOOK_URL:
         if sync:
             alert["delivered"] = send_webhook(alert)
         else:
@@ -5800,142 +5202,6 @@ def _fire_event_alert(ev, test=False, sync=False):
     elif sync:
         alert["delivered"] = False
     return alert
-
-
-# ---------------------------------------------------------------- sources
-def poller(name, url, interval, headers=None):
-    while True:
-        started = time.time()
-        try:
-            payload = fetch_json(url, headers=headers)
-            records = list(normalize(payload, name, started))
-            merge(records)
-            expire()
-            with lock:
-                source_status[name] = {"ok": True, "count": len(records),
-                                       "error": None, "at": started,
-                                       "last_ok_at": started}
-        except Exception as exc:  # keep serving other sources
-            msg = str(exc)
-            if isinstance(exc, urllib.error.HTTPError):
-                msg = "HTTP %s" % exc.code
-                if name == "adsbfi" and exc.code in (401, 403):
-                    msg += " (snapshot unlocks once adsb.fi sees your feed" \
-                           " from this public IP)"
-                if name == "flyitaly" and exc.code == 403:
-                    msg += " (1000 km radius needs feeder Pro / Pro key)"
-                if name == "airplanes" and exc.code in (401, 403):
-                    msg += " (airplanes.live API is feeder-only / approval)"
-            with lock:
-                prev = source_status.get(name) or {}
-                source_status[name] = {
-                    "ok": False, "count": 0, "error": msg,
-                    "at": started,
-                    "last_ok_at": prev.get("last_ok_at")}
-            print("%s poll failed: %s" % (name, msg), flush=True)
-        time.sleep(max(1.0, interval - (time.time() - started)))
-
-
-def fia_request_url(lat=None, lon=None):
-    """FlyItalyADSB query URL: FIA_URL if set, else centred on the
-    receiver. None when there is no receiver position."""
-    if FIA_URL:
-        return FIA_URL
-    lat = RECEIVER_LAT if lat is None else lat
-    lon = RECEIVER_LON if lon is None else lon
-    if lat is None or lon is None:
-        return None
-    return "https://api.flyitalyadsb.com/v2/lat/%.4f/lon/%.4f/dist/%d" % (
-        lat, lon, FIA_DIST_KM)
-
-
-def build_point_url(base, lat, lon, nm):
-    return "%s/v2/point/%s/%s/%d" % (base.rstrip("/"), lat, lon, int(nm))
-
-
-def parse_sbs(line):
-    """Parse one SBS/BaseStation MSG line -> (hex, fields) or None."""
-    parts = line.strip().split(",")
-    if len(parts) < 22 or parts[0] != "MSG":
-        return None
-    hex_id = parts[4].strip().lower()
-    if not re.fullmatch(r"~?[0-9a-z-]{1,16}", hex_id):
-        return None
-    fields = {}
-
-    def num(idx, key, cast=float):
-        v = parts[idx].strip()
-        if v:
-            try:
-                if math.isfinite(float(v)):  # rejects nan/inf fields
-                    fields[key] = cast(v)
-            except (ValueError, OverflowError):
-                pass
-
-    if parts[10].strip():
-        fields["flight"] = parts[10].strip()[:16]
-    num(11, "alt_baro", lambda v: int(float(v)))
-    num(12, "gs")
-    num(13, "track")
-    num(14, "lat")
-    num(15, "lon")
-    num(16, "baro_rate", lambda v: int(float(v)))
-    if parts[17].strip():
-        fields["squawk"] = parts[17].strip()[:16].zfill(4)
-    if parts[21].strip() == "-1":
-        fields["alt_baro"] = "ground"
-    return hex_id, fields
-
-
-def adsbhub_stream():
-    backoff = 5
-    while True:
-        try:
-            with socket.create_connection((ADSBHUB_HOST, ADSBHUB_PORT),
-                                          timeout=30) as sock:
-                sock.settimeout(120)
-                backoff = 5
-                count = 0
-                buf = b""
-                with lock:
-                    prev = source_status.get("adsbhub") or {}
-                    source_status["adsbhub"] = {
-                        "ok": True, "count": 0, "error": None,
-                        "at": time.time(),
-                        "last_ok_at": prev.get("last_ok_at")}
-                while True:
-                    data = sock.recv(65536)
-                    if not data:
-                        raise ConnectionError("stream closed")
-                    buf += data
-                    if len(buf) > 1048576 and b"\n" not in buf:
-                        raise ConnectionError(
-                            "stream line too long")
-                    while b"\n" in buf:
-                        line, buf = buf.split(b"\n", 1)
-                        parsed = parse_sbs(line.decode("utf-8", "replace"))
-                        if parsed:
-                            merge_partial(parsed[0], parsed[1],
-                                          "adsbhub", time.time())
-                            count += 1
-                    expire()
-                    with lock:
-                        source_status["adsbhub"] = {
-                            "ok": True, "count": count, "error": None,
-                            "at": time.time(),
-                            "last_ok_at": time.time()}
-        except Exception as exc:
-            with lock:
-                prev = source_status.get("adsbhub") or {}
-                source_status["adsbhub"] = {
-                    "ok": False, "count": 0,
-                    "error": "%s (account + IP whitelist required)" % exc,
-                    "at": time.time(),
-                    "last_ok_at": prev.get("last_ok_at")}
-            print("adsbhub stream failed: %s; retry in %ds"
-                  % (exc, backoff), flush=True)
-            time.sleep(backoff)
-            backoff = min(300, backoff * 2)
 
 
 # ---------------------------------------------------------------- enrichment
@@ -5967,7 +5233,7 @@ def parse_route(payload):
         # computes distance to a nonsense point.
         lat = a.get("latitude", a.get("lat"))
         lon = a.get("longitude", a.get("lon"))
-        if not _valid_lat_lon(lat, lon):
+        if not merge._valid_lat_lon(lat, lon):
             lat = lon = None
         return {"iata": a.get("iata_code"), "icao": a.get("icao_code"),
                 "name": a.get("name"),
@@ -6029,12 +5295,11 @@ def parse_stats_rate(payload):
     try:
         last = payload.get("last1min") or {}
         msgs = last.get("messages")
-        if _finite_number(msgs) and msgs >= 0:
+        if merge._finite_number(msgs) and msgs >= 0:
             return round(msgs / 60.0, 1)
     except AttributeError:
         pass
     return None
-
 
 
 # ---------------------------------------------------------------- wikipedia image fallback
@@ -6212,7 +5477,7 @@ def parse_wikipedia_image(payload, query=""):
         rows = []
     rows = [r for r in rows if isinstance(r, dict)]
     rows.sort(key=lambda r: r.get("index", 9999)
-              if _finite_number(r.get("index")) else 9999)
+              if merge._finite_number(r.get("index")) else 9999)
     for page in rows:
         thumb = page.get("thumbnail") or {}
         src = thumb.get("source") if isinstance(thumb, dict) else None
@@ -6263,7 +5528,7 @@ def _fetch_wikipedia_query(query):
     }
     url = _WIKI_API + "?" + urllib.parse.urlencode(params)
     return parse_wikipedia_image(
-        fetch_json(url, timeout=10, max_bytes=4 * 1024 * 1024), query)
+        net.fetch_json(url, timeout=10, max_bytes=4 * 1024 * 1024), query)
 
 
 def _wiki_result_ok(result):
@@ -6295,14 +5560,14 @@ def wikipedia_image(registration="", type_name="", type_code="",
     Positive results cache for WIKIPEDIA_IMAGE_TTL_DAYS, negatives
     for 7 days, in JSON files under the cache dir (like the photo
     cache). Fetch failures degrade to None and are not cached."""
-    if not WIKIPEDIA_IMAGE_ENABLE:
+    if not config.WIKIPEDIA_IMAGE_ENABLE:
         return None
     queries = wikipedia_queries(registration, type_name, type_code,
                                 operator)
     if not queries:
         return None
     now = time.time() if now is None else now
-    cache_dir = WIKIPEDIA_IMAGE_CACHE_DIR if cache_dir is None else cache_dir
+    cache_dir = config.WIKIPEDIA_IMAGE_CACHE_DIR if cache_dir is None else cache_dir
     key = hashlib.sha256(
         ("v%d\n" % _WIKI_CACHE_VERSION
          + "\n".join(q.lower() for q in queries))
@@ -6316,7 +5581,7 @@ def wikipedia_image(registration="", type_name="", type_code="",
                 if meta.get("version") != _WIKI_CACHE_VERSION:
                     raise ValueError("stale cache version")
                 age = now - float(meta.get("fetched_at") or 0)
-                ttl = (max(1.0, WIKIPEDIA_IMAGE_TTL_DAYS) * 86400
+                ttl = (max(1.0, config.WIKIPEDIA_IMAGE_TTL_DAYS) * 86400
                        if meta.get("result") else 7 * 86400)
                 if 0 <= age < ttl:
                     result = meta.get("result")
@@ -6367,7 +5632,7 @@ _IMAGE_EXT = {"image/jpeg": "jpg", "image/png": "png",
               "image/webp": "webp", "image/gif": "gif"}
 
 
-def download_image(url, timeout=15, max_bytes=PHOTO_MAX_BYTES):
+def download_image(url, timeout=15, max_bytes=config.PHOTO_MAX_BYTES):
     """Download one thumbnail; returns (bytes, content_type, ext)."""
     # Thumbnail URLs come from an upstream API response; only ever
     # fetch http(s) so a bogus file:// (or other-scheme) URL cannot
@@ -6375,7 +5640,7 @@ def download_image(url, timeout=15, max_bytes=PHOTO_MAX_BYTES):
     if not isinstance(url, str) or urllib.parse.urlparse(
             url).scheme.lower() not in ("http", "https"):
         raise ValueError("unsupported thumbnail URL scheme")
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    req = urllib.request.Request(url, headers={"User-Agent": config.USER_AGENT})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         if not ctype.startswith("image/"):
@@ -6392,7 +5657,7 @@ def download_image(url, timeout=15, max_bytes=PHOTO_MAX_BYTES):
 
 
 def _fetch_photo_meta(hex_id):
-    return parse_photo(fetch_json(
+    return parse_photo(net.fetch_json(
         "https://api.planespotters.net/pub/photos/hex/" + hex_id.upper()))
 
 
@@ -6630,10 +5895,10 @@ photo_cache = None  # created in main(); tests may assign their own
 
 
 def make_photo_cache():
-    fallback = os.path.join(os.path.dirname(os.path.abspath(HISTORY_DB)),
+    fallback = os.path.join(os.path.dirname(os.path.abspath(config.HISTORY_DB)),
                             "photos")
-    return PhotoCache(PHOTO_CACHE_DIR, PHOTO_CACHE_ENABLE,
-                      PHOTO_CACHE_TTL_H, PHOTO_CACHE_MAX_MB,
+    return PhotoCache(config.PHOTO_CACHE_DIR, config.PHOTO_CACHE_ENABLE,
+                      config.PHOTO_CACHE_TTL_H, config.PHOTO_CACHE_MAX_MB,
                       fallback_dir=fallback)
 
 
@@ -6798,7 +6063,7 @@ def classify_aircraft(rec, pa=_PA_UNSET):
     emitter = str(rec.get("category") or "").strip().upper()
     flight = str(rec.get("flight") or "").strip().upper()
     prefix = flight[:3] if flight[:3].isalpha() else ""
-    military = bool(_finite_number(rec.get("dbFlags"))
+    military = bool(merge._finite_number(rec.get("dbFlags"))
                     and int(rec["dbFlags"]) & 1)
     icon_cat = category_for_type(t) if t else "fallback"
     # Special airframes first: a military helicopter is still a
@@ -6855,11 +6120,11 @@ def classify_aircraft(rec, pa=_PA_UNSET):
 
 
 def custom_icons_dir():
-    if os.path.isdir(CUSTOM_ICONS_DIR):
-        return CUSTOM_ICONS_DIR
-    fallback = os.path.join(os.path.dirname(os.path.abspath(HISTORY_DB)),
+    if os.path.isdir(config.CUSTOM_ICONS_DIR):
+        return config.CUSTOM_ICONS_DIR
+    fallback = os.path.join(os.path.dirname(os.path.abspath(config.HISTORY_DB)),
                             "icons")
-    return fallback if os.path.isdir(fallback) else CUSTOM_ICONS_DIR
+    return fallback if os.path.isdir(fallback) else config.CUSTOM_ICONS_DIR
 
 
 def _sanitize_icon_name(name):
@@ -7071,27 +6336,27 @@ def coverage_dead_sector_check(now=None, force=False):
     receiver position."""
     global _coverage_alert_last
     now = time.time() if now is None else now
-    status = {"enabled": COVERAGE_DEAD_SECTOR_ALERT_ENABLE,
+    status = {"enabled": config.COVERAGE_DEAD_SECTOR_ALERT_ENABLE,
               "dead_sectors": [], "fired": False, "reason": ""}
-    if not COVERAGE_DEAD_SECTOR_ALERT_ENABLE:
+    if not config.COVERAGE_DEAD_SECTOR_ALERT_ENABLE:
         status["reason"] = "COVERAGE_DEAD_SECTOR_ALERT_ENABLE=false"
         return status
     if history is None or not history.enabled:
         status["reason"] = "history disabled"
         return status
-    if RECEIVER_LAT is None or RECEIVER_LON is None:
+    if config.RECEIVER_LAT is None or config.RECEIVER_LON is None:
         status["reason"] = "receiver position not set"
         return status
     cooldown = alert_cooldown_s("coverage", explicit_only=True)
     if cooldown is None:
-        cooldown = COVERAGE_DEAD_SECTOR_COOLDOWN_S
+        cooldown = config.COVERAGE_DEAD_SECTOR_COOLDOWN_S
     if not force and cooldown \
             and now - _coverage_alert_last < cooldown:
         status["reason"] = "cooldown"
         return status
-    data = history.coverage(RECEIVER_LAT, RECEIVER_LON,
+    data = history.coverage(config.RECEIVER_LAT, config.RECEIVER_LON,
                             source="local",
-                            days=COVERAGE_DEAD_SECTOR_DAYS,
+                            days=config.COVERAGE_DEAD_SECTOR_DAYS,
                             now=now, compare=True)
     dead = [d for d in data["dead_sectors"]
             if d["kind"] == "regressed"]
@@ -7108,8 +6373,8 @@ def coverage_dead_sector_check(now=None, force=False):
         "ts": now, "hex": "", "flight": "",
         "kind": "coverage-dead-sector",
         "detail": "Coverage dead sector(s) vs previous %g days: %s"
-                  % (COVERAGE_DEAD_SECTOR_DAYS, bearings),
-        "lat": RECEIVER_LAT, "lon": RECEIVER_LON})
+                  % (config.COVERAGE_DEAD_SECTOR_DAYS, bearings),
+        "lat": config.RECEIVER_LAT, "lon": config.RECEIVER_LON})
     if alert is None:
         status["reason"] = "suppressed by alert tuning/mute"
         return status
@@ -7214,7 +6479,7 @@ def _interesting_tuning_state():
         with _interesting_tuning_lock:
             if _interesting_tuning is None:
                 try:
-                    with open(INTERESTING_TUNING_FILE,
+                    with open(config.INTERESTING_TUNING_FILE,
                               encoding="utf-8") as fh:
                         _interesting_tuning = \
                             validate_interesting_tuning(json.load(fh))
@@ -7237,14 +6502,14 @@ def save_interesting_tuning(data):
     cleaned = validate_interesting_tuning(data)
     with _interesting_tuning_lock:
         parent = os.path.dirname(
-            os.path.abspath(INTERESTING_TUNING_FILE))
+            os.path.abspath(config.INTERESTING_TUNING_FILE))
         os.makedirs(parent, exist_ok=True)
-        tmp = "%s.tmp-%d" % (INTERESTING_TUNING_FILE,
+        tmp = "%s.tmp-%d" % (config.INTERESTING_TUNING_FILE,
                              threading.get_ident())
         try:
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump(cleaned, fh, indent=1, sort_keys=True)
-            os.replace(tmp, INTERESTING_TUNING_FILE)
+            os.replace(tmp, config.INTERESTING_TUNING_FILE)
         except Exception:
             try:
                 os.remove(tmp)
@@ -7262,7 +6527,7 @@ def interesting_settings():
     out = {}
     for field, default in _INTERESTING_DEFAULTS.items():
         out[field] = default if state[field] is None else state[field]
-    out["min_score"] = INTERESTING_MIN_SCORE \
+    out["min_score"] = config.INTERESTING_MIN_SCORE \
         if state["min_score"] is None else state["min_score"]
     out["repeat_suppression_s"] = state["repeat_suppression_s"]
     out["kinds"] = dict(state["kinds"])
@@ -7276,8 +6541,8 @@ def interesting_suppression_s():
     value = _interesting_tuning_state()["repeat_suppression_s"]
     if value is not None:
         return value
-    if INTERESTING_REPEAT_SUPPRESSION_S > 0:
-        return INTERESTING_REPEAT_SUPPRESSION_S
+    if config.INTERESTING_REPEAT_SUPPRESSION_S > 0:
+        return config.INTERESTING_REPEAT_SUPPRESSION_S
     return alert_cooldown_s("interesting")
 
 
@@ -7290,12 +6555,12 @@ def interesting_tuning_payload():
                           repeat_suppression_s=
                           interesting_suppression_s()),
         "defaults": dict(_INTERESTING_DEFAULTS,
-                         min_score=INTERESTING_MIN_SCORE,
+                         min_score=config.INTERESTING_MIN_SCORE,
                          repeat_suppression_s=
-                         INTERESTING_REPEAT_SUPPRESSION_S or None),
+                         config.INTERESTING_REPEAT_SUPPRESSION_S or None),
         "kinds": list(INTERESTING_KINDS),
         "kind_scores": dict(INTERESTING_KIND_SCORES),
-        "webhook_enabled": INTERESTING_WEBHOOK,
+        "webhook_enabled": config.INTERESTING_WEBHOOK,
         "error": _interesting_tuning_error or None,
     }
 
@@ -7316,14 +6581,14 @@ def interesting_aircraft(now=None):
     at least one kind is outside its suppression window, so a
     second kind appearing on an already-alerted aircraft still
     alerts, while the same kind repeating does not."""
-    if not INTERESTING_ENABLE:
+    if not config.INTERESTING_ENABLE:
         return {"items": [], "error": "INTERESTING_ENABLE=false"}
     now = time.time() if now is None else now
     cfg = interesting_settings()
     kinds_on = cfg["kinds"]
-    with lock:
-        recs = [dict(r) for r in aircraft.values()]
-        trail_copy = {h: list(pts) for h, pts in trails.items()}
+    with airspace.lock:
+        recs = [dict(r) for r in airspace.aircraft.values()]
+        trail_copy = {h: list(pts) for h, pts in airspace.trails.items()}
     type_info = history.type_sightings() if history else {}
     items = []
     for rec in recs:
@@ -7340,14 +6605,14 @@ def interesting_aircraft(now=None):
 
         alt = rec.get("alt_baro")
         gs = rec.get("gs")
-        airborne = _finite_number(alt) and alt > 0
+        airborne = merge._finite_number(alt) and alt > 0
         if airborne and alt < cfg["low_alt_ft"] \
-                and _finite_number(gs) \
+                and merge._finite_number(gs) \
                 and 30 < gs < cfg["low_speed_max_kt"]:
             flag("low-and-slow", "%.0f ft at %.0f kt" % (alt, gs),
                  bonus=15.0 * (1 - alt / cfg["low_alt_ft"]))
         rate = rec.get("baro_rate")
-        if _finite_number(rate) and rate < -cfg["rapid_descent_fpm"]:
+        if merge._finite_number(rate) and rate < -cfg["rapid_descent_fpm"]:
             flag("rapid-descent",
                  "descending %.0f ft/min" % -rate,
                  bonus=(-rate - cfg["rapid_descent_fpm"]) / 400.0)
@@ -7412,9 +6677,9 @@ def interesting_aircraft(now=None):
             "ts": rec.get("_pos_time") or now,
             "_points": dict(points),
             "_detail_by_kind": dict(detail_by_kind),
-            "military": bool(_finite_number(rec.get("dbFlags"))
+            "military": bool(merge._finite_number(rec.get("dbFlags"))
                              and int(rec["dbFlags"]) & 1)})
-    if INTERESTING_WEBHOOK:
+    if config.INTERESTING_WEBHOOK:
         window = interesting_suppression_s()
         for item in items:
             # Plane-Alert webhooks only under its own opt-in
@@ -7479,13 +6744,13 @@ def overhead_passes(now=None):
     """Predicted closest approach for military/watchlist aircraft."""
     now = time.time() if now is None else now
     out = []
-    if RECEIVER_LAT is None:
+    if config.RECEIVER_LAT is None:
         return {"passes": [], "error": "receiver position not set"}
     watch = watchlist_all()
-    with lock:
-        recs = [dict(r) for r in aircraft.values()]
+    with airspace.lock:
+        recs = [dict(r) for r in airspace.aircraft.values()]
     for rec in recs:
-        military = bool(_finite_number(rec.get("dbFlags"))
+        military = bool(merge._finite_number(rec.get("dbFlags"))
                         and int(rec["dbFlags"]) & 1)
         flight = rec.get("flight") or ""
         reg = rec.get("r")
@@ -7503,7 +6768,7 @@ def overhead_passes(now=None):
             continue
         closest, eta = closest_approach(
             rec["lat"], rec["lon"], rec.get("track"), rec.get("gs"),
-            RECEIVER_LAT, RECEIVER_LON)
+            config.RECEIVER_LAT, config.RECEIVER_LON)
         if closest is None or eta > 3600:
             continue
         # eta is measured from the position's own timestamp, not
@@ -7511,7 +6776,7 @@ def overhead_passes(now=None):
         # passed closest approach, and stamping eta_ts = now + eta
         # showed it a minute late as still upcoming.
         pos_ts = rec.get("_pos_time")
-        pos_ts = pos_ts if _finite_number(pos_ts) else now
+        pos_ts = pos_ts if merge._finite_number(pos_ts) else now
         eta_ts = pos_ts + eta
         if eta_ts < now:
             continue
@@ -7520,14 +6785,14 @@ def overhead_passes(now=None):
                  "t": rec.get("t", ""), "military": military,
                  "watchlist": watched,
                  "distance_nm": round(haversine_nm(
-                     RECEIVER_LAT, RECEIVER_LON, rec["lat"], rec["lon"]), 1),
+                     config.RECEIVER_LAT, config.RECEIVER_LON, rec["lat"], rec["lon"]), 1),
                  "closest_nm": round(closest, 1), "eta_s": round(eta),
                  "lat": rec["lat"], "lon": rec["lon"],
                  "alt_baro": rec.get("alt_baro"), "gs": rec.get("gs"),
                  "ts": pos_ts,
                  "eta_ts": eta_ts}
         out.append(entry)
-        if PASS_ALERT_ENABLE and alert_rule_enabled("overhead-pass") \
+        if config.PASS_ALERT_ENABLE and alert_rule_enabled("overhead-pass") \
                 and not alert_muted(rec["hex"], "overhead-pass",
                                     now=now) \
                 and closest <= pass_radius_nm() \
@@ -7577,10 +6842,10 @@ def deviations():
              for c in data["cells"]}
     cell = data["cells"][0]["cell"] if data["cells"] else 0.25
     out = []
-    with lock:
-        recs = [dict(r) for r in aircraft.values()]
+    with airspace.lock:
+        recs = [dict(r) for r in airspace.aircraft.values()]
     for rec in recs:
-        if not _finite_number(rec.get("track")):
+        if not merge._finite_number(rec.get("track")):
             continue
         key = (round((math.floor(rec["lat"] / cell) + 0.5) * cell, 3),
                round((math.floor(rec["lon"] / cell) + 0.5) * cell, 3))
@@ -7609,26 +6874,26 @@ def receiver_stats():
     base = stats()
     extra = history.receiver_stats_data() if history else {}
     local_by_type = {}
-    with lock:
-        recs = list(aircraft.values())
+    with airspace.lock:
+        recs = list(airspace.aircraft.values())
     for rec in recs:
-        if rec["_source"] == "local" or priority_of(rec["_source"]) == 6:
+        if rec["_source"] == "local" or merge.priority_of(rec["_source"]) == 6:
             kind = rec.get("_pos_type") or "unknown"
             bucket = ("mlat" if "mlat" in kind else
                       "adsb" if "adsb" in kind else kind)
             local_by_type[bucket] = local_by_type.get(bucket, 0) + 1
     base.update(extra)
     base["local_by_type"] = local_by_type
-    base["receivers"] = receivers_list()
+    base["receivers"] = feeds.receivers_list()
     return base
 
 
 # ---------------------------------------------------------------- snapshot/stats
 def snapshot(bbox=None, limit=3000):
-    expire()
-    with lock:
-        rows = list(aircraft.values())
-        status = dict(source_status)
+    merge.expire()
+    with airspace.lock:
+        rows = list(airspace.aircraft.values())
+        status = dict(airspace.source_status)
     if bbox:
         rows = [r for r in rows if in_bbox(r["lat"], r["lon"], bbox)]
     # When the viewport holds more than `limit` (zoomed out), keep the
@@ -7643,7 +6908,7 @@ def snapshot(bbox=None, limit=3000):
     def priority(pair):
         r, pa = pair
         return (str(r.get("squawk") or "") in EMERGENCY_SQUAWKS,
-                bool(_finite_number(r.get("dbFlags"))
+                bool(merge._finite_number(r.get("dbFlags"))
                      and int(r["dbFlags"]) & 1),
                 pa is not None,
                 r.get("_source") == "local",
@@ -7660,8 +6925,8 @@ def snapshot(bbox=None, limit=3000):
 
 
 def trails_snapshot(bbox=None, limit=500, hex_id=None):
-    with lock:
-        items = [(h, list(pts)) for h, pts in trails.items() if len(pts) > 1]
+    with airspace.lock:
+        items = [(h, list(pts)) for h, pts in airspace.trails.items() if len(pts) > 1]
     if hex_id:
         hex_id = str(hex_id).strip().lower()
         items = [(h, pts) for h, pts in items if h.lower() == hex_id]
@@ -7705,7 +6970,7 @@ def parse_adsblol_trace(payload, frm=None, to=None):
         return []
     base = payload.get("timestamp")
     trace = payload.get("trace")
-    if not _finite_number(base) or not isinstance(trace, list):
+    if not merge._finite_number(base) or not isinstance(trace, list):
         return []
     out = []
     pending_leg = False
@@ -7713,9 +6978,9 @@ def parse_adsblol_trace(payload, frm=None, to=None):
         if not isinstance(pt, (list, tuple)) or len(pt) < 3:
             continue
         offset, lat, lon = pt[0], pt[1], pt[2]
-        if not _finite_number(offset) or not _valid_lat_lon(lat, lon):
+        if not merge._finite_number(offset) or not merge._valid_lat_lon(lat, lon):
             continue
-        flags = pt[6] if len(pt) > 6 and _finite_number(pt[6]) else 0
+        flags = pt[6] if len(pt) > 6 and merge._finite_number(pt[6]) else 0
         if int(flags) & 1:      # stale position, not a real fix
             # A stale new-leg marker still starts a leg: carry it
             # to the next real fix instead of losing the boundary.
@@ -7730,8 +6995,8 @@ def parse_adsblol_trace(payload, frm=None, to=None):
         alt = pt[3] if len(pt) > 3 else None
         gs = pt[4] if len(pt) > 4 else None
         point = {"ts": ts, "lat": lat, "lon": lon,
-                 "alt": alt if _finite_number(alt) else None,
-                 "gs": gs if _finite_number(gs) else None,
+                 "alt": alt if merge._finite_number(alt) else None,
+                 "gs": gs if merge._finite_number(gs) else None,
                  "src": "adsblol"}
         if int(flags) & 2 or pending_leg:
             point["leg"] = True   # first fix of a new leg/flight
@@ -7745,8 +7010,8 @@ def fetch_adsblol_trace(hex_id):
     """One metered adsb.lol trace request. Raises on HTTP/network
     error; caller degrades to own-history-only."""
     url = "https://api.adsb.lol/1/trace/full/%s" % hex_id
-    headers = {"x-api-key": ADSB_LOL_KEY} if ADSB_LOL_KEY else None
-    return fetch_json(url, headers=headers, timeout=15,
+    headers = {"x-api-key": config.ADSB_LOL_KEY} if config.ADSB_LOL_KEY else None
+    return net.fetch_json(url, headers=headers, timeout=15,
                       max_bytes=32 * 1024 * 1024)
 
 
@@ -7798,8 +7063,8 @@ def _adsblol_trace_points(hex_id, frm, to, now=None):
             code = getattr(exc, "code", None)
             error = ("adsb.lol trace HTTP %s" % code) if code else \
                 ("adsb.lol trace unavailable: %s" % exc)
-        ttl = TRAIL_BACKFILL_CACHE_S if points and not error else \
-            min(60.0, TRAIL_BACKFILL_CACHE_S)
+        ttl = config.TRAIL_BACKFILL_CACHE_S if points and not error else \
+            min(60.0, config.TRAIL_BACKFILL_CACHE_S)
         with _trail_cache_lock:
             for k in [k for k, v in _trail_cache.items()
                       if v[0] <= now]:
@@ -7842,21 +7107,21 @@ def _own_trail_points(hex_id, frm, to):
             rows = []
     out = []
     for r in rows or []:
-        if isinstance(r, dict) and _finite_number(r.get("ts")) \
-                and _valid_lat_lon(
+        if isinstance(r, dict) and merge._finite_number(r.get("ts")) \
+                and merge._valid_lat_lon(
                 r.get("lat"), r.get("lon")):
             out.append({"ts": r["ts"], "lat": r["lat"],
                         "lon": r["lon"],
-                        "alt": r.get("alt") if _finite_number(
+                        "alt": r.get("alt") if merge._finite_number(
                             r.get("alt")) else None,
-                        "gs": r.get("gs") if _finite_number(
+                        "gs": r.get("gs") if merge._finite_number(
                             r.get("gs")) else None,
                         "src": "own"})
-    with lock:
-        mem = list(trails.get(hex_id, []))
+    with airspace.lock:
+        mem = list(airspace.trails.get(hex_id, []))
     for pt in mem:
-        if len(pt) >= 3 and _valid_lat_lon(pt[0], pt[1]) \
-                and _finite_number(pt[2]) and frm <= pt[2] <= to:
+        if len(pt) >= 3 and merge._valid_lat_lon(pt[0], pt[1]) \
+                and merge._finite_number(pt[2]) and frm <= pt[2] <= to:
             out.append({"ts": pt[2], "lat": pt[0], "lon": pt[1],
                         "alt": None, "gs": None, "src": "own"})
     out.sort(key=lambda r: r["ts"])
@@ -7866,7 +7131,7 @@ def _own_trail_points(hex_id, frm, to):
 def merge_trail_points(own, upstream, max_points=None):
     """Merge own + upstream, dedupe near-duplicates (own wins),
     trim to the current leg, downsample to the point cap."""
-    max_points = TRAIL_BACKFILL_MAX_POINTS if max_points is None \
+    max_points = config.TRAIL_BACKFILL_MAX_POINTS if max_points is None \
         else max_points
     merged = []
     for pt in sorted(list(own) + list(upstream),
@@ -7923,10 +7188,10 @@ def trail_backfill(hex_id, now=None):
     problems: own trail still returns, error noted."""
     now = time.time() if now is None else now
     hex_id = str(hex_id).strip().lower()
-    frm = now - TRAIL_BACKFILL_HOURS * 3600
+    frm = now - config.TRAIL_BACKFILL_HOURS * 3600
     own = _own_trail_points(hex_id, frm, now)
     upstream, error = [], ""
-    if not TRAIL_BACKFILL_ENABLE:
+    if not config.TRAIL_BACKFILL_ENABLE:
         error = "trail backfill disabled"
     elif not re.fullmatch(r"[0-9a-f]{6}", hex_id):
         # ~-prefixed non-ICAO / anonymous addresses have no
@@ -7945,7 +7210,7 @@ def trail_backfill(hex_id, now=None):
             "from": points[0]["ts"] if points else None,
             "to": points[-1]["ts"] if points else None,
             "upstream_error": error,
-            "backfill_enabled": TRAIL_BACKFILL_ENABLE}
+            "backfill_enabled": config.TRAIL_BACKFILL_ENABLE}
 
 
 # ---------------------------------------------------------------- trail export
@@ -8000,8 +7265,8 @@ def trail_export(hex_id, fmt, now=None):
     hex_id = str(hex_id).strip().lower()
     data = trail_backfill(hex_id, now=now)
     points = [p for p in data["points"]
-              if _finite_number(p.get("ts"))
-              and _valid_lat_lon(p.get("lat"), p.get("lon"))]
+              if merge._finite_number(p.get("ts"))
+              and merge._valid_lat_lon(p.get("lat"), p.get("lon"))]
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now))
     safe_hex = re.sub(r"[^0-9a-z-]", "", hex_id) or "aircraft"
     filename = "trail-%s-%s.%s" % (safe_hex, stamp, fmt)
@@ -8031,10 +7296,10 @@ def trail_export(hex_id, fmt, now=None):
             parts.append("<trkseg>")
             for p in run:
                 ele = ("<ele>%.1f</ele>" % (p["alt"] * 0.3048)
-                       if _finite_number(p.get("alt")) else "")
+                       if merge._finite_number(p.get("alt")) else "")
                 ext = "<extensions><source>%s</source>%s</extensions>" \
                     % (src, "<gs_kt>%.0f</gs_kt>" % p["gs"]
-                       if _finite_number(p.get("gs")) else "")
+                       if merge._finite_number(p.get("gs")) else "")
                 parts.append(
                     '<trkpt lat="%.6f" lon="%.6f">%s<time>%s</time>'
                     "%s</trkpt>" % (p["lat"], p["lon"], ele,
@@ -8057,16 +7322,16 @@ def trail_export(hex_id, fmt, now=None):
             # Missing altitudes borrow the nearest known one in
             # the run instead of dipping to sea level.
             known = [p["alt"] for p in run
-                     if _finite_number(p.get("alt"))]
+                     if merge._finite_number(p.get("alt"))]
             fill = known[0] if known else 0.0
             coord_parts = []
             for p in run:
-                if _finite_number(p.get("alt")):
+                if merge._finite_number(p.get("alt")):
                     fill = p["alt"]
                 coord_parts.append("%.6f,%.6f,%.1f" % (
                     p["lon"], p["lat"], fill * 0.3048))
             coords = " ".join(coord_parts)
-            has_alt = any(_finite_number(p.get("alt")) for p in run)
+            has_alt = any(merge._finite_number(p.get("alt")) for p in run)
             parts.append(
                 "<Placemark><name>%s (%s)</name>"
                 "<styleUrl>#%s</styleUrl>"
@@ -8123,13 +7388,13 @@ def detail_depth(hex_id, now=None):
             else:
                 firsts = [v for v in (sightings.get("first_ts"),
                                       pg.get("first_ts"))
-                          if _finite_number(v)]
+                          if merge._finite_number(v)]
                 lasts = [v for v in (sightings.get("last_ts"),
                                      pg.get("last_ts"))
-                         if _finite_number(v)]
+                         if merge._finite_number(v)]
                 counts = [v for v in (sightings.get("sightings"),
                                       pg.get("sightings"))
-                          if _finite_number(v)]
+                          if merge._finite_number(v)]
                 sightings = {
                     "first_ts": min(firsts) if firsts else None,
                     "last_ts": max(lasts) if lasts else None,
@@ -8150,7 +7415,7 @@ def _public_aircraft(rec, pa=None, now=None):
     item["source"] = rec.get("_source")
     pos = rec.get("_pos_time")
     item["age_s"] = round(max(0.0, now - pos), 1) \
-        if _finite_number(pos) else None
+        if merge._finite_number(pos) else None
     if pa:
         item["pa"] = pa
     item["cls"] = classify_aircraft(rec, pa=pa)
@@ -8178,12 +7443,12 @@ def search_aircraft(query, limit=50, now=None, rows=None):
         return {"query": str(query or ""), "total": 0, "returned": 0,
                 "truncated": False, "results": []}
     if rows is None:
-        expire(now=now)
-        with lock:
-            rows = list(aircraft.values())
+        merge.expire(now=now)
+        with airspace.lock:
+            rows = list(airspace.aircraft.values())
     scored = []
     for rec in rows:
-        if not _valid_lat_lon(rec.get("lat"), rec.get("lon")):
+        if not merge._valid_lat_lon(rec.get("lat"), rec.get("lon")):
             continue
         best = None
         for field_order, field in enumerate(("flight", "hex", "r")):
@@ -8235,30 +7500,30 @@ def _source_definitions():
                       "disabled_hint": disabled_hint,
                       "count_label": count_label}
 
-    add("local", "Local receiver", "receiver", bool(LOCAL_URL),
-        LOCAL_POLL_S,
+    add("local", "Local receiver", "receiver", bool(config.LOCAL_URL),
+        config.LOCAL_POLL_S,
         "Set LOCAL_AIRCRAFT_URL to your readsb/tar1090 "
         "aircraft.json (default http://ultrafeeder/data/"
         "aircraft.json).")
-    for rcv in EXTRA_RECEIVERS:
+    for rcv in config.EXTRA_RECEIVERS:
         add(rcv["name"], "Receiver %s" % rcv["name"], "receiver",
-            True, EXTRA_RECEIVER_POLL_S, "")
-    add("adsbfi", "adsb.fi snapshot", "aggregator", bool(ADSBFI_URL),
-        ADSBFI_POLL_S,
+            True, config.EXTRA_RECEIVER_POLL_S, "")
+    add("adsbfi", "adsb.fi snapshot", "aggregator", bool(config.ADSBFI_URL),
+        config.ADSBFI_POLL_S,
         "Set ADSBFI_SNAPSHOT_URL (or leave the default) and feed "
         "adsb.fi from this public IP.")
-    add("flyitaly", "FlyItalyADSB", "aggregator", bool(FIA_KEY),
-        FIA_POLL_S,
+    add("flyitaly", "FlyItalyADSB", "aggregator", bool(config.FIA_KEY),
+        config.FIA_POLL_S,
         "Set FIA_API_KEY in .env (the 1000 km radius needs "
         "feeder Pro).")
-    add("adsblol", "adsb.lol", "aggregator", ADSB_LOL_ENABLE,
-        ADSB_LOL_POLL_S,
+    add("adsblol", "adsb.lol", "aggregator", config.ADSB_LOL_ENABLE,
+        config.ADSB_LOL_POLL_S,
         "Set ADSB_LOL_ENABLE=true (viewport query around the "
         "receiver; ADSB_LOL_API_KEY raises the quota).")
     add("airplanes", "airplanes.live", "aggregator",
-        AIRPLANES_ENABLE, AIRPLANES_POLL_S,
+        config.AIRPLANES_ENABLE, config.AIRPLANES_POLL_S,
         "Set AIRPLANES_LIVE_ENABLE=true (feeder/approval API).")
-    add("adsbhub", "ADSBHub stream", "aggregator", ADSBHUB_ENABLE,
+    add("adsbhub", "ADSBHub stream", "aggregator", config.ADSBHUB_ENABLE,
         None,
         "Set ADSBHUB_ENABLE=true (needs an ADSBHub account + IP "
         "whitelist).",
@@ -8355,13 +7620,13 @@ def _feed_health_entry(name, definition, status, tracked,
     at = status.get("at")
     last_ok = status.get("last_ok_at")
     entry.update(ok=ok, count=count, error=error, at=at)
-    if _finite_number(at):
+    if merge._finite_number(at):
         entry["poll_age_s"] = round(max(0.0, now - at), 1)
-    if _finite_number(last_ok):
+    if merge._finite_number(last_ok):
         entry["last_ok_age_s"] = round(max(0.0, now - last_ok), 1)
     elif ok and entry["poll_age_s"] is not None:
         entry["last_ok_age_s"] = entry["poll_age_s"]
-    if _finite_number(newest_pos):
+    if merge._finite_number(newest_pos):
         # Newest position among aircraft currently attributed to
         # this source in the merge. A source may have reported
         # more that lost the merge, so this is a floor on
@@ -8466,15 +7731,15 @@ def _feed_health_entry(name, definition, status, tracked,
 def _messages_rate():
     """readsb messages/s from stats.json, or None if not
     observable. Cached 10 s; never raises."""
-    if not STATS_URL:
+    if not config.STATS_URL:
         return None
 
     def produce():
         try:
-            return parse_stats_rate(fetch_json(STATS_URL, timeout=5))
+            return parse_stats_rate(net.fetch_json(config.STATS_URL, timeout=5))
         except Exception:
             return None     # cached too: no 5 s stall per poll
-    return cached("stats-rate", 10, produce)
+    return net.cached("stats-rate", 10, produce)
 
 
 def feed_health_report(now=None, status=None, rows=None,
@@ -8483,16 +7748,16 @@ def feed_health_report(now=None, status=None, rows=None,
     /api/health + /api/feed-health)."""
     live = now is None and rows is None
     now = time.time() if now is None else now
-    if not _finite_number(messages_rate) or messages_rate < 0:
+    if not merge._finite_number(messages_rate) or messages_rate < 0:
         messages_rate = None  # NaN rate produced invalid JSON
     if status is None:
-        with lock:
-            status = dict(source_status)
+        with airspace.lock:
+            status = dict(airspace.source_status)
     if rows is None:
         if live:
-            expire(now=now)
-        with lock:
-            rows = list(aircraft.values())
+            merge.expire(now=now)
+        with airspace.lock:
+            rows = list(airspace.aircraft.values())
     tracked, newest = {}, {}
     for rec in rows:
         src = rec.get("_source")
@@ -8500,7 +7765,7 @@ def feed_health_report(now=None, status=None, rows=None,
             continue
         tracked[src] = tracked.get(src, 0) + 1
         pos = rec.get("_pos_time")
-        if _finite_number(pos) and pos > newest.get(src, 0):
+        if merge._finite_number(pos) and pos > newest.get(src, 0):
             newest[src] = pos
     defs = definitions if definitions is not None \
         else _source_definitions()
@@ -8550,39 +7815,39 @@ def feed_health_payload(hours=24):
 
 
 def stats():
-    expire()
-    with lock:
-        rows = list(aircraft.values())
-        status = dict(source_status)
+    merge.expire()
+    with airspace.lock:
+        rows = list(airspace.aircraft.values())
+        status = dict(airspace.source_status)
     by_source = {}
     max_range = None
     for r in rows:
         by_source[r["_source"]] = by_source.get(r["_source"], 0) + 1
-        for rcv in receivers_list():
+        for rcv in feeds.receivers_list():
             if r["_source"] == rcv["name"] and rcv["lat"] is not None:
                 d = haversine_nm(rcv["lat"], rcv["lon"],
                                  r["lat"], r["lon"])
                 max_range = d if max_range is None else max(max_range, d)
     rate = _messages_rate()
     return {
-        "uptime_s": round(time.time() - START_TIME),
+        "uptime_s": round(time.time() - airspace.START_TIME),
         "tracked": len(rows),
         "by_source": by_source,
         "local_count": by_source.get("local", 0),
         "max_range_nm": round(max_range, 1) if max_range else None,
         "messages_rate": rate,
-        "receiver": {"lat": RECEIVER_LAT, "lon": RECEIVER_LON},
+        "receiver": {"lat": config.RECEIVER_LAT, "lon": config.RECEIVER_LON},
         "sources": status,
         "history": {"enabled": bool(history and history.enabled),
                     "rows": history.rows() if history else 0,
                     "error": history.error if history else "not started"},
-        "alerts_configured": bool(ALERT_WEBHOOK_URL),
+        "alerts_configured": bool(config.ALERT_WEBHOOK_URL),
         "storage": storage_status(),
         "plane_alert": (plane_alert.status() if plane_alert else
-                        {"enabled": PLANE_ALERT_ENABLE, "count": 0,
+                        {"enabled": config.PLANE_ALERT_ENABLE, "count": 0,
                          "error": "not started"}),
         "airports": (airports_db.status() if airports_db else
-                     {"enabled": AIRPORTS_ENABLE, "count": 0,
+                     {"enabled": config.AIRPORTS_ENABLE, "count": 0,
                       "error": "not started"}),
         "photo_cache": (photo_cache.stats() if photo_cache else
                         {"enabled": False, "count": 0, "bytes": 0,
@@ -8590,10 +7855,10 @@ def stats():
     }
 
 
-def config():
+def config_payload():
     return {
-        "receiver": {"lat": RECEIVER_LAT, "lon": RECEIVER_LON},
-        "receivers": receivers_list(),
+        "receiver": {"lat": config.RECEIVER_LAT, "lon": config.RECEIVER_LON},
+        "receivers": feeds.receivers_list(),
         "features": {
             "history": bool(history and history.enabled),
             # Playback also works via routed
@@ -8606,37 +7871,37 @@ def config():
             # Alerts are always recorded for /api/alerts + the panel;
             # the webhook only controls external delivery.
             "alerts": True,
-            "alerts_webhook": bool(ALERT_WEBHOOK_URL),
-            "metar": METAR_ENABLE,
-            "airports": AIRPORTS_ENABLE,
+            "alerts_webhook": bool(config.ALERT_WEBHOOK_URL),
+            "metar": config.METAR_ENABLE,
+            "airports": config.AIRPORTS_ENABLE,
             "photo": True,
             "photo_cache": bool(photo_cache and photo_cache.enabled),
             "icons": True,
             "route": True,
-            "airframes": bool(AIRFRAMES_KEY),
-            "interesting": INTERESTING_ENABLE,
+            "airframes": bool(config.AIRFRAMES_KEY),
+            "interesting": config.INTERESTING_ENABLE,
             "watchlist_ui": True,
-            "plane_alert": PLANE_ALERT_ENABLE,
-            "wikipedia_image": WIKIPEDIA_IMAGE_ENABLE,
-            "trail_backfill": TRAIL_BACKFILL_ENABLE,
-            "backup": HISTORY_BACKUP_ENABLE,
+            "plane_alert": config.PLANE_ALERT_ENABLE,
+            "wikipedia_image": config.WIKIPEDIA_IMAGE_ENABLE,
+            "trail_backfill": config.TRAIL_BACKFILL_ENABLE,
+            "backup": config.HISTORY_BACKUP_ENABLE,
             "geofences": bool(pg_store),
             "alert_tuning": True,
             "interesting_tuning": True,
             "coverage_compare": True,
             "coverage_dead_sector_alert":
-                COVERAGE_DEAD_SECTOR_ALERT_ENABLE,
+                config.COVERAGE_DEAD_SECTOR_ALERT_ENABLE,
             "trail_export": True,
             "detail_depth": True,
             "events": bool(pg_store),
             "storage": storage_cfg is not None,
-            "compaction": HISTORY_COMPACT_ENABLE,
+            "compaction": config.HISTORY_COMPACT_ENABLE,
         },
         "sources_enabled": sorted(
             name for name, d in _source_definitions().items()
             if d["enabled"]),
         # Browser-visible by design: it rides in CARTO tile URLs.
-        "carto_api_key": CARTO_API_KEY,
+        "carto_api_key": config.CARTO_API_KEY,
     }
 
 
@@ -8830,15 +8095,15 @@ class Handler(BaseHTTPRequestHandler):
                            "text/css; charset=utf-8", 200,
                            {"Cache-Control": "no-cache"})
         elif path == "/api/health":
-            with lock:
-                body = {"ok": True, "tracked": len(aircraft),
-                        "sources": dict(source_status),
+            with airspace.lock:
+                body = {"ok": True, "tracked": len(airspace.aircraft),
+                        "sources": dict(airspace.source_status),
                         "history": {"enabled": bool(history and history.enabled),
                                     "error": history.error if history else None},
-                        "alerts_configured": bool(ALERT_WEBHOOK_URL),
+                        "alerts_configured": bool(config.ALERT_WEBHOOK_URL),
                         "plane_alert": (plane_alert.status()
                                         if plane_alert else
-                                        {"enabled": PLANE_ALERT_ENABLE,
+                                        {"enabled": config.PLANE_ALERT_ENABLE,
                                          "count": 0,
                                          "error": "not started"}),
                         "photo_cache": {
@@ -8879,11 +8144,11 @@ class Handler(BaseHTTPRequestHandler):
                     bbox=parse_bbox(qs), limit=limit) or []
                 self.send_json({"events": events})
         elif path == "/api/config":
-            self.send_json(config())
+            self.send_json(config_payload())
         elif path == "/api/stats":
             self.send_json(stats())
         elif path == "/api/alerts":
-            with lock:
+            with airspace.lock:
                 self.send_json({"alerts": list(recent_alerts)})
         elif path == "/api/alert-tuning":
             self.send_json(alert_tuning_payload())
@@ -8982,7 +8247,7 @@ class Handler(BaseHTTPRequestHandler):
             days = min(365.0, max(1.0, days))
             compare = qs.get("compare", ["0"])[0] in ("1", "true")
             name = qs.get("receiver", ["local"])[0]
-            rcv = next((r for r in receivers_list()
+            rcv = next((r for r in feeds.receivers_list()
                         if r["name"] == name), None)
             source = qs.get("source", [name])[0] or name
             if rcv is None:
@@ -9003,11 +8268,11 @@ class Handler(BaseHTTPRequestHandler):
                 data["receiver"] = name
                 data["source"] = source
                 data["source_is_receiver"] = source in (
-                    r["name"] for r in receivers_list())
+                    r["name"] for r in feeds.receivers_list())
                 data["available_sources"] = \
                     history.coverage_sources(days=max(14.0, days * 2))
                 data["dead_sector_alert_enabled"] = \
-                    COVERAGE_DEAD_SECTOR_ALERT_ENABLE
+                    config.COVERAGE_DEAD_SECTOR_ALERT_ENABLE
                 self.send_json(data)
         elif path == "/api/receiver-stats":
             self.send_json(receiver_stats())
@@ -9075,9 +8340,9 @@ class Handler(BaseHTTPRequestHandler):
                             "attachment; filename=" + filename})
         elif path == "/api/plane-alert":
             self.send_json(plane_alert.status() if plane_alert else
-                           {"enabled": PLANE_ALERT_ENABLE, "count": 0,
+                           {"enabled": config.PLANE_ALERT_ENABLE, "count": 0,
                             "categories": {}, "updated_at": None,
-                            "source": PLANE_ALERT_URL,
+                            "source": config.PLANE_ALERT_URL,
                             "error": "not started"})
         elif path.startswith("/api/plane-alert/"):
             hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1])
@@ -9110,7 +8375,7 @@ class Handler(BaseHTTPRequestHandler):
             elif photo_cache is not None:
                 self.send_json(photo_cache.get(hex_id))
             else:
-                result = cached(
+                result = net.cached(
                     "photo:" + hex_id.upper(), 86400,
                     lambda: _fetch_photo_meta(hex_id))
                 result = dict(result, cached=False)
@@ -9130,14 +8395,14 @@ class Handler(BaseHTTPRequestHandler):
 
             def get_route():
                 try:
-                    return parse_route(fetch_json(
+                    return parse_route(net.fetch_json(
                         "https://api.adsbdb.com/v0/callsign/"
                         + urllib.parse.quote(callsign, safe="")))
                 except urllib.error.HTTPError as e:
                     if e.code == 404:
                         return None
                     raise
-            result = cached("route:" + callsign, 3600, get_route)
+            result = net.cached("route:" + callsign, 3600, get_route)
             if result is None:
                 self.send_json({"error": "no route known"}, 404)
             else:
@@ -9147,14 +8412,14 @@ class Handler(BaseHTTPRequestHandler):
 
             def get_info():
                 try:
-                    return parse_aircraft_info(fetch_json(
+                    return parse_aircraft_info(net.fetch_json(
                         "https://api.adsbdb.com/v0/aircraft/"
                         + urllib.parse.quote(hex_id, safe="")))
                 except urllib.error.HTTPError as e:
                     if e.code == 404:
                         return None
                     raise
-            result = cached("acinfo:" + hex_id, 86400, get_info)
+            result = net.cached("acinfo:" + hex_id, 86400, get_info)
             if result is None:
                 self.send_json({"error": "unknown aircraft"}, 404)
             else:
@@ -9614,7 +8879,7 @@ class Handler(BaseHTTPRequestHandler):
                                         limit, sampled=sampled))
 
     def handle_airports(self, qs):
-        if not AIRPORTS_ENABLE or airports_db is None:
+        if not config.AIRPORTS_ENABLE or airports_db is None:
             self.send_json({"airports": [], "count": 0, "total": 0,
                             "truncated": False,
                             "type_counts": {t: 0 for t in AIRPORT_TYPES},
@@ -9635,7 +8900,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(airports_db.query(parse_bbox(qs), types, limit))
 
     def handle_metar(self, qs):
-        if not METAR_ENABLE:
+        if not config.METAR_ENABLE:
             self.send_json({"stations": [], "error": "METAR disabled"})
             return
         bbox = parse_bbox(qs) or [-90, -180, 90, 180]
@@ -9646,94 +8911,121 @@ class Handler(BaseHTTPRequestHandler):
         key = "metar:%.1f,%.1f,%.1f,%.1f" % (south, west, north, east)
         url = ("https://aviationweather.gov/api/data/metar"
                "?bbox=%s,%s,%s,%s&format=json" % (south, west, north, east))
-        result = cached(key, 300, lambda: parse_metar(fetch_json(url)))
+        result = net.cached(key, 300, lambda: parse_metar(net.fetch_json(url)))
         self.send_json(result)
 
     def handle_airframes(self, path, qs):
         hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1]).lower()
-        if not AIRFRAMES_KEY:
+        if not config.AIRFRAMES_KEY:
             self.send_json({"messages": [],
                             "error": "AIRFRAMES_API_KEY not set"})
             return
         callsign = qs.get("callsign", [""])[0]
         # Endpoint shape is best-effort (docs evolving); fail gracefully.
         url = "%s/messages?icao=%s&callsign=%s&limit=20" % (
-            AIRFRAMES_BASE, urllib.parse.quote(hex_id),
+            config.AIRFRAMES_BASE, urllib.parse.quote(hex_id),
             urllib.parse.quote(callsign))
         try:
-            result = cached(
+            result = net.cached(
                 "airframes:%s:%s" % (hex_id, callsign), 60,
-                lambda: parse_airframes(fetch_json(url, headers={
-                    "Authorization": "Bearer " + AIRFRAMES_KEY,
-                    "X-Api-Key": AIRFRAMES_KEY})))
+                lambda: parse_airframes(net.fetch_json(url, headers={
+                    "Authorization": "Bearer " + config.AIRFRAMES_KEY,
+                    "X-Api-Key": config.AIRFRAMES_KEY})))
             self.send_json(result)
         except Exception as exc:
             self.send_json({"messages": [], "error": str(exc)})
 
 
+# Alert/interesting-detector state is per hex: drop it with the
+# aircraft (runs inside merge.expire(), under airspace.lock).
+def _expire_alert_state(now):
+    """Cooldowns for hexes with no live aircraft must expire too,
+    or the dicts grow for the process lifetime."""
+    for key in [k for k, ts in _alert_last.items()
+                if now - ts >= alert_cooldown_s(k[1])]:
+        del _alert_last[key]
+    # Interesting-detector state for hexes no longer tracked
+    # would otherwise accumulate every hex ever seen.
+    for h in [h for h in _prev_squawk if h not in airspace.aircraft]:
+        del _prev_squawk[h]
+    for key in [k for k, ts in _interesting_last.items()
+                if now - ts >= max(alert_cooldown_s("interesting"),
+                                   alert_cooldown_s("overhead-pass"),
+                                   interesting_suppression_s())]:
+        del _interesting_last[key]
+    for key in [k for k, ts in _event_alert_last.items()
+                if now - ts >= (alert_cooldown_s(
+                    k[1], explicit_only=True) or 0)]:
+        del _event_alert_last[key]
+
+
+merge.on_accept.append(evaluate_alerts)
+merge.on_expire.append(_expire_alert_state)
+
+
 def main():
     global history, photo_cache, plane_alert, airports_db
-    history = History(HISTORY_DB, HISTORY_ENABLE)
+    history = History(config.HISTORY_DB, config.HISTORY_ENABLE)
     photo_cache = make_photo_cache()
-    plane_alert = PlaneAlertDB(enabled=PLANE_ALERT_ENABLE)
-    airports_db = AirportDB(enabled=AIRPORTS_ENABLE)
+    plane_alert = PlaneAlertDB(enabled=config.PLANE_ALERT_ENABLE)
+    airports_db = AirportDB(enabled=config.AIRPORTS_ENABLE)
     init_storage()
     threads = [threading.Thread(target=recorder, daemon=True)]
-    if PLANE_ALERT_ENABLE:
+    if config.PLANE_ALERT_ENABLE:
         threads.append(threading.Thread(target=plane_alert_refresher,
                                         daemon=True))
-    if AIRPORTS_ENABLE:
+    if config.AIRPORTS_ENABLE:
         threads.append(threading.Thread(target=airports_refresher,
                                         daemon=True))
-    if LOCAL_URL:
+    if config.LOCAL_URL:
         threads.append(threading.Thread(
-            target=poller, args=("local", LOCAL_URL, LOCAL_POLL_S),
+            target=feeds.poller, args=("local", config.LOCAL_URL, config.LOCAL_POLL_S),
             daemon=True))
-    if ADSBFI_URL:
+    if config.ADSBFI_URL:
         threads.append(threading.Thread(
-            target=poller, args=("adsbfi", ADSBFI_URL, ADSBFI_POLL_S),
+            target=feeds.poller, args=("adsbfi", config.ADSBFI_URL, config.ADSBFI_POLL_S),
             daemon=True))
-    fia_url = fia_request_url()
-    if FIA_KEY and fia_url:
+    fia_url = feeds.fia_request_url()
+    if config.FIA_KEY and fia_url:
         threads.append(threading.Thread(
-            target=poller,
-            args=("flyitaly", fia_url, FIA_POLL_S, {"X-Api-Key": FIA_KEY}),
+            target=feeds.poller,
+            args=("flyitaly", fia_url, config.FIA_POLL_S, {"X-Api-Key": config.FIA_KEY}),
             daemon=True))
-    elif FIA_KEY:
-        with lock:
-            source_status["flyitaly"] = {
+    elif config.FIA_KEY:
+        with airspace.lock:
+            airspace.source_status["flyitaly"] = {
                 "ok": False, "count": 0,
                 "error": "READSB_LAT/LON not set for globalmap "
                          "(or set FIA_URL)",
                 "at": time.time()}
     else:
         print("FIA_API_KEY not set; FlyItalyADSB source disabled", flush=True)
-    if ADSBHUB_ENABLE:
-        threads.append(threading.Thread(target=adsbhub_stream, daemon=True))
-    for rcv in EXTRA_RECEIVERS:
+    if config.ADSBHUB_ENABLE:
+        threads.append(threading.Thread(target=feeds.adsbhub_stream, daemon=True))
+    for rcv in config.EXTRA_RECEIVERS:
         threads.append(threading.Thread(
-            target=poller,
-            args=(rcv["name"], rcv["url"], EXTRA_RECEIVER_POLL_S),
+            target=feeds.poller,
+            args=(rcv["name"], rcv["url"], config.EXTRA_RECEIVER_POLL_S),
             daemon=True))
     for enabled, name, base, interval, headers in (
-            (ADSB_LOL_ENABLE, "adsblol", "https://api.adsb.lol",
-             ADSB_LOL_POLL_S,
-             {"x-api-key": ADSB_LOL_KEY} if ADSB_LOL_KEY else None),
-            (AIRPLANES_ENABLE, "airplanes", "https://api.airplanes.live",
-             AIRPLANES_POLL_S, None)):
+            (config.ADSB_LOL_ENABLE, "adsblol", "https://api.adsb.lol",
+             config.ADSB_LOL_POLL_S,
+             {"x-api-key": config.ADSB_LOL_KEY} if config.ADSB_LOL_KEY else None),
+            (config.AIRPLANES_ENABLE, "airplanes", "https://api.airplanes.live",
+             config.AIRPLANES_POLL_S, None)):
         if not enabled:
             continue
-        if RECEIVER_LAT is None:
-            with lock:
-                source_status[name] = {
+        if config.RECEIVER_LAT is None:
+            with airspace.lock:
+                airspace.source_status[name] = {
                     "ok": False, "count": 0,
                     "error": "READSB_LAT/LON not set for globalmap",
                     "at": time.time()}
             continue
-        url = build_point_url(base, RECEIVER_LAT, RECEIVER_LON,
-                              VIEWPORT_RADIUS_NM)
+        url = feeds.build_point_url(base, config.RECEIVER_LAT, config.RECEIVER_LON,
+                              config.VIEWPORT_RADIUS_NM)
         threads.append(threading.Thread(
-            target=poller, args=(name, url, interval, headers), daemon=True))
+            target=feeds.poller, args=(name, url, interval, headers), daemon=True))
     for t in threads:
         t.start()
     import signal as _signal
@@ -9748,10 +9040,10 @@ def main():
         pass
     print("global map on http://0.0.0.0:%d/ (alerts %s, history %s,"
           " photo cache %s)"
-          % (PORT, "on" if ALERT_WEBHOOK_URL else "off",
+          % (config.PORT, "on" if config.ALERT_WEBHOOK_URL else "off",
              "on" if history.enabled else "off",
              "on" if photo_cache.enabled else "off"), flush=True)
-    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+    ThreadingHTTPServer(("0.0.0.0", config.PORT), Handler).serve_forever()
 
 
 if __name__ == "__main__":

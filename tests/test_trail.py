@@ -11,6 +11,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "globalmap"))
 import app  # noqa: E402
+import config  # noqa: E402
+import airspace  # noqa: E402
 
 PAYLOAD = {
     "icao": "abc123", "r": "N123", "t": "B738",
@@ -77,18 +79,18 @@ class MergeTrailTest(unittest.TestCase):
 class TrailBackfillTest(unittest.TestCase):
     def setUp(self):
         app._trail_cache.clear()
-        app.trails.clear()
+        airspace.trails.clear()
         self._history = app.history
         app.history = None
 
     def tearDown(self):
         app.history = self._history
         app._trail_cache.clear()
-        app.trails.clear()
+        airspace.trails.clear()
 
     def test_merge_counts_and_cache(self):
         now = time.time()
-        app.trails["abc123"] = [[40.0, -74.0, now - 60],
+        airspace.trails["abc123"] = [[40.0, -74.0, now - 60],
                                 [40.1, -73.9, now - 30]]
         payload = {"icao": "abc123", "timestamp": now - 3600,
                    "trace": [[0, 39.0, -75.0, 9000, 280, 90, 0, 0,
@@ -107,7 +109,7 @@ class TrailBackfillTest(unittest.TestCase):
 
     def test_upstream_failure_graceful(self):
         now = time.time()
-        app.trails["abc123"] = [[40.0, -74.0, now - 60],
+        airspace.trails["abc123"] = [[40.0, -74.0, now - 60],
                                 [40.1, -73.9, now - 30]]
         err = urllib.error.HTTPError("u", 429, "slow", None, None)
         with mock.patch.object(app, "fetch_adsblol_trace",
@@ -118,7 +120,7 @@ class TrailBackfillTest(unittest.TestCase):
 
     def test_non_icao_skips_upstream(self):
         now = time.time()
-        app.trails["~abc12"] = [[40.0, -74.0, now - 60],
+        airspace.trails["~abc12"] = [[40.0, -74.0, now - 60],
                                 [40.1, -73.9, now - 30]]
         with mock.patch.object(app, "fetch_adsblol_trace") as fetch:
             out = app.trail_backfill("~abc12", now=now)
@@ -134,7 +136,7 @@ class TrailAuditRegressionTest(unittest.TestCase):
     def setUp(self):
         app._trail_cache.clear()
         app._trail_inflight.clear()
-        app.trails.clear()
+        airspace.trails.clear()
         self._history = app.history
         app.history = None
 
@@ -142,7 +144,7 @@ class TrailAuditRegressionTest(unittest.TestCase):
         app.history = self._history
         app._trail_cache.clear()
         app._trail_inflight.clear()
-        app.trails.clear()
+        airspace.trails.clear()
 
     def pt(self, ts, lat=40.0, lon=-74.0, src="own", **kw):
         return {"ts": ts, "lat": lat, "lon": lon, "alt": None,
@@ -249,7 +251,7 @@ class TrailAuditRegressionTest(unittest.TestCase):
                              app._TRAIL_CACHE_MAX_PER_HEX + 1)
         self.assertEqual(cached[-1]["ts"], now - 80000 + 49999 * 1.6)
         self.assertLessEqual(len(out["points"]),
-                             app.TRAIL_BACKFILL_MAX_POINTS)
+                             config.TRAIL_BACKFILL_MAX_POINTS)
 
     def test_history_failure_degrades_to_mem_and_upstream(self):
         class BadHistory:
@@ -260,7 +262,7 @@ class TrailAuditRegressionTest(unittest.TestCase):
 
         now = time.time()
         app.history = BadHistory()
-        app.trails["abc123"] = [[40.0, -74.0, now - 60],
+        airspace.trails["abc123"] = [[40.0, -74.0, now - 60],
                                 [40.1, -73.9, now - 30]]
         payload = {"timestamp": now - 3600, "trace": [
             [0, 39.0, -75.0, 9000, 280, 90, 0],
@@ -272,7 +274,7 @@ class TrailAuditRegressionTest(unittest.TestCase):
 
     def test_trail_endpoint_non_icao_own_only(self):
         now = time.time()
-        app.trails["~abc12"] = [[40.0, -74.0, now - 60],
+        airspace.trails["~abc12"] = [[40.0, -74.0, now - 60],
                                 [40.1, -73.9, now - 30]]
         server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
         thread = threading.Thread(target=server.serve_forever,
