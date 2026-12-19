@@ -1065,11 +1065,8 @@ const terminatorLayer = L.layerGroup().addTo(map);
 const ringLayer = L.layerGroup().addTo(map);
 const trailLayer = L.layerGroup().addTo(map);
 const selectedTrailLayer = L.layerGroup().addTo(map);
-const airportLayer = L.layerGroup().addTo(map);
 const metarLayer = L.layerGroup().addTo(map);
-const aircraftLayer = L.layerGroup().addTo(map);
 const clusterLayer = L.layerGroup().addTo(map);
-const playbackLayer = L.layerGroup().addTo(map);
 const corridorLayer = L.layerGroup().addTo(map);
 const predictionLayer = L.layerGroup().addTo(map);
 const geofenceLayer = L.layerGroup().addTo(map);
@@ -1093,6 +1090,312 @@ const iconPending = new Set();       // names being fetched
 let suppressMove = false;
 let playback = {active: false, playing: false, from: 0, to: 0, byHex: new Map(), timer: null, bucketWidth: null, sampled: false};
 let interestingHexes = new Set(), rareHexes = new Set();
+
+/* ---------- canvas marker layers ----------
+   Aircraft and airports are drawn onto one <canvas> per layer
+   instead of one DOM element per marker. With DOM markers, 10k
+   aircraft were ~72k elements and the map ran at ~3 fps with
+   clustering off; a canvas costs one drawImage per aircraft.
+   Built on L.Renderer (as Leaflet's own L.Canvas is), so panning,
+   zoom animation and padding behave like Leaflet's vector canvas.
+   The canvas ignores pointer events; clicks/hover are hit-tested
+   against the positions recorded while drawing (installCanvasHits). */
+const CanvasMarkerLayer = L.Renderer.extend({
+  options: {padding: 0.1},
+  initialize(options) {
+    L.Renderer.prototype.initialize.call(this, options);
+    this.hits = [];          // flat [x, y, r, item, ...] in layer px
+    this.lastDrawMs = 0;
+    this._queued = false;
+  },
+  _initContainer() {
+    const c = this._container = document.createElement("canvas");
+    c.style.pointerEvents = "none";
+    this._ctx = c.getContext("2d");
+  },
+  _destroyContainer() {
+    L.DomUtil.remove(this._container);
+    delete this._ctx; delete this._container;
+  },
+  _updatePaths() {},          // no Leaflet paths on this renderer
+  _update() {
+    if (this._map._animatingZoom && this._bounds) return;
+    L.Renderer.prototype._update.call(this);
+    this._draw();
+  },
+  /* Draw now (animation tick) or once on the next frame (data or
+     setting changes, several per tick coalesce). */
+  drawNow() { if (this._map && !this._map._animatingZoom) this._update(); },
+  redraw() {
+    if (!this._map || this._queued) return;
+    this._queued = true;
+    requestAnimationFrame(() => { this._queued = false; this.drawNow(); });
+  },
+  _draw() {
+    const b = this._bounds, c = this._container, size = b.getSize();
+    /* An empty layer (airports off) is hidden, not composited. */
+    const empty = this.options.isEmpty && this.options.isEmpty();
+    c.style.display = empty ? "none" : "";
+    if (empty) { this.hits = []; return; }
+    const dpr = window.devicePixelRatio || 1;
+    L.DomUtil.setPosition(c, b.min);
+    const w = Math.round(size.x * dpr), h = Math.round(size.y * dpr);
+    if (c.width !== w || c.height !== h) {
+      c.width = w; c.height = h;
+      c.style.width = size.x + "px"; c.style.height = size.y + "px";
+    }
+    const ctx = this._ctx;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    ctx.setTransform(dpr, 0, 0, dpr, -b.min.x * dpr, -b.min.y * dpr);
+    this.hits = [];
+    const t0 = performance.now();
+    try { this.options.draw.call(this, ctx, b, dpr); }
+    catch (err) { console.error("canvas layer draw failed", err); }
+    this.lastDrawMs = performance.now() - t0;
+  },
+  /* Topmost item drawn within its radius (+slop) of a layer point. */
+  hitTest(pt, slop) {
+    const h = this.hits;
+    for (let i = h.length - 4; i >= 0; i -= 4) {
+      const dx = pt.x - h[i], dy = pt.y - h[i + 1], r = h[i + 2] + (slop || 0);
+      if (dx * dx + dy * dy <= r * r) return h[i + 3];
+    }
+    return null;
+  }
+});
+
+/* lat/lon -> layer px, the same maths as map.latLngToLayerPoint
+   for Web Mercator (unrounded, no allocation per point). */
+function makeProjector() {
+  const out = [0, 0];
+  if (map.options.crs !== L.CRS.EPSG3857) {
+    return (lat, lon) => {
+      const p = map.latLngToLayerPoint([lat, lon]);
+      out[0] = p.x; out[1] = p.y; return out;
+    };
+  }
+  const scale = 256 * Math.pow(2, map.getZoom());
+  const po = map.getPixelOrigin(), d = Math.PI / 180, MAX = 85.0511287798;
+  return (lat, lon) => {
+    const s = Math.sin(Math.max(-MAX, Math.min(MAX, lat)) * d);
+    out[0] = scale * (lon / 360 + 0.5) - po.x;
+    out[1] = scale * (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) - po.y;
+    return out;
+  };
+}
+
+/* Minimal stand-in for L.Marker on live entries: the rest of the
+   map code reads/writes positions through getLatLng/setLatLng. */
+class CanvasPoint {
+  constructor(lat, lng) { this.lat = lat; this.lng = lng; }
+  getLatLng() { return L.latLng(this.lat, this.lng); }
+  setLatLng(p) {
+    if (Array.isArray(p)) { this.lat = p[0]; this.lng = p[1]; }
+    else { this.lat = p.lat; this.lng = p.lng; }
+    return this;
+  }
+}
+
+/* ---- sprites: each icon/colour/size/staleness rasterised once ---- */
+const spriteCache = new Map();   // key -> canvas, or null while loading/failed
+function loadSvgImage(text, color, px) {
+  /* An SVG drawn via <img> needs the namespace and a pixel size
+     (FALLBACK_GLYPH has neither); currentColor resolves from the
+     root's own color. */
+  if (!/xmlns=/.test(text))
+    text = text.replace(/<svg\b/, '<svg xmlns="http://www.w3.org/2000/svg"');
+  const doc = new DOMParser().parseFromString(text, "image/svg+xml");
+  const root = doc.documentElement;
+  if (!root || root.tagName.toLowerCase() !== "svg" ||
+      doc.querySelector("parsererror"))
+    return Promise.reject(new Error("bad svg"));
+  if (!root.getAttribute("viewBox")) {
+    const w = parseFloat(root.getAttribute("width")),
+          h = parseFloat(root.getAttribute("height"));
+    if (w > 0 && h > 0) root.setAttribute("viewBox", "0 0 " + w + " " + h);
+  }
+  root.setAttribute("width", String(px));
+  root.setAttribute("height", String(px));
+  root.setAttribute("style", "color:" + color);
+  const url = "data:image/svg+xml;charset=utf-8," +
+    encodeURIComponent(new XMLSerializer().serializeToString(root));
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = reject;
+    img.src = url;
+  });
+}
+const STALE_SATURATION = [1, 0.65, 0.35, 0.12];   // stale-1..3 as before
+function svgSprite(key, svgText, color, glyphPx, dpr, shadowPx, bucket, onReady) {
+  const hit = spriteCache.get(key);
+  if (hit !== undefined) return hit;
+  if (spriteCache.size > 3000) spriteCache.clear();   // icon-size slider churn
+  spriteCache.set(key, null);
+  const pad = Math.ceil(shadowPx * 2);
+  loadSvgImage(svgText, color, Math.round(glyphPx * dpr)).then(img => {
+    const c = document.createElement("canvas");
+    c.width = c.height = Math.ceil((glyphPx + 2 * pad) * dpr);
+    const g = c.getContext("2d");
+    g.shadowColor = "rgba(0,0,0,.85)";
+    g.shadowBlur = shadowPx * dpr;
+    if (bucket && "filter" in g)
+      g.filter = "saturate(" + STALE_SATURATION[bucket] + ")";
+    g.drawImage(img, pad * dpr, pad * dpr, glyphPx * dpr, glyphPx * dpr);
+    spriteCache.set(key, c);
+    onReady();
+  }).catch(() => { /* stays null: drawn as a plain dot */ });
+  return null;
+}
+/* Plane sprite = the glyph plus its status rings (local receiver,
+   Plane-Alert, watchlist). Rings are circles, so they survive
+   rotation and are baked in; badges and labels are drawn live.
+   Rotation is pre-rendered in 5-degree steps (the old DOM icons
+   also re-rotated in 5-degree buckets): in a 10k-aircraft test,
+   per-aircraft setTransform rotation cost 261 ms per frame without
+   a GPU, pre-rotated sprites at whole pixels 28 ms. */
+function planeSpriteBox(look) {
+  const glyph = Math.max(4, look.size - 6);      // glyph inset 3px, as before
+  return {glyph: glyph,
+          box: Math.max(look.size + 16, Math.ceil(glyph * 1.42) + 6)};
+}
+function planeBaseSprite(look, dpr) {
+  const svg = iconSvgCache.get(look.name);
+  const {glyph, box} = planeSpriteBox(look);
+  const key = "p|" + look.name + "|" + (svg ? 1 : 0) + "|" + look.color +
+    "|" + look.size + "|" + look.bucket + "|" + (look.local ? 1 : 0) +
+    (look.pa ? 1 : 0) + (look.watch ? 1 : 0) + "|" + dpr;
+  const glyphSprite = svgSprite("g" + key, (svg || FALLBACK_GLYPH)
+      .split("{{color}}").join(look.color), look.color, glyph, dpr, 1.5,
+    look.bucket, () => aircraftCanvas.redraw());
+  if (!glyphSprite) return null;
+  const hit = spriteCache.get(key);
+  if (hit) return hit;
+  const c = document.createElement("canvas");
+  c.width = c.height = Math.ceil(box * dpr);
+  c.boxPx = box;
+  const g = c.getContext("2d");
+  g.scale(dpr, dpr);
+  const m = box / 2, half = look.size / 2;
+  if (look.watch) ring(g, m, m, half + 5, "#00bcd4", 2, [4, 3]);
+  if (look.local) {
+    ring(g, m, m, half - 0.25, "#c0392b", 1.5);
+    ring(g, m, m, half - 2, "#fff", 2);
+  }
+  if (look.pa) {
+    ring(g, m, m, half + 3, "rgba(0,0,0,.55)", 1);
+    ring(g, m, m, half + 2, "#f5b301", 2);
+  }
+  const w = glyphSprite.width / dpr;
+  g.drawImage(glyphSprite, m - w / 2, m - w / 2, w, w);
+  spriteCache.set(key, c);
+  return c;
+}
+function planeSprite(look, track, dpr) {
+  const base = planeBaseSprite(look, dpr);
+  if (!base) return null;
+  const step = ((Math.round((isFinite(track) ? track : 0) / 5) % 72) + 72) % 72;
+  if (!step) return base;
+  base.rot = base.rot || new Array(72);
+  let r = base.rot[step];
+  if (!r) {
+    r = base.rot[step] = document.createElement("canvas");
+    r.width = r.height = base.width;
+    r.boxPx = base.boxPx;
+    const g = r.getContext("2d");
+    g.translate(base.width / 2, base.height / 2);
+    g.rotate(step * 5 * Math.PI / 180);
+    g.drawImage(base, -base.width / 2, -base.height / 2);
+  }
+  return r;
+}
+
+/* ---- aircraft drawing ---- */
+function ring(ctx, x, y, r, color, width, dash) {
+  ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI);
+  ctx.lineWidth = width; ctx.strokeStyle = color;
+  if (dash) ctx.setLineDash(dash);
+  ctx.stroke();
+  if (dash) ctx.setLineDash([]);
+}
+function badge(ctx, x, y, bg, fg, ch) {
+  ctx.beginPath(); ctx.arc(x, y, 7.5, 0, 2 * Math.PI);
+  ctx.fillStyle = bg; ctx.fill();
+  ctx.lineWidth = 1; ctx.strokeStyle = "#111"; ctx.stroke();
+  ctx.fillStyle = fg; ctx.fillText(ch, x, y + 0.5);
+}
+function emergencyPulse(now) {   // CSS pulse: 1 -> 1.35, .8 s, alternate
+  const ph = (now % 1600) / 800, p = ph > 1 ? 2 - ph : ph;
+  return 1 + 0.35 * (0.5 - 0.5 * Math.cos(Math.PI * p));
+}
+/* One aircraft at layer point (x, y). Positions are rounded to
+   whole pixels (sub-pixel placement resamples every sprite). */
+function drawAircraftItem(layer, ctx, x, y, look, track, item, dpr, now) {
+  x = Math.round(x); y = Math.round(y);
+  const scale = look.emergency ? emergencyPulse(now) : 1;
+  const half = look.size / 2 * scale;
+  const sp = planeSprite(look, track, dpr);
+  if (sp) {
+    const w = sp.boxPx * scale;
+    ctx.drawImage(sp, Math.round(x - w / 2), Math.round(y - w / 2), w, w);
+  } else {
+    ctx.beginPath(); ctx.arc(x, y, Math.max(3, half / 3), 0, 2 * Math.PI);
+    ctx.fillStyle = look.color; ctx.fill();
+  }
+  if (look.pa || look.watch || look.interesting || look.rare) {
+    ctx.font = "800 9px system-ui, sans-serif";
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    const o = half - 2.5 * scale;
+    if (look.pa) badge(ctx, x + o, y - o, "#f5b301", "#111", "!");
+    if (look.watch) badge(ctx, x + o, y + o, "#00bcd4", "#062a30", "★");
+    if (look.interesting) badge(ctx, x - o, y - o, "#ff9100", "#2a1500", "◆");
+    if (look.rare) badge(ctx, x - o, y + o, "#ab47bc", "#fff", "●");
+  }
+  if (look.label) {
+    ctx.font = "600 11px system-ui, sans-serif";
+    ctx.textAlign = "left"; ctx.textBaseline = "middle";
+    const lx = x + half - 2, ly = y - half + 12 * scale;
+    ctx.lineJoin = "round"; ctx.lineWidth = 3; ctx.strokeStyle = "#fff";
+    ctx.strokeText(look.label, lx, ly);
+    ctx.fillStyle = "#111"; ctx.fillText(look.label, lx, ly);
+  }
+  layer.hits.push(x, y, half + 2, item);
+}
+let pbItems = [];   // playback snapshot: {hex, lat, lon, ac, best, look, labelHidden}
+function drawAircraftCanvas(ctx, b, dpr) {
+  const proj = makeProjector();
+  const minX = b.min.x - 60, minY = b.min.y - 60,
+        maxX = b.max.x + 60, maxY = b.max.y + 60;
+  const now = performance.now();
+  const top = [];   // emergencies/selected/followed: drawn last, on top
+  let pulsing = false;
+  const one = (item, lat, lon, look, last) => {
+    const p = proj(lat, lon);
+    const x = p[0], y = p[1];
+    if (x < minX || x > maxX || y < minY || y > maxY) return;
+    if (!last && (look.emergency || (item.ac && (item.ac.hex === selectedHex ||
+                                                  item.ac.hex === followHex)))) {
+      top.push(item); return;
+    }
+    if (look.emergency) pulsing = true;
+    drawAircraftItem(this, ctx, x, y, look, item.ac.track, item, dpr, now);
+  };
+  for (const e of entries.values())
+    if (e.visible && e.look)
+      one(e, e.marker.lat, e.marker.lng, e.look, false);
+  for (const m of pbItems)
+    if (m.look) one(m, m.lat, m.lon, m.look, false);
+  for (const item of top) {
+    if (item.marker) one(item, item.marker.lat, item.marker.lng, item.look, true);
+    else one(item, item.lat, item.lon, item.look, true);
+  }
+  /* Keep the pulse moving when nothing else redraws (playback,
+     or a stalled feed); live animate() ticks redraw anyway. */
+  if (pulsing && playback.active) this.redraw();
+}
+const aircraftCanvas = new CanvasMarkerLayer({pane: "markerPane",
+                                              draw: drawAircraftCanvas});
 let interestingLoadedAt = 0, rareLoadedAt = 0;
 
 /* source filter checkboxes */
@@ -1692,41 +1995,29 @@ function iconStaleBucket(ac, opts) {
     ? opts.ageS : ac.age_s;
   return staleBucket(age);
 }
-function iconFor(ac, opts) {
+/* What one aircraft looks like, as plain data for the canvas
+   (drawAircraftItem): cached per entry and only recomputed when
+   iconKeyFor changes. Heading is not in it -- it is applied at
+   draw time, so turning aircraft cost nothing extra. */
+function aircraftLook(ac, opts) {
   opts = opts || {};
   const name = iconNameFor(ac);
   ensureIcon(name);
-  const size = iconSizeFor(name, ac);
-  const showPa = !!ac.pa && (!$("lPlaneAlertBadges") || $("lPlaneAlertBadges").checked);
-  const showWatch = isWatchlisted(ac) &&
-    (!$("lWatchlistRing") || $("lWatchlistRing").checked);
-  const showInteresting = interestingHexes.has(String(ac.hex || "").toLowerCase()) &&
-    $("lInterestingMarkers") && $("lInterestingMarkers").checked;
-  const showRare = rareHexes.has(String(ac.hex || "").toLowerCase()) &&
-    $("lRareMarkers") && $("lRareMarkers").checked;
-  const bucket = iconStaleBucket(ac, opts);
-  const cls = "plane-wrap" + (ac.source === "local" ? " local" : "") +
-              (isEmergency(ac) ? " emergency" : "") +
-              (showPa ? " plane-alert" : "") +
-              (showWatch ? " watchlisted" : "") +
-              (bucket ? " stale-" + bucket : "");
-  const label = labelsVisible() && !opts.labelHidden
-    ? '<span class="plane-label" style="left:' + (size - 2) + 'px">' +
-      esc(displayLabel(ac)) + "</span>" : "";
-  const color = colorFor(ac);
-  const svg = (iconSvgCache.get(name) || FALLBACK_GLYPH)
-    .split("{{color}}").join(color);
-  const html = '<div class="' + cls + '" style="width:' + size + 'px;height:' +
-    size + 'px;color:' + color + '">' +
-    '<div class="plane-glyph" style="transform:' + glyphRotation(ac) + '">' +
-    svg + "</div>" +
-    (showPa ? '<span class="pa-badge" title="Plane-Alert listed">!</span>' : "") +
-    (showWatch ? '<span class="ac-badge watch-badge" title="Watchlisted">★</span>' : "") +
-    (showInteresting ? '<span class="ac-badge interesting-badge" title="Interesting">◆</span>' : "") +
-    (showRare ? '<span class="ac-badge rare-badge" title="Rare / first-seen">●</span>' : "") +
-    label + "</div>";
-  return L.divIcon({className: "plane-icon", html: html,
-                    iconSize: [size, size], iconAnchor: [size / 2, size / 2]});
+  return {
+    name: name,
+    size: iconSizeFor(name, ac),
+    color: colorFor(ac),
+    local: ac.source === "local",
+    emergency: isEmergency(ac),
+    pa: !!ac.pa && (!$("lPlaneAlertBadges") || $("lPlaneAlertBadges").checked),
+    watch: isWatchlisted(ac) &&
+      (!$("lWatchlistRing") || $("lWatchlistRing").checked),
+    interesting: interestingHexes.has(String(ac.hex || "").toLowerCase()) &&
+      !!$("lInterestingMarkers") && $("lInterestingMarkers").checked,
+    rare: rareHexes.has(String(ac.hex || "").toLowerCase()) &&
+      !!$("lRareMarkers") && $("lRareMarkers").checked,
+    bucket: iconStaleBucket(ac, opts),
+    label: labelsVisible() && !opts.labelHidden ? displayLabel(ac) : ""};
 }
 function iconKeyFor(ac, opts) {
   opts = opts || {};
@@ -1743,34 +2034,15 @@ function iconKeyFor(ac, opts) {
           labelsVisible() && !opts.labelHidden ? displayLabel(ac) : "",
           iconStaleBucket(ac, opts)].join("|");
 }
-/* Heading is not part of the icon key: rebuilding the whole SVG
-   icon each time a turning aircraft crossed a 5-degree step was the
-   main source of DOM churn. The glyph's rotation is set in place
-   instead (on every poll, and when Leaflet (re)creates the element
-   on add, whose HTML may carry an older heading). */
-function glyphRotation(ac) {
-  /* 0.1 deg steps: the browser serialises style.transform to 3
-     decimals, so unrounded headings never compared equal and
-     every glyph was rewritten on every poll. */
-  const t = (typeof ac.track === "number" && isFinite(ac.track)) ? ac.track : 0;
-  return "rotate(" + Math.round(t * 10) / 10 + "deg)";
-}
-function applyRotation(e) {
-  const el = e.marker.getElement();
-  const glyph = el && el.querySelector(".plane-glyph");
-  if (!glyph) return;
-  const rot = glyphRotation(e.ac);
-  if (glyph.style.transform !== rot) glyph.style.transform = rot;
-}
 function refreshIcons() {
   for (const e of entries.values()) {
     const opts = {labelHidden: !!e.labelHidden, ageS: liveAgeS(e)};
     const k = iconKeyFor(e.ac, opts);
     if (k !== e.iconKey) {
-      e.iconKey = k; e.marker.setIcon(iconFor(e.ac, opts));
+      e.iconKey = k; e.look = aircraftLook(e.ac, opts);
     }
-    applyRotation(e);
   }
+  aircraftCanvas.redraw();
 }
 /* Age buckets cross thresholds between polls (and if the merger
    goes unreachable no poll lands at all): re-check icons on a
@@ -1837,12 +2109,7 @@ function refreshMarkerLayout() {
     for (const hex of c.hexes) clustered.add(hex);
   for (const it of items) {
     it.e.clustered = clustered.has(it.hex);
-    const show = it.e.passes && !it.e.clustered;
-    if (show && !it.e.visible) {
-      aircraftLayer.addLayer(it.e.marker); it.e.visible = true;
-    } else if (!show && it.e.visible) {
-      aircraftLayer.removeLayer(it.e.marker); it.e.visible = false;
-    }
+    it.e.visible = it.e.passes && !it.e.clustered;
   }
   for (const c of plan.clusters) {
     const latlng = map.containerPointToLatLng([c.x, c.y]);
@@ -2262,9 +2529,7 @@ async function refreshMarkerSets(force) {
 function applyFilters() {
   for (const e of entries.values()) {
     e.passes = passes(e.ac) && !playback.active;
-    if (!e.passes && e.visible) {
-      aircraftLayer.removeLayer(e.marker); e.visible = false;
-    }
+    if (!e.passes) e.visible = false;
   }
   /* Clustering/declutter decide which passing markers are drawn;
      counts below use e.passes so clustered aircraft still count. */
@@ -2346,35 +2611,46 @@ function extrapolated(e, nowMs) {
   return [lat, lon];
 }
 let lastFrame = 0;
+/* Redraw only as often as aircraft visibly move: each full-canvas
+   redraw has a fixed raster cost, and at world zoom a 500 kt jet
+   moves ~0.01 px/s, so a 30 fps redraw was pure waste (62% of the
+   main thread in a 12k-aircraft benchmark). The tick allows at
+   most ~0.4 px of movement for the fastest visible aircraft:
+   ~1 s when zoomed out, ~30 fps zoomed in. An emergency on screen
+   keeps >= ~15 fps for its pulse, and the measured draw cost
+   (x6) is a floor so one huge view cannot saturate the page. */
+const tickState = {maxGs: 600, emergency: false};
+function canvasTickMs() {
+  const c = map.getCenter();
+  const mpp = 40075016.686 * Math.max(0.05, Math.cos(c.lat * Math.PI / 180)) /
+              (256 * Math.pow(2, map.getZoom()));
+  const pxPerS = Math.max(50, tickState.maxGs) * 0.514444 / mpp;
+  let ms = 400 / pxPerS;
+  if (tickState.emergency) ms = Math.min(ms, 66);
+  return Math.max(33, Math.min(1000, Math.max(ms, aircraftCanvas.lastDrawMs * 6)));
+}
 let lastPredictionDraw = 0;
 let lastPredictionPos = null;  // marker latlng at last cone draw
 function animate(ts) {
-  requestAnimationFrame(animate);
-  const interval = entries.size > 1000 ? 200 : 50;
-  if (ts - lastFrame < interval) return;
+  /* Sleep between ticks instead of requesting every frame: an
+     idle rAF loop makes the browser produce (and, without a GPU,
+     composite) a frame 60x a second even when nothing moved. */
+  const interval = canvasTickMs();
+  if (interval > 50) setTimeout(() => requestAnimationFrame(animate), interval - 17);
+  else requestAnimationFrame(animate);
+  /* The timer path lands a few ms early (rAF alignment); allow
+     that slack only there, or the rAF path would draw every frame. */
+  if (ts - lastFrame < (interval > 50 ? interval - 20 : interval)) return;
   lastFrame = ts;
   if (playback.active) return;
   const now = Date.now();
-  /* Only markers on screen (plus a margin) are eased: the poll's
-     padded bbox keeps ~40% more markers on the layer than are in
-     view. Off-screen ones catch up when they come into view (the
-     >0.5 deg snap below covers long absences, e.g. after a pan). The selected and
-     followed aircraft always animate (cone, centering). */
-  const vb = map.getBounds().pad(0.1);
-  const vS = vb.getSouth(), vN = vb.getNorth(),
-        vW = vb.getWest(), vE = vb.getEast();
-  const off = (lat, lng) => lat < vS || lat > vN || lng < vW || lng > vE;
+  let maxGs = 0, emergency = false;
   for (const e of entries.values()) {
     if (!e.visible) continue;
-    const cur = e.marker.getLatLng();
+    if (typeof e.ac.gs === "number" && e.ac.gs > maxGs) maxGs = e.ac.gs;
+    if (e.look && e.look.emergency) emergency = true;
+    const cur = e.marker;
     const p = extrapolated(e, now);
-    /* Skip only when both the drawn and the target position are
-       off screen: an aircraft flying into view must still move. */
-    if (off(cur.lat, cur.lng) && off(p[0], p[1]) &&
-        e.ac.hex !== selectedHex && e.ac.hex !== followHex) continue;
-    // Smooth toward the target instead of snapping: poll updates and
-    // source switches (fresh local vs 30 s snapshot) otherwise make
-    // markers jump. Snap only when far off (new/teleported track).
     const dLat = p[0] - cur.lat;
     let dLon = p[1] - cur.lng;
     if (dLon > 180) dLon -= 360; else if (dLon < -180) dLon += 360;
@@ -2386,6 +2662,9 @@ function animate(ts) {
                           normLon(cur.lng + dLon * alpha)]);
     }
   }
+  tickState.maxGs = Math.min(maxGs, 800);
+  tickState.emergency = emergency;
+  aircraftCanvas.drawNow();
   if ((followHex || selectedHex) && now - lastPredictionDraw >= 500) {
     /* Only when the marker actually moved >= 2 px since the last
        cone draw (both points projected now, so panning cancels):
@@ -3665,11 +3944,6 @@ setInterval(refreshSelectedTrail, 15000);
 $("lTrailAltColor").addEventListener("change", () => {
   if (selectedTrailPoints.length) drawSelectedTrail(selectedTrailPoints);
 });
-function bindAircraftMarker(entry) {
-  /* No Leaflet popup: clicking opens the right-side detail panel. */
-  entry.marker.on("click", () => openAircraftDetail(entry.ac));
-  entry.marker.on("add", () => applyRotation(entry));
-}
 
 /* ---------- live aircraft poll ---------- */
 function bboxParam() {
@@ -3683,7 +3957,9 @@ async function refreshAircraft() {
   if (playback.active) return;
   const seq = ++aircraftSeq;
   try {
-    const data = await getJSON("/api/aircraft?bbox=" + bboxParam() + "&limit=10000");
+    /* 20000 = the server's cap: with the canvas renderer the whole
+       world (~10-15k aircraft) fits, so nothing is dropped. */
+    const data = await getJSON("/api/aircraft?bbox=" + bboxParam() + "&limit=20000");
     if (seq !== aircraftSeq) return;  // stale bbox response
     const seen = new Set();
     const now = Date.now();
@@ -3693,13 +3969,14 @@ async function refreshAircraft() {
       seen.add(ac.hex);
       let e = entries.get(ac.hex);
       if (!e) {
-        e = {marker: L.marker([ac.lat, ac.lon], {icon: iconFor(ac)}),
+        /* Clicks reach openAircraftDetail via the canvas hit test
+           (installCanvasHits); no per-aircraft DOM. */
+        e = {marker: new CanvasPoint(ac.lat, ac.lon),
              ac: ac, baseLat: ac.lat, baseLon: ac.lon, baseTime: now,
              receivedAt: now, passes: false, clustered: false,
-             labelHidden: false,
-             iconKey: iconKeyFor(ac), visible: false};
+             labelHidden: false, iconKey: null, look: null,
+             visible: false};
         entries.set(ac.hex, e);
-        bindAircraftMarker(e);
       }
       e.ac = ac;
       e.baseLat = ac.lat; e.baseLon = ac.lon;
@@ -3708,16 +3985,12 @@ async function refreshAircraft() {
       const opts = {labelHidden: !!e.labelHidden};
       const k = iconKeyFor(ac, opts);
       if (k !== e.iconKey) {
-        e.iconKey = k; e.marker.setIcon(iconFor(ac, opts));
+        e.iconKey = k; e.look = aircraftLook(ac, opts);
       }
-      applyRotation(e);
       // No snap here: animate() eases the marker to the new position.
     }
     for (const [hex, e] of entries) {
-      if (!seen.has(hex)) {
-        if (e.visible) aircraftLayer.removeLayer(e.marker);
-        entries.delete(hex);
-      }
+      if (!seen.has(hex)) entries.delete(hex);
     }
     applyFilters();
     if (pendingSelectedHex && Date.now() > pendingSelectedUntil)
@@ -3961,6 +4234,9 @@ $("lTerminator").addEventListener("change", drawTerminator);
 setInterval(drawTerminator, 5 * 60 * 1000);
 
 /* ---------- trails ---------- */
+/* Up to 1000 trails x 5 fade segments, redrawn every 15 s: one
+   canvas instead of thousands of SVG paths. */
+const trailRenderer = L.canvas({padding: 0.3});
 let trailsSeq = 0;
 async function refreshTrails() {
   if (!$("lTrails").checked) return;
@@ -3987,11 +4263,12 @@ async function refreshTrails() {
           if (b <= a) continue;
           L.polyline(pts.slice(a, b + 1), {color: "#1565c0", weight: 2,
             opacity: baseOpacity * (0.15 + 0.85 * (i + 1) / chunks),
-            interactive: false}).addTo(trailLayer);
+            interactive: false, renderer: trailRenderer}).addTo(trailLayer);
         }
       } else {
         L.polyline(pts, {color: "#1565c0", weight: 2,
-          opacity: baseOpacity, interactive: false}).addTo(trailLayer);
+          opacity: baseOpacity, interactive: false,
+          renderer: trailRenderer}).addTo(trailLayer);
       }
       drawn++;
     }
@@ -4045,6 +4322,42 @@ function updateAirportTypeCounts(counts) {
       el.textContent = "(" + counts[type].toLocaleString() + ")";
   }
 }
+/* Airports on a canvas in their own pane (350: under trails and
+   aircraft), up to 2000 per view; previously each was a DOM marker
+   with a CSS mask, drop-shadow, popup and tooltip, all rebuilt on
+   every pan. Same look: type colour, 40% opacity, zoom-scaled. */
+const AIRPORT_COLORS = {large_airport: "#90caf9", medium_airport: "#a5d6a7",
+  small_airport: "#ce93d8", heliport: "#ffcc80", seaplane_base: "#ffcc80"};
+const AIRPORT_OPACITY = 0.4;
+const airportSvg = {};   // "airport" | "heliport" -> svg text
+for (const name of ["airport", "heliport"])
+  fetch("/" + name + ".svg").then(r => r.ok ? r.text() : null)
+    .then(t => { if (t) { airportSvg[name] = t; airportCanvas.redraw(); } })
+    .catch(() => {});
+let airportItems = [];
+function drawAirportCanvas(ctx, b, dpr) {
+  const proj = makeProjector();
+  ctx.globalAlpha = AIRPORT_OPACITY;
+  for (const ap of airportItems) {
+    const p = proj(ap.lat, ap.lon), x = p[0], y = p[1];
+    if (x < b.min.x - 30 || x > b.max.x + 30 ||
+        y < b.min.y - 30 || y > b.max.y + 30) continue;
+    const name = ap.type === "heliport" ? "heliport" : "airport";
+    const color = AIRPORT_COLORS[ap.type] || "#90caf9";
+    const svg = airportSvg[name];
+    const sp = svg && svgSprite("a|" + name + "|" + color + "|" + ap.size + "|" + dpr,
+      svg, color, ap.size, dpr, 2, 0, () => airportCanvas.redraw());
+    if (sp) {
+      const w = sp.width / dpr;
+      ctx.drawImage(sp, Math.round(x - w / 2), Math.round(y - w / 2), w, w);
+    }
+    this.hits.push(x, y, ap.size / 2, ap);
+  }
+  ctx.globalAlpha = 1;
+}
+const airportCanvas = new CanvasMarkerLayer({pane: "airports",
+  draw: drawAirportCanvas, isEmpty: () => !airportItems.length});
+function clearAirports() { airportItems = []; airportCanvas.redraw(); }
 async function refreshAirports() {
   if (!$("lAirports").checked || !config.features.airports) {
     const status = $("airportStatus");
@@ -4077,7 +4390,7 @@ async function refreshAirports() {
         (data.total || 0).toLocaleString() +
         " in view (largest first) — zoom in or uncheck types."
       : (data.error ? "Airport data: " + data.error : "");
-    airportLayer.clearLayers();
+    const items = [];
     for (const ap of data.airports || []) {
       if (typeof ap.lat !== "number" || typeof ap.lon !== "number") continue;
       const size = Math.round((ap.type === "large_airport" ? 26 :
@@ -4089,28 +4402,23 @@ async function refreshAirports() {
         ap.municipality, ap.iso_country,
         ap.elev_ft != null ? "elev " + ap.elev_ft + " ft" : ""]
         .filter(Boolean).join(" · ");
-      const html = "<b>" + esc(title) + "</b>" +
-        (details ? "<br>" + esc(details) : "");
-      L.marker([ap.lat, ap.lon], {
-        keyboard: false, title: title, pane: "airports",
-        opacity: 0.4, zIndexOffset: -1000,
-        icon: L.divIcon({className: "airport-icon airport-" +
-          String(ap.type || "").replace(/_/g, "-"),
-          iconSize: [size, size], iconAnchor: [size / 2, size / 2],
-          html: '<span class="airport-glyph" aria-hidden="true"></span>'})
-      }).bindPopup(html).bindTooltip(esc(ident || ap.name || ""))
-        .addTo(airportLayer);
+      items.push({lat: ap.lat, lon: ap.lon, type: ap.type, size: size,
+                  tip: ident || ap.name || "",
+                  html: "<b>" + esc(title) + "</b>" +
+                        (details ? "<br>" + esc(details) : "")});
     }
+    airportItems = items;
+    airportCanvas.redraw();
   } catch (e) { /* keep old layer on error */ }
 }
 $("lAirports").addEventListener("change", () => {
   if ($("lAirports").checked) refreshAirports();
-  else { airportsSeq++; airportLayer.clearLayers(); }
+  else { airportsSeq++; clearAirports(); }
 });
 for (const id of AIRPORT_TYPE_BOXES)
   $(id).addEventListener("change", () => {
     if ($("lAirports").checked) refreshAirports();
-    else { airportsSeq++; airportLayer.clearLayers(); }
+    else { airportsSeq++; clearAirports(); }
   });
 $("airportTypesAll").addEventListener("click", () => {
   for (const id of AIRPORT_TYPE_BOXES) $(id).checked = true;
@@ -4123,6 +4431,9 @@ $("airportTypesNone").addEventListener("click", () => {
 
 /* ---------- METAR ---------- */
 const FLTCAT_COLORS = {VFR: "#2ecc71", MVFR: "#29b6f6", IFR: "#ff1744", LIFR: "#e040fb"};
+/* METAR stations (thousands worldwide) on a canvas renderer;
+   Leaflet still hit-tests them for the tooltip and popup. */
+const metarRenderer = L.canvas({padding: 0.3});
 let metarSeq = 0;
 async function refreshMetar() {
   if (!$("lMetar").checked || !config.features.metar) return;
@@ -4142,7 +4453,7 @@ async function refreshMetar() {
         " · vis " + (st.visib != null ? esc(st.visib) : "—") +
         " · altim " + (st.altim != null ? esc(st.altim) : "—");
       L.circleMarker([st.lat, st.lon], {
-        radius: 7, color: "#111", weight: 1,
+        radius: 7, color: "#111", weight: 1, renderer: metarRenderer,
         fillColor: FLTCAT_COLORS[st.fltcat] || "#9e9e9e", fillOpacity: 0.9
       }).bindPopup(html).bindTooltip(esc(st.icao || "")).addTo(metarLayer);
     }
@@ -4584,12 +4895,30 @@ async function fetchHistory(preserveWindow) {
   }
   renderPlayback();
 }
+function openPlaybackDetail(m) {
+  const ac = m.ac, best = m.best;
+  detailHex = null;
+  const star = $("detailStar");
+  if (star) { star.classList.remove("on"); star.disabled = false;
+    star.setAttribute("aria-pressed", "false");
+    star.title = "watchlist applies to live aircraft";
+    star.setAttribute("aria-label", star.title);
+    star.onclick = null; delete star.dataset.hex; }
+  if ($("starMsg")) $("starMsg").textContent = "";
+  pendingSelectedHex = null;
+  if (selectedHex) clearSelectedTrail(selectedHex);
+  openDetailPanel(labelFor(ac),
+    '<div class="ac-detail"><b>' + esc(labelFor(ac)) + "</b> " +
+    esc(m.hex.toUpperCase()) + "<br>" + esc(fmtTime(best.ts)) +
+    " · alt " +
+    (typeof best.alt === "number"
+     ? esc(best.alt.toLocaleString()) + " ft" : "—") +
+    '<br><span class="muted">playback position</span></div>');
+}
 function renderPlayback() {
   if (!playback.active) return;
   const t = playback.from + parseFloat($("pbScrub").value);
-  playbackLayer.clearLayers();
-  let shown = 0;
-  const pbMarkers = [];
+  const items = [];
   for (const [hex, pts] of playback.byHex) {
     /* binary search nearest point */
     let lo = 0, hi = pts.length - 1, best = null;
@@ -4609,47 +4938,27 @@ function renderPlayback() {
                 source: "history", squawk: null, dbFlags: 0};
     if (idx > 0 && pts[idx + 1]) ac.track = bearingDeg(pts[idx - 1], pts[idx + 1]);
     else if (idx > 0) ac.track = bearingDeg(pts[idx - 1], best);
-    const marker = L.marker([best.lat, best.lon], {icon: iconFor(ac)})
-      .addTo(playbackLayer);
-    pbMarkers.push({hex: hex, ac: ac, marker: marker});
-    marker.on("click", () => {
-      detailHex = null;
-      const star = $("detailStar");
-      if (star) { star.classList.remove("on"); star.disabled = false;
-        star.setAttribute("aria-pressed", "false");
-        star.title = "watchlist applies to live aircraft";
-        star.setAttribute("aria-label", star.title);
-        star.onclick = null; delete star.dataset.hex; }
-      if ($("starMsg")) $("starMsg").textContent = "";
-      pendingSelectedHex = null;
-      if (selectedHex) clearSelectedTrail(selectedHex);
-      openDetailPanel(labelFor(ac),
-        '<div class="ac-detail"><b>' + esc(labelFor(ac)) + "</b> " +
-        esc(hex.toUpperCase()) + "<br>" + esc(fmtTime(best.ts)) +
-        " · alt " +
-        (typeof best.alt === "number"
-         ? esc(best.alt.toLocaleString()) + " ft" : "—") +
-        '<br><span class="muted">playback position</span></div>');
-    });
-    shown++;
+    items.push({hex: hex, lat: best.lat, lon: best.lon, ac: ac, best: best,
+                labelHidden: false, look: null});
   }
   /* Same label declutter as live (clustering stays live-only:
      playback is a historical snapshot, not the live picture). */
   if ((!$("lLabelDeclutter") || $("lLabelDeclutter").checked) &&
-      labelsVisible() && pbMarkers.length > 1) {
-    const items = pbMarkers.map(m => {
-      const pt = map.latLngToContainerPoint(m.marker.getLatLng());
+      labelsVisible() && items.length > 1) {
+    const decl = items.map(m => {
+      const pt = map.latLngToContainerPoint([m.lat, m.lon]);
       return {hex: m.hex, x: pt.x + 14, y: pt.y,
               w: displayLabel(m.ac).length * 6.6 + 6,
               priority: labelPriority(m.ac, {}),
               force: isEmergency(m.ac)};
     });
-    const shownLabels = planLabelDeclutter(items);
-    for (const m of pbMarkers)
-      if (!shownLabels.has(m.hex))
-        m.marker.setIcon(iconFor(m.ac, {labelHidden: true}));
+    const shownLabels = planLabelDeclutter(decl);
+    for (const m of items) m.labelHidden = !shownLabels.has(m.hex);
   }
-  $("pbTime").textContent = new Date(t * 1000).toLocaleString() + " · " + shown + " aircraft" +
+  for (const m of items) m.look = aircraftLook(m.ac, {labelHidden: m.labelHidden});
+  pbItems = items;
+  aircraftCanvas.drawNow();
+  $("pbTime").textContent = new Date(t * 1000).toLocaleString() + " · " + items.length + " aircraft" +
     (playback.sampled ? " (sampled)" : "");
   setStatus("PLAYBACK — live polling paused");
 }
@@ -4669,7 +4978,7 @@ $("pbToggle").addEventListener("change", async () => {
   } else {
     playbackSeq++;  // in-flight history must not land after off
     stopPlaybackTimer();
-    playbackLayer.clearLayers();
+    pbItems = []; aircraftCanvas.redraw();
     $("pbTime").textContent = "live";
     applyFilters();               // shows live markers again
     refreshAircraft();
@@ -6253,7 +6562,7 @@ function applyStateObject(state, opts) {
     if ($("lTrails").checked) refreshTrails();
   else { trailsSeq++; trailLayer.clearLayers(); }
     if ($("lAirports").checked) refreshAirports();
-  else { airportsSeq++; airportLayer.clearLayers(); }
+  else { airportsSeq++; clearAirports(); }
     if ($("lMetar").checked) refreshMetar();
   else { metarSeq++; metarLayer.clearLayers(); }
     if ($("lCorridors") && $("lCorridors").checked) refreshCorridors();
@@ -7723,7 +8032,7 @@ function applyFeatures() {
   /* seq++ so a response already in flight (toggled on before
      /api/config landed) cannot repopulate a disabled layer
      whose checkbox the user can no longer turn off. */
-  if (!f.airports) { airportsSeq++; airportLayer.clearLayers(); }
+  if (!f.airports) { airportsSeq++; clearAirports(); }
   $("lMetar").disabled = !f.metar;
   /* A restored-on layer whose feature is off must not draw (its checkbox
      is disabled, so the user could not turn it off); the checked state
@@ -7752,7 +8061,69 @@ function applyFeatures() {
   $("evRefresh").disabled = !featureOn("events");
   $("storageRefresh").disabled = !featureOn("storage");
 }
+/* Clicks and hover for the canvas layers. A capture listener on
+   the map container runs before Leaflet's own handlers: a hit
+   stops the event, as clicking a DOM marker used to (aircraft
+   clicks never reached map click handlers). Aircraft win over
+   airports. Controls, popups, tooltips and the DOM markers still
+   in the marker pane (cluster badges, geofence vertices) keep
+   their clicks, and geofence drawing is never interrupted. */
+function installCanvasHits() {
+  const el = map.getContainer();
+  const coarse = window.matchMedia && matchMedia("(pointer: coarse)").matches;
+  const slop = coarse ? 8 : 2;
+  const skip = ev => !!fenceMode || !(ev.target instanceof Element) ||
+    !!ev.target.closest(".leaflet-control-container, .leaflet-popup-pane, " +
+                        ".leaflet-tooltip-pane, .leaflet-marker-icon");
+  const find = ev => {
+    const pt = map.mouseEventToLayerPoint(ev);
+    const ac = aircraftCanvas.hitTest(pt, slop);
+    if (ac) return {kind: "aircraft", item: ac};
+    const ap = $("lAirports").checked && airportCanvas.hitTest(pt, slop);
+    return ap ? {kind: "airport", item: ap} : null;
+  };
+  el.addEventListener("click", ev => {
+    if (skip(ev) || (map.dragging && map.dragging.moved())) return;
+    const hit = find(ev);
+    if (!hit) return;
+    ev.stopPropagation();
+    if (hit.kind === "airport") {
+      L.popup().setLatLng([hit.item.lat, hit.item.lon])
+        .setContent(hit.item.html).openOn(map);
+    } else if (hit.item.best) {
+      openPlaybackDetail(hit.item);
+    } else {
+      openAircraftDetail(hit.item.ac);
+    }
+  }, true);
+  const tip = L.tooltip({direction: "top", offset: [0, -8]});
+  let hoverQueued = false, lastMove = null, tipFor = null;
+  el.addEventListener("mousemove", ev => {
+    lastMove = ev;
+    if (hoverQueued) return;
+    hoverQueued = true;
+    requestAnimationFrame(() => {
+      hoverQueued = false;
+      const hit = lastMove && !skip(lastMove) &&
+        !el.classList.contains("leaflet-drag-target") && find(lastMove);
+      el.style.cursor = hit ? "pointer" : "";
+      const ap = hit && hit.kind === "airport" ? hit.item : null;
+      if (ap !== tipFor) {
+        tipFor = ap;
+        if (ap && ap.tip) map.openTooltip(tip.setLatLng([ap.lat, ap.lon])
+                                             .setContent(esc(ap.tip)));
+        else map.closeTooltip(tip);
+      }
+    });
+  });
+  el.addEventListener("mouseleave", () => {
+    el.style.cursor = ""; tipFor = null; map.closeTooltip(tip);
+  });
+}
 async function init() {
+  airportCanvas.addTo(map);
+  aircraftCanvas.addTo(map);
+  installCanvasHits();
   loadIcons();
   refreshAircraft();
   try {

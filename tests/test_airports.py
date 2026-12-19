@@ -551,9 +551,11 @@ class FrontendTests(unittest.TestCase):
         self.assertIn('flag("airports", "lAirports")', html)
         self.assertIn("refreshAirports(); refreshMetar();", html)
         self.assertIn("OurAirports (public domain)", html)
-        self.assertIn('mask: url("/airport.svg")', self.css)
-        self.assertIn('url("/heliport.svg")', self.css)
-        self.assertIn(".airport-heliport .airport-glyph", self.css)
+        # canvas-drawn airport/heliport glyphs from the served SVGs
+        self.assertIn('for (const name of ["airport", "heliport"])', html)
+        self.assertIn('fetch("/" + name + ".svg")', html)
+        self.assertIn('ap.type === "heliport" ? "heliport" : "airport"',
+                      html)
 
     def test_airport_type_checkboxes(self):
         html = self.html
@@ -593,9 +595,11 @@ class FrontendTests(unittest.TestCase):
         self.assertIn('map.createPane("airports")', html)
         self.assertIn('map.getPane("airports").style.zIndex = 350',
                       html)
-        self.assertIn('pane: "airports"', html)
-        self.assertIn("opacity: 0.4", html)
-        self.assertIn("opacity: 0.4;", css)
+        self.assertIn('new CanvasMarkerLayer({pane: "airports"', html)
+        self.assertIn("const AIRPORT_OPACITY = 0.4", html)
+        self.assertIn("ctx.globalAlpha = AIRPORT_OPACITY", html)
+        # aircraft canvas sits in the marker pane, above airports
+        self.assertIn('new CanvasMarkerLayer({pane: "markerPane"', html)
         # Zoom-scaled size: 40% zoomed out, full size by zoom 9.
         self.assertIn("function airportIconScale(zoom)", html)
         self.assertIn("return 0.4 + (zoom - 3) * 0.1;", html)

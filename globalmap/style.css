@@ -154,21 +154,6 @@ details.cat-dragging { opacity: .45; }
 .list li:hover { background: #232a33; }
 .emerg-text { color: #ff6b6b; font-weight: 700; }
 .plane-icon { background: transparent; border: 0; }
-/* Airport markers: bundled crossed-runways + tower SVG used as a
-   mask so marker colour follows airport size on any basemap. */
-.airport-icon { background: transparent; border: 0; color: #90caf9;
-  opacity: 0.4;
-  filter: drop-shadow(0 0 2px rgba(0,0,0,.9)); }
-.airport-medium-airport { color: #a5d6a7; }
-.airport-small-airport { color: #ce93d8; }
-.airport-heliport, .airport-seaplane-base { color: #ffcc80; }
-.airport-glyph { display: block; width: 100%; height: 100%;
-  background: currentColor;
-  -webkit-mask: url("/airport.svg") center / contain no-repeat;
-  mask: url("/airport.svg") center / contain no-repeat; }
-.airport-heliport .airport-glyph {
-  -webkit-mask-image: url("/heliport.svg");
-  mask-image: url("/heliport.svg"); }
 .airport-type-filters { margin: 2px 0 4px 22px; }
 .airport-type-filters label { display: block; }
 /* Prediction-cone horizon times: bare text on the cone, rotated
@@ -180,58 +165,10 @@ details.cat-dragging { opacity: .45; }
   text-shadow: 0 0 3px rgba(0,0,0,.95), 0 0 6px rgba(0,0,0,.8),
     1px 1px 2px rgba(0,0,0,.9), -1px -1px 2px rgba(0,0,0,.9);
 }
-.plane-wrap { position: relative; width: 28px; height: 28px; opacity: 1; }
-.plane-wrap.local::before {
-  content: ""; position: absolute; inset: 1px; border: 2px solid #fff;
-  border-radius: 50%; box-shadow: 0 0 0 1.5px #c0392b, 0 0 5px rgba(0,0,0,.6);
-}
-.plane-glyph { position: absolute; inset: 3px; filter: drop-shadow(0 0 1.5px rgba(0,0,0,.8)); }
-.plane-glyph svg { display: block; width: 100%; height: 100%; }
-.plane-wrap.emergency { animation: pulse .8s ease-in-out infinite alternate; }
-/* Plane-Alert listed: gold ring + badge, composes with the white
-   local-receiver ring (drawn inside it) and altitude colour. */
-.plane-wrap.plane-alert::after {
-  content: ""; position: absolute; inset: -3px; border: 2px solid #f5b301;
-  border-radius: 50%; box-shadow: 0 0 0 1px rgba(0,0,0,.55), 0 0 7px rgba(245,179,1,.75);
-  pointer-events: none;
-}
-.pa-badge {
-  position: absolute; right: -5px; top: -5px; width: 13px; height: 13px;
-  border-radius: 50%; background: #f5b301; color: #111; font-size: 9px;
-  font-weight: 800; line-height: 13px; text-align: center;
-  border: 1px solid #111; pointer-events: none; z-index: 2;
-}
+/* Aircraft and airport markers are drawn on canvas (index.html,
+   drawAircraftItem / drawAirportCanvas), not styled here. */
 .pa-text { color: #f5b301; font-weight: 600; }
-.ac-badge {
-  position: absolute; width: 13px; height: 13px; border-radius: 50%;
-  font-size: 9px; font-weight: 800; line-height: 13px; text-align: center;
-  border: 1px solid #111; pointer-events: none; z-index: 2;
-}
-.watch-badge { right: -5px; bottom: -5px; background: #00bcd4; color: #062a30; }
-.interesting-badge { left: -5px; top: -5px; background: #ff9100; color: #2a1500; }
-.rare-badge { left: -5px; bottom: -5px; background: #ab47bc; color: #fff; }
-.plane-wrap.watchlisted::before {
-  content: ""; position: absolute; inset: -6px; border: 2px dashed #00bcd4;
-  border-radius: 50%; pointer-events: none;
-}
-@keyframes pulse {
-  from { transform: scale(1); }
-  to   { transform: scale(1.35); }
-}
-.plane-label {
-  position: absolute; left: 26px; top: 5px; white-space: nowrap;
-  font-size: 11px; font-weight: 600; color: #111;
-  text-shadow: 0 0 3px #fff, 0 0 3px #fff, 0 0 3px #fff;
-  pointer-events: none;
-}
-
 .mil-text { color: #e040fb; }
-/* Staleness honesty: older data desaturates only -- aircraft
-   icons always stay at 100% opacity (emergencies never
-   desaturate; see staleBucket). Bucket classes from iconFor. */
-.plane-wrap.stale-1 { filter: saturate(.65); }
-.plane-wrap.stale-2 { filter: saturate(.35); }
-.plane-wrap.stale-3 { filter: saturate(.12); }
 .cluster-badge {
   width: 34px; height: 34px; border-radius: 50%; cursor: pointer;
   background: rgba(21,101,192,.88); color: #fff; font-weight: 800;

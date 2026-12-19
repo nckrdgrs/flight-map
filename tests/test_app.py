@@ -932,7 +932,9 @@ class FrontendPersistenceTest(unittest.TestCase):
         self.assertNotIn("Move category up", html)
         self.assertNotIn("cat-controls", html)
         self.assertIn("function openAircraftDetail", html)
-        self.assertIn('entry.marker.on("click"', html)
+        # aircraft are canvas-drawn: a click is hit-tested and
+        # opens the detail panel (no popup)
+        self.assertIn("openAircraftDetail(hit.item.ac)", html)
         self.assertNotIn("openPopup", html)
         self.assertNotIn("bindAircraftPopup", html)
         self.assertNotIn("legendCollapsed", html)
