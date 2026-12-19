@@ -308,349 +308,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": str(exc)}, 502)
 
     def route(self, path, qs):
-        if path in ("/", "/index.html"):
-            self.send_body(INDEX.read_bytes(), "text/html; charset=utf-8")
-        elif path == "/style.css":
-            # no-cache: index.html is served uncached, so a
-            # rebuild's new HTML must not pair with up to an
-            # hour of stale CSS from the same URL.
-            self.send_body(STYLE.read_bytes(),
-                           "text/css; charset=utf-8", 200,
-                           {"Cache-Control": "no-cache"})
-        elif path == "/api/health":
-            with airspace.lock:
-                body = {"ok": True, "tracked": len(airspace.aircraft),
-                        "sources": dict(airspace.source_status),
-                        "history": {"enabled": bool(historydb.history and historydb.history.enabled),
-                                    "error": historydb.history.error if historydb.history else None},
-                        "alerts_configured": bool(config.ALERT_WEBHOOK_URL),
-                        "plane_alert": (planealert.plane_alert.status()
-                                        if planealert.plane_alert else
-                                        {"enabled": config.PLANE_ALERT_ENABLE,
-                                         "count": 0,
-                                         "error": "not started"}),
-                        "photo_cache": {
-                            "enabled": bool(photos.photo_cache
-                                            and photos.photo_cache.enabled),
-                            "error": (photos.photo_cache.error
-                                      if photos.photo_cache else None)}}
-            body["feed_health"] = feedhealth.feed_health_report(
-                messages_rate=feedhealth._messages_rate())
-            self.send_json(body)
-        elif path == "/api/storage":
-            self.send_json(stores.storage_status())
-        elif path == "/api/geofences":
-            if stores.pg_store is None or not stores.pg_store.status().get(
-                    "schema_ready"):
-                self.send_json({"geofences": [],
-                                "error": "postgres unavailable"})
-            else:
-                self.send_json({"geofences":
-                                stores._fences_public(stores.refresh_fences())})
-        elif path == "/api/events":
-            if stores.pg_store is None or not stores.pg_store.status().get(
-                    "schema_ready"):
-                self.send_json({"events": [],
-                                "error": "postgres unavailable"})
-            else:
-                frm, to = self.time_range(qs) \
-                    if ("from" in qs or "to" in qs) else (None, None)
-                try:
-                    limit = min(1000, max(1, int(
-                        qs.get("limit", ["100"])[0])))
-                except ValueError:
-                    limit = 100
-                events = stores.pg_store.query_events(
-                    start=frm, end=to,
-                    hex=qs.get("hex", [None])[0] or None,
-                    kind=qs.get("kind", [None])[0] or None,
-                    bbox=parse_bbox(qs), limit=limit) or []
-                self.send_json({"events": events})
-        elif path == "/api/config":
-            self.send_json(config_payload())
-        elif path == "/api/stats":
-            self.send_json(feedhealth.stats())
-        elif path == "/api/alerts":
-            with airspace.lock:
-                self.send_json({"alerts": list(alerts.recent_alerts)})
-        elif path == "/api/alert-tuning":
-            self.send_json(alerts.alert_tuning_payload())
-        elif path.startswith("/api/detail/"):
-            hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1])
-            if not re.fullmatch(r"~?[0-9a-zA-Z-]{1,16}",
-                                hex_id or ""):
-                self.send_json({"error": "bad hex"}, 400)
-            else:
-                self.send_json(views.detail_depth(hex_id.lower()))
-        elif path == "/api/aircraft":
-            bbox = parse_bbox(qs)
-            try:
-                limit = min(20000, max(1, int(qs.get("limit", ["3000"])[0])))
-            except ValueError:
-                limit = 3000
-            self.send_json(views.snapshot(bbox, limit))
-        elif path == "/api/search":
-            try:
-                limit = min(100, max(1, int(
-                    qs.get("limit", ["50"])[0])))
-            except ValueError:
-                limit = 50
-            self.send_json(views.search_aircraft(
-                qs.get("q", [""])[0], limit=limit))
-        elif path == "/api/trails":
-            self.send_json(views.trails_snapshot(
-                parse_bbox(qs), hex_id=qs.get("hex", [None])[0]))
-        elif path.startswith("/api/trail/") \
-                and path.endswith("/export"):
-            hex_id = urllib.parse.unquote(path.split("/")[3])
-            if not re.fullmatch(r"~?[0-9a-zA-Z-]{1,16}",
-                                hex_id or ""):
-                self.send_json({"error": "bad hex"}, 400)
-            else:
-                try:
-                    filename, ctype, body = trail.trail_export(
-                        hex_id.lower(),
-                        qs.get("format", ["gpx"])[0])
-                except ValueError as exc:
-                    self.send_json({"error": str(exc)}, 400)
-                else:
-                    self.send_body(
-                        body, ctype, 200,
-                        {"Content-Disposition":
-                         "attachment; filename=%s" % filename})
-        elif path.startswith("/api/trail/"):
-            hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1])
-            # Accept every id normalize() can put on the map
-            # (~-prefixed and other non-ICAO forms included);
-            # trail_backfill serves those own-history-only and
-            # only sends exact 6-hex ICAO ids upstream.
-            if not re.fullmatch(r"~?[0-9a-zA-Z-]{1,16}",
-                                hex_id or ""):
-                self.send_json({"error": "bad hex"}, 400)
-            else:
-                self.send_json(trail.trail_backfill(hex_id.lower()))
-        elif path in ("/airport.svg", "/heliport.svg"):
-            self.send_body(airport_icon_bytes()
-                           if path == "/airport.svg"
-                           else heliport_icon_bytes(),
-                           "image/svg+xml", 200,
-                           {"Cache-Control": "public, max-age=3600",
-                            "Content-Security-Policy":
-                                "default-src 'none'; sandbox",
-                            "X-Content-Type-Options": "nosniff"})
-        elif path == "/api/airports":
-            self.handle_airports(qs)
-        elif path == "/api/metar":
-            self.handle_metar(qs)
-        elif path == "/api/history":
-            self.handle_history(qs)
-        elif path.startswith("/api/history/"):
-            frm, to = self.time_range(qs)
-            hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1])
-            try:
-                limit = min(50000, max(1, int(
-                    qs.get("limit", ["10000"])[0])))
-            except ValueError:
-                limit = 10000
-            payload = hotcold._history_payload(None, frm, to, limit,
-                                       hex_id=hex_id.lower(),
-                                       sampled=True)
-            payload["hex"] = hex_id.lower()
-            self.send_json(payload)
-        elif path == "/api/coverage":
-            # Period + previous-period overlay (item 13) and
-            # per-source polar: `source` is a receiver name
-            # (local/extra, the default), a recorded aggregator
-            # source, or "all". Aggregator/all polars plot where
-            # attributed positions were seen relative to the
-            # receiver -- labelled as such, not receiver coverage.
-            days = float(qs.get("days", ["30"])[0])
-            if not math.isfinite(days):
-                raise ValueError("days")
-            days = min(365.0, max(1.0, days))
-            compare = qs.get("compare", ["0"])[0] in ("1", "true")
-            name = qs.get("receiver", ["local"])[0]
-            rcv = next((r for r in feeds.receivers_list()
-                        if r["name"] == name), None)
-            source = qs.get("source", [name])[0] or name
-            if rcv is None:
-                self.send_json({"error": "unknown receiver"}, 404)
-            elif not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", source):
-                self.send_json({"error": "bad source"}, 400)
-            elif historydb.history is None or not historydb.history.enabled:
-                self.send_json({"receiver": name, "sectors": [],
-                                "dead_sectors": [],
-                                "available_sources": [],
-                                "settings": historydb.coverage.coverage_settings(historydb.history),
-                                "error": "history disabled"})
-            else:
-                data = historydb.history.coverage(
-                    rcv["lat"], rcv["lon"],
-                    source=None if source == "all" else source,
-                    days=days, compare=compare)
-                data["receiver"] = name
-                data["source"] = source
-                data["source_is_receiver"] = source in (
-                    r["name"] for r in feeds.receivers_list())
-                data["available_sources"] = \
-                    historydb.history.coverage_sources(days=max(14.0, days * 2))
-                data["dead_sector_alert_enabled"] = \
-                    config.COVERAGE_DEAD_SECTOR_ALERT_ENABLE
-                self.send_json(data)
-        elif path == "/api/receiver-stats":
-            self.send_json(analysis.receiver_stats())
-        elif path == "/api/feed-health":
-            hours = float(qs.get("hours", ["24"])[0])
-            if not math.isfinite(hours):
-                raise ValueError("hours")
-            hours = min(168.0, max(1.0, hours))
-            self.send_json(feedhealth.feed_health_payload(hours))
-        elif path == "/api/rhythm":
-            days = float(qs.get("days", ["7"])[0])
-            if not math.isfinite(days):
-                raise ValueError("days")
-            days = min(90.0, max(1.0, days))
-            self.send_json(historydb.history.rhythm(days) if historydb.history
-                           else {"buckets": [],
-                                 "settings": historydb.rhythm.rhythm_settings(None)})
-        elif path == "/api/interesting":
-            self.send_json(analysis.interesting_aircraft())
-        elif path == "/api/interesting-tuning":
-            self.send_json(analysis.interesting_tuning_payload())
-        elif path == "/api/visitors":
-            limit = min(500, max(1, int(qs.get("limit", ["50"])[0])))
-            self.send_json({"visitors": historydb.history.visitors(limit)
-                            if historydb.history else []})
-        elif path == "/api/corridors":
-            days = float(qs.get("days", ["7"])[0])
-            if not math.isfinite(days):
-                raise ValueError("days")
-            days = min(90.0, max(1.0, days))
-            self.send_json(analysis.corridors_cached(days))
-        elif path == "/api/deviations":
-            self.send_json(analysis.deviations())
-        elif path == "/api/passes":
-            self.send_json(analysis.overhead_passes())
-        elif path == "/api/icon-coverage":
-            days = float(qs.get("days", ["7"])[0])
-            if not math.isfinite(days):
-                raise ValueError("days")
-            days = min(90.0, max(1.0, days))
-            self.send_json(historydb.history.icon_coverage(days) if historydb.history
-                           else {"family_only": [],
-                                 "fallback": [], "covered_count": 0,
-                                 "days": days, "source": "live-only",
-                                 "settings":
-                                     historydb.reports.icon_coverage_settings(None)})
-        elif path == "/api/icon-coverage/export":
-            days = float(qs.get("days", ["7"])[0])
-            if not math.isfinite(days):
-                raise ValueError("days")
-            days = min(90.0, max(1.0, days))
-            fmt = qs.get("format", ["csv"])[0].lower()
-            if fmt not in ("csv", "txt"):
-                raise ValueError("format")
-            # Export is the full tracked list, not the panel's
-            # capped payload.
-            data = historydb.history.icon_coverage(days, limit=None) \
-                if historydb.history else {"family_only": [],
-                                 "fallback": [],
-                                 "source": "live-only"}
-            body, ctype, filename = historydb.reports.icon_coverage_export(
-                data, fmt, days)
-            self.send_body(body, ctype, 200,
-                           {"Content-Disposition":
-                            "attachment; filename=" + filename})
-        elif path == "/api/plane-alert":
-            self.send_json(planealert.plane_alert.status() if planealert.plane_alert else
-                           {"enabled": config.PLANE_ALERT_ENABLE, "count": 0,
-                            "categories": {}, "updated_at": None,
-                            "source": config.PLANE_ALERT_URL,
-                            "error": "not started"})
-        elif path.startswith("/api/plane-alert/"):
-            hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1])
-            entry = planealert.plane_alert_lookup(hex_id)
-            if entry is None:
-                self.send_json({"error": "not listed"}, 404)
-            else:
-                self.send_json({"hex": planealert._pa_key(hex_id), "pa": entry})
-        elif path == "/api/watchlists":
-            self.send_json(watchlists.watchlist_payload())
-        elif path == "/api/export/aircraft.json":
-            self.send_body(json.dumps(views.snapshot(parse_bbox(qs), 20000)),
-                           "application/json", 200,
-                           {"Content-Disposition":
-                            "attachment; filename=aircraft.json"})
-        elif path == "/api/export/aircraft.csv":
-            self.send_csv_aircraft(qs)
-        elif path == "/api/export/history.csv":
-            self.send_csv_history(qs)
-        elif path == "/api/icons":
-            self.send_json(icons.icons_manifest())
-        elif path.startswith("/icons/") and path.endswith(".svg"):
-            self.handle_icon(path)
-        elif path.startswith("/api/photo/") and path.endswith("/image"):
-            self.handle_photo_image(path)
-        elif path.startswith("/api/photo/"):
-            hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1])
-            if not photos.HEX_RE.match(hex_id):
-                self.send_json({"error": "bad hex"}, 400)
-            elif photos.photo_cache is not None:
-                self.send_json(photos.photo_cache.get(hex_id))
-            else:
-                result = net.cached(
-                    "photo:" + hex_id.upper(), 86400,
-                    lambda: photos._fetch_photo_meta(hex_id))
-                result = dict(result, cached=False)
-                self.send_json(result)
-        elif path == "/api/wikipedia-image":
-            result = wikipedia.wikipedia_image(
-                registration=qs.get("registration", [""])[0],
-                type_name=qs.get("type_name", [""])[0],
-                type_code=qs.get("type_code", [""])[0],
-                operator=qs.get("operator", [""])[0])
-            if result is None:
-                self.send_json({"error": "no Wikipedia image found"}, 404)
-            else:
-                self.send_json(result)
-        elif path.startswith("/api/route/"):
-            callsign = urllib.parse.unquote(path.rsplit("/", 1)[1]).upper()
-
-            def get_route():
-                try:
-                    return enrichment.parse_route(net.fetch_json(
-                        "https://api.adsbdb.com/v0/callsign/"
-                        + urllib.parse.quote(callsign, safe="")))
-                except urllib.error.HTTPError as e:
-                    if e.code == 404:
-                        return None
-                    raise
-            result = net.cached("route:" + callsign, 3600, get_route)
-            if result is None:
-                self.send_json({"error": "no route known"}, 404)
-            else:
-                self.send_json(result)
-        elif path.startswith("/api/aircraft-info/"):
-            hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1]).lower()
-
-            def get_info():
-                try:
-                    return enrichment.parse_aircraft_info(net.fetch_json(
-                        "https://api.adsbdb.com/v0/aircraft/"
-                        + urllib.parse.quote(hex_id, safe="")))
-                except urllib.error.HTTPError as e:
-                    if e.code == 404:
-                        return None
-                    raise
-            result = net.cached("acinfo:" + hex_id, 86400, get_info)
-            if result is None:
-                self.send_json({"error": "unknown aircraft"}, 404)
-            else:
-                self.send_json(result)
-        elif path.startswith("/api/airframes/"):
-            self.handle_airframes(path, qs)
-        else:
-            self.send_body("not found", "text/plain", 404)
+        self.dispatch(self.GET_ROUTES, self.GET_PREFIX_ROUTES,
+                      path, qs)
 
     def do_POST(self):
         if self.reject_cross_site():
@@ -670,46 +329,8 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             self.send_json({"error": "bad JSON body"}, 400)
             return
-        if path == "/api/watchlists":
-            try:
-                watchlists.watchlist_create(body.get("name"))
-            except ValueError as exc:
-                self.send_json({"error": str(exc)}, 400)
-                return
-            except Exception as exc:
-                self.send_json({"error": "save failed: %s" % exc}, 500)
-                return
-            self.send_json(watchlists.watchlist_payload())
-        elif path.startswith("/api/watchlists/"):
-            parts = path.split("/")
-            # /api/watchlists/{id}            update/rename/enable/default
-            # /api/watchlists/{id}/entries    add entry
-            if len(parts) == 4:
-                self.handle_watchlist_update(parts[3], body)
-            elif len(parts) == 5 and parts[4] == "entries":
-                self.handle_watchlist_entry_add(body, parts[3])
-            else:
-                self.send_body("not found", "text/plain", 404)
-        elif path == "/api/alert-tuning":
-            self.handle_alert_tuning_write(body)
-        elif path == "/api/alert-tuning/reset":
-            self.handle_alert_tuning_write(alerts._default_tuning())
-        elif path == "/api/interesting-tuning/reset":
-            self.handle_interesting_tuning_write(
-                analysis._default_interesting_tuning())
-        elif path == "/api/geofences":
-            self.handle_geofence_write(body, None)
-        elif path.startswith("/api/geofences/"):
-            parts = path.split("/")
-            # /api/geofences/{id}/duplicate|rename|test-webhook
-            if len(parts) == 5 and parts[4] in (
-                    "duplicate", "rename", "test-webhook"):
-                self.handle_geofence_action(parts[3], parts[4], body)
-            else:
-                self.handle_geofence_write(
-                    body, path.rsplit("/", 1)[1])
-        else:
-            self.send_body("not found", "text/plain", 404)
+        self.dispatch(self.POST_ROUTES, self.POST_PREFIX_ROUTES,
+                      path, body)
 
     def do_PUT(self):
         if self.reject_cross_site():
@@ -726,17 +347,567 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             self.send_json({"error": "bad JSON body"}, 400)
             return
-        if path == "/api/alert-tuning":
-            self.handle_alert_tuning_write(body)
-        elif path.startswith("/api/watchlists/") \
-                and len(path.split("/")) == 4:
-            self.handle_watchlist_update(path.split("/")[3], body)
-        elif path == "/api/interesting-tuning":
-            self.handle_interesting_tuning_write(body)
-        elif path.startswith("/api/geofences/"):
-            self.handle_geofence_write(body, path.rsplit("/", 1)[1])
+        self.dispatch(self.PUT_ROUTES, self.PUT_PREFIX_ROUTES,
+                      path, body)
+
+    def dispatch(self, exact, prefix, path, arg):
+        """Route tables (bottom of this class): exact paths first,
+        then prefix rules in order; anything else is a 404."""
+        handler = exact.get(path)
+        if handler is None:
+            for test, fn in prefix:
+                if test(path):
+                    handler = fn
+                    break
+        if handler is None:
+            self.send_body("not found", "text/plain", 404)
+            return
+        handler(self, path, arg)
+
+    def get_index(self, path, qs):
+        # GET / or /index.html
+        self.send_body(INDEX.read_bytes(), "text/html; charset=utf-8")
+
+    def get_style_css(self, path, qs):
+        # GET /style.css
+        # no-cache: index.html is served uncached, so a
+        # rebuild's new HTML must not pair with up to an
+        # hour of stale CSS from the same URL.
+        self.send_body(STYLE.read_bytes(),
+                       "text/css; charset=utf-8", 200,
+                       {"Cache-Control": "no-cache"})
+
+    def get_health(self, path, qs):
+        # GET /api/health
+        with airspace.lock:
+            body = {"ok": True, "tracked": len(airspace.aircraft),
+                    "sources": dict(airspace.source_status),
+                    "history": {"enabled": bool(historydb.history and historydb.history.enabled),
+                                "error": historydb.history.error if historydb.history else None},
+                    "alerts_configured": bool(config.ALERT_WEBHOOK_URL),
+                    "plane_alert": (planealert.plane_alert.status()
+                                    if planealert.plane_alert else
+                                    {"enabled": config.PLANE_ALERT_ENABLE,
+                                     "count": 0,
+                                     "error": "not started"}),
+                    "photo_cache": {
+                        "enabled": bool(photos.photo_cache
+                                        and photos.photo_cache.enabled),
+                        "error": (photos.photo_cache.error
+                                  if photos.photo_cache else None)}}
+        body["feed_health"] = feedhealth.feed_health_report(
+            messages_rate=feedhealth._messages_rate())
+        self.send_json(body)
+
+    def get_storage(self, path, qs):
+        # GET /api/storage
+        self.send_json(stores.storage_status())
+
+    def get_geofences(self, path, qs):
+        # GET /api/geofences
+        if stores.pg_store is None or not stores.pg_store.status().get(
+                "schema_ready"):
+            self.send_json({"geofences": [],
+                            "error": "postgres unavailable"})
+        else:
+            self.send_json({"geofences":
+                            stores._fences_public(stores.refresh_fences())})
+
+    def get_events(self, path, qs):
+        # GET /api/events
+        if stores.pg_store is None or not stores.pg_store.status().get(
+                "schema_ready"):
+            self.send_json({"events": [],
+                            "error": "postgres unavailable"})
+        else:
+            frm, to = self.time_range(qs) \
+                if ("from" in qs or "to" in qs) else (None, None)
+            try:
+                limit = min(1000, max(1, int(
+                    qs.get("limit", ["100"])[0])))
+            except ValueError:
+                limit = 100
+            events = stores.pg_store.query_events(
+                start=frm, end=to,
+                hex=qs.get("hex", [None])[0] or None,
+                kind=qs.get("kind", [None])[0] or None,
+                bbox=parse_bbox(qs), limit=limit) or []
+            self.send_json({"events": events})
+
+    def get_config(self, path, qs):
+        # GET /api/config
+        self.send_json(config_payload())
+
+    def get_stats(self, path, qs):
+        # GET /api/stats
+        self.send_json(feedhealth.stats())
+
+    def get_alerts(self, path, qs):
+        # GET /api/alerts
+        with airspace.lock:
+            self.send_json({"alerts": list(alerts.recent_alerts)})
+
+    def get_alert_tuning(self, path, qs):
+        # GET /api/alert-tuning
+        self.send_json(alerts.alert_tuning_payload())
+
+    def get_detail(self, path, qs):
+        # GET path.startswith("/api/detail/")
+        hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1])
+        if not re.fullmatch(r"~?[0-9a-zA-Z-]{1,16}",
+                            hex_id or ""):
+            self.send_json({"error": "bad hex"}, 400)
+        else:
+            self.send_json(views.detail_depth(hex_id.lower()))
+
+    def get_aircraft(self, path, qs):
+        # GET /api/aircraft
+        bbox = parse_bbox(qs)
+        try:
+            limit = min(20000, max(1, int(qs.get("limit", ["3000"])[0])))
+        except ValueError:
+            limit = 3000
+        self.send_json(views.snapshot(bbox, limit))
+
+    def get_search(self, path, qs):
+        # GET /api/search
+        try:
+            limit = min(100, max(1, int(
+                qs.get("limit", ["50"])[0])))
+        except ValueError:
+            limit = 50
+        self.send_json(views.search_aircraft(
+            qs.get("q", [""])[0], limit=limit))
+
+    def get_trails(self, path, qs):
+        # GET /api/trails
+        self.send_json(views.trails_snapshot(
+            parse_bbox(qs), hex_id=qs.get("hex", [None])[0]))
+
+    def get_trail_export(self, path, qs):
+        # GET path.startswith("/api/trail/") and path.endswith("/export")
+        hex_id = urllib.parse.unquote(path.split("/")[3])
+        if not re.fullmatch(r"~?[0-9a-zA-Z-]{1,16}",
+                            hex_id or ""):
+            self.send_json({"error": "bad hex"}, 400)
+        else:
+            try:
+                filename, ctype, body = trail.trail_export(
+                    hex_id.lower(),
+                    qs.get("format", ["gpx"])[0])
+            except ValueError as exc:
+                self.send_json({"error": str(exc)}, 400)
+            else:
+                self.send_body(
+                    body, ctype, 200,
+                    {"Content-Disposition":
+                     "attachment; filename=%s" % filename})
+
+    def get_trail(self, path, qs):
+        # GET path.startswith("/api/trail/")
+        hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1])
+        # Accept every id normalize() can put on the map
+        # (~-prefixed and other non-ICAO forms included);
+        # trail_backfill serves those own-history-only and
+        # only sends exact 6-hex ICAO ids upstream.
+        if not re.fullmatch(r"~?[0-9a-zA-Z-]{1,16}",
+                            hex_id or ""):
+            self.send_json({"error": "bad hex"}, 400)
+        else:
+            self.send_json(trail.trail_backfill(hex_id.lower()))
+
+    def get_runway_icon(self, path, qs):
+        # GET /airport.svg or /heliport.svg
+        self.send_body(airport_icon_bytes()
+                       if path == "/airport.svg"
+                       else heliport_icon_bytes(),
+                       "image/svg+xml", 200,
+                       {"Cache-Control": "public, max-age=3600",
+                        "Content-Security-Policy":
+                            "default-src 'none'; sandbox",
+                        "X-Content-Type-Options": "nosniff"})
+
+    def get_airports(self, path, qs):
+        # GET /api/airports
+        self.handle_airports(qs)
+
+    def get_metar(self, path, qs):
+        # GET /api/metar
+        self.handle_metar(qs)
+
+    def get_history(self, path, qs):
+        # GET /api/history
+        self.handle_history(qs)
+
+    def get_history_aircraft(self, path, qs):
+        # GET path.startswith("/api/history/")
+        frm, to = self.time_range(qs)
+        hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1])
+        try:
+            limit = min(50000, max(1, int(
+                qs.get("limit", ["10000"])[0])))
+        except ValueError:
+            limit = 10000
+        payload = hotcold._history_payload(None, frm, to, limit,
+                                   hex_id=hex_id.lower(),
+                                   sampled=True)
+        payload["hex"] = hex_id.lower()
+        self.send_json(payload)
+
+    def get_coverage(self, path, qs):
+        # GET /api/coverage
+        # Period + previous-period overlay (item 13) and
+        # per-source polar: `source` is a receiver name
+        # (local/extra, the default), a recorded aggregator
+        # source, or "all". Aggregator/all polars plot where
+        # attributed positions were seen relative to the
+        # receiver -- labelled as such, not receiver coverage.
+        days = float(qs.get("days", ["30"])[0])
+        if not math.isfinite(days):
+            raise ValueError("days")
+        days = min(365.0, max(1.0, days))
+        compare = qs.get("compare", ["0"])[0] in ("1", "true")
+        name = qs.get("receiver", ["local"])[0]
+        rcv = next((r for r in feeds.receivers_list()
+                    if r["name"] == name), None)
+        source = qs.get("source", [name])[0] or name
+        if rcv is None:
+            self.send_json({"error": "unknown receiver"}, 404)
+        elif not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", source):
+            self.send_json({"error": "bad source"}, 400)
+        elif historydb.history is None or not historydb.history.enabled:
+            self.send_json({"receiver": name, "sectors": [],
+                            "dead_sectors": [],
+                            "available_sources": [],
+                            "settings": historydb.coverage.coverage_settings(historydb.history),
+                            "error": "history disabled"})
+        else:
+            data = historydb.history.coverage(
+                rcv["lat"], rcv["lon"],
+                source=None if source == "all" else source,
+                days=days, compare=compare)
+            data["receiver"] = name
+            data["source"] = source
+            data["source_is_receiver"] = source in (
+                r["name"] for r in feeds.receivers_list())
+            data["available_sources"] = \
+                historydb.history.coverage_sources(days=max(14.0, days * 2))
+            data["dead_sector_alert_enabled"] = \
+                config.COVERAGE_DEAD_SECTOR_ALERT_ENABLE
+            self.send_json(data)
+
+    def get_receiver_stats(self, path, qs):
+        # GET /api/receiver-stats
+        self.send_json(analysis.receiver_stats())
+
+    def get_feed_health(self, path, qs):
+        # GET /api/feed-health
+        hours = float(qs.get("hours", ["24"])[0])
+        if not math.isfinite(hours):
+            raise ValueError("hours")
+        hours = min(168.0, max(1.0, hours))
+        self.send_json(feedhealth.feed_health_payload(hours))
+
+    def get_rhythm(self, path, qs):
+        # GET /api/rhythm
+        days = float(qs.get("days", ["7"])[0])
+        if not math.isfinite(days):
+            raise ValueError("days")
+        days = min(90.0, max(1.0, days))
+        self.send_json(historydb.history.rhythm(days) if historydb.history
+                       else {"buckets": [],
+                             "settings": historydb.rhythm.rhythm_settings(None)})
+
+    def get_interesting(self, path, qs):
+        # GET /api/interesting
+        self.send_json(analysis.interesting_aircraft())
+
+    def get_interesting_tuning(self, path, qs):
+        # GET /api/interesting-tuning
+        self.send_json(analysis.interesting_tuning_payload())
+
+    def get_visitors(self, path, qs):
+        # GET /api/visitors
+        limit = min(500, max(1, int(qs.get("limit", ["50"])[0])))
+        self.send_json({"visitors": historydb.history.visitors(limit)
+                        if historydb.history else []})
+
+    def get_corridors(self, path, qs):
+        # GET /api/corridors
+        days = float(qs.get("days", ["7"])[0])
+        if not math.isfinite(days):
+            raise ValueError("days")
+        days = min(90.0, max(1.0, days))
+        self.send_json(analysis.corridors_cached(days))
+
+    def get_deviations(self, path, qs):
+        # GET /api/deviations
+        self.send_json(analysis.deviations())
+
+    def get_passes(self, path, qs):
+        # GET /api/passes
+        self.send_json(analysis.overhead_passes())
+
+    def get_icon_coverage(self, path, qs):
+        # GET /api/icon-coverage
+        days = float(qs.get("days", ["7"])[0])
+        if not math.isfinite(days):
+            raise ValueError("days")
+        days = min(90.0, max(1.0, days))
+        self.send_json(historydb.history.icon_coverage(days) if historydb.history
+                       else {"family_only": [],
+                             "fallback": [], "covered_count": 0,
+                             "days": days, "source": "live-only",
+                             "settings":
+                                 historydb.reports.icon_coverage_settings(None)})
+
+    def get_icon_coverage_export(self, path, qs):
+        # GET /api/icon-coverage/export
+        days = float(qs.get("days", ["7"])[0])
+        if not math.isfinite(days):
+            raise ValueError("days")
+        days = min(90.0, max(1.0, days))
+        fmt = qs.get("format", ["csv"])[0].lower()
+        if fmt not in ("csv", "txt"):
+            raise ValueError("format")
+        # Export is the full tracked list, not the panel's
+        # capped payload.
+        data = historydb.history.icon_coverage(days, limit=None) \
+            if historydb.history else {"family_only": [],
+                             "fallback": [],
+                             "source": "live-only"}
+        body, ctype, filename = historydb.reports.icon_coverage_export(
+            data, fmt, days)
+        self.send_body(body, ctype, 200,
+                       {"Content-Disposition":
+                        "attachment; filename=" + filename})
+
+    def get_plane_alert(self, path, qs):
+        # GET /api/plane-alert
+        self.send_json(planealert.plane_alert.status() if planealert.plane_alert else
+                       {"enabled": config.PLANE_ALERT_ENABLE, "count": 0,
+                        "categories": {}, "updated_at": None,
+                        "source": config.PLANE_ALERT_URL,
+                        "error": "not started"})
+
+    def get_plane_alert_aircraft(self, path, qs):
+        # GET path.startswith("/api/plane-alert/")
+        hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1])
+        entry = planealert.plane_alert_lookup(hex_id)
+        if entry is None:
+            self.send_json({"error": "not listed"}, 404)
+        else:
+            self.send_json({"hex": planealert._pa_key(hex_id), "pa": entry})
+
+    def get_watchlists(self, path, qs):
+        # GET /api/watchlists
+        self.send_json(watchlists.watchlist_payload())
+
+    def get_export_aircraft_json(self, path, qs):
+        # GET /api/export/aircraft.json
+        self.send_body(json.dumps(views.snapshot(parse_bbox(qs), 20000)),
+                       "application/json", 200,
+                       {"Content-Disposition":
+                        "attachment; filename=aircraft.json"})
+
+    def get_export_aircraft_csv(self, path, qs):
+        # GET /api/export/aircraft.csv
+        self.send_csv_aircraft(qs)
+
+    def get_export_history_csv(self, path, qs):
+        # GET /api/export/history.csv
+        self.send_csv_history(qs)
+
+    def get_icons(self, path, qs):
+        # GET /api/icons
+        self.send_json(icons.icons_manifest())
+
+    def get_icon_svg(self, path, qs):
+        # GET path.startswith("/icons/") and path.endswith(".svg")
+        self.handle_icon(path)
+
+    def get_photo_image(self, path, qs):
+        # GET path.startswith("/api/photo/") and path.endswith("/image")
+        self.handle_photo_image(path)
+
+    def get_photo(self, path, qs):
+        # GET path.startswith("/api/photo/")
+        hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1])
+        if not photos.HEX_RE.match(hex_id):
+            self.send_json({"error": "bad hex"}, 400)
+        elif photos.photo_cache is not None:
+            self.send_json(photos.photo_cache.get(hex_id))
+        else:
+            result = net.cached(
+                "photo:" + hex_id.upper(), 86400,
+                lambda: photos._fetch_photo_meta(hex_id))
+            result = dict(result, cached=False)
+            self.send_json(result)
+
+    def get_wikipedia_image(self, path, qs):
+        # GET /api/wikipedia-image
+        result = wikipedia.wikipedia_image(
+            registration=qs.get("registration", [""])[0],
+            type_name=qs.get("type_name", [""])[0],
+            type_code=qs.get("type_code", [""])[0],
+            operator=qs.get("operator", [""])[0])
+        if result is None:
+            self.send_json({"error": "no Wikipedia image found"}, 404)
+        else:
+            self.send_json(result)
+
+    def get_route(self, path, qs):
+        # GET path.startswith("/api/route/")
+        callsign = urllib.parse.unquote(path.rsplit("/", 1)[1]).upper()
+
+        def get_route():
+            try:
+                return enrichment.parse_route(net.fetch_json(
+                    "https://api.adsbdb.com/v0/callsign/"
+                    + urllib.parse.quote(callsign, safe="")))
+            except urllib.error.HTTPError as e:
+                if e.code == 404:
+                    return None
+                raise
+        result = net.cached("route:" + callsign, 3600, get_route)
+        if result is None:
+            self.send_json({"error": "no route known"}, 404)
+        else:
+            self.send_json(result)
+
+    def get_aircraft_info(self, path, qs):
+        # GET path.startswith("/api/aircraft-info/")
+        hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1]).lower()
+
+        def get_info():
+            try:
+                return enrichment.parse_aircraft_info(net.fetch_json(
+                    "https://api.adsbdb.com/v0/aircraft/"
+                    + urllib.parse.quote(hex_id, safe="")))
+            except urllib.error.HTTPError as e:
+                if e.code == 404:
+                    return None
+                raise
+        result = net.cached("acinfo:" + hex_id, 86400, get_info)
+        if result is None:
+            self.send_json({"error": "unknown aircraft"}, 404)
+        else:
+            self.send_json(result)
+
+    def get_airframes(self, path, qs):
+        # GET path.startswith("/api/airframes/")
+        self.handle_airframes(path, qs)
+
+    def post_watchlists(self, path, body):
+        # POST /api/watchlists
+        try:
+            watchlists.watchlist_create(body.get("name"))
+        except ValueError as exc:
+            self.send_json({"error": str(exc)}, 400)
+            return
+        except Exception as exc:
+            self.send_json({"error": "save failed: %s" % exc}, 500)
+            return
+        self.send_json(watchlists.watchlist_payload())
+
+    def post_watchlist_item(self, path, body):
+        # POST path.startswith("/api/watchlists/")
+        parts = path.split("/")
+        # /api/watchlists/{id}            update/rename/enable/default
+        # /api/watchlists/{id}/entries    add entry
+        if len(parts) == 4:
+            self.handle_watchlist_update(parts[3], body)
+        elif len(parts) == 5 and parts[4] == "entries":
+            self.handle_watchlist_entry_add(body, parts[3])
         else:
             self.send_body("not found", "text/plain", 404)
+
+    def post_alert_tuning(self, path, body):
+        # POST /api/alert-tuning
+        self.handle_alert_tuning_write(body)
+
+    def post_alert_tuning_reset(self, path, body):
+        # POST /api/alert-tuning/reset
+        self.handle_alert_tuning_write(alerts._default_tuning())
+
+    def post_interesting_tuning_reset(self, path, body):
+        # POST /api/interesting-tuning/reset
+        self.handle_interesting_tuning_write(
+            analysis._default_interesting_tuning())
+
+    def post_geofences(self, path, body):
+        # POST /api/geofences
+        self.handle_geofence_write(body, None)
+
+    def post_geofence_item(self, path, body):
+        # POST path.startswith("/api/geofences/")
+        parts = path.split("/")
+        # /api/geofences/{id}/duplicate|rename|test-webhook
+        if len(parts) == 5 and parts[4] in (
+                "duplicate", "rename", "test-webhook"):
+            self.handle_geofence_action(parts[3], parts[4], body)
+        else:
+            self.handle_geofence_write(
+                body, path.rsplit("/", 1)[1])
+
+    def put_alert_tuning(self, path, body):
+        # PUT /api/alert-tuning
+        self.handle_alert_tuning_write(body)
+
+    def put_watchlist(self, path, body):
+        # PUT path.startswith("/api/watchlists/") and len(path.split("/")) == 4
+        self.handle_watchlist_update(path.split("/")[3], body)
+
+    def put_interesting_tuning(self, path, body):
+        # PUT /api/interesting-tuning
+        self.handle_interesting_tuning_write(body)
+
+    def put_geofence(self, path, body):
+        # PUT path.startswith("/api/geofences/")
+        self.handle_geofence_write(body, path.rsplit("/", 1)[1])
+
+    def delete_watchlist_item(self, path, qs):
+        # DELETE path.startswith("/api/watchlists/")
+        parts = path.split("/")
+        if len(parts) == 4:
+            try:
+                watchlists.watchlist_delete(parts[3])
+            except KeyError:
+                self.send_json({"error": "no such watchlist"}, 404)
+                return
+            except ValueError as exc:
+                self.send_json({"error": str(exc)}, 400)
+                return
+            except Exception as exc:
+                self.send_json(
+                    {"error": "save failed: %s" % exc}, 500)
+                return
+            self.send_json(watchlists.watchlist_payload())
+        elif len(parts) == 5 and parts[4] == "entries":
+            self.handle_watchlist_entry_remove(
+                qs.get("entry", [""])[0], parts[3])
+        else:
+            self.send_body("not found", "text/plain", 404)
+
+    def delete_geofence(self, path, qs):
+        # DELETE path.startswith("/api/geofences/")
+        try:
+            fence_id = int(path.rsplit("/", 1)[1])
+        except ValueError:
+            self.send_json({"error": "bad id"}, 400)
+            return
+        if stores.pg_store is None or not stores.pg_store.status().get(
+                "schema_ready"):
+            self.send_json({"error": "postgres unavailable"}, 503)
+            return
+        if not stores.pg_store.delete_geofence(fence_id):
+            if stores.pg_store.status().get("last_error"):
+                self.send_json({"error": "delete failed"}, 500)
+            else:
+                self.send_json({"error": "no such geofence"}, 404)
+            return
+        self.send_json({"geofences":
+                        stores._fences_public(stores.refresh_fences())})
 
     def handle_watchlist_entry_add(self, body, list_id=None):
         # No authentication, like geofences/alert tuning (README).
@@ -949,47 +1120,8 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         qs = parse_qs(parsed.query)
-        if path.startswith("/api/watchlists/"):
-            parts = path.split("/")
-            if len(parts) == 4:
-                try:
-                    watchlists.watchlist_delete(parts[3])
-                except KeyError:
-                    self.send_json({"error": "no such watchlist"}, 404)
-                    return
-                except ValueError as exc:
-                    self.send_json({"error": str(exc)}, 400)
-                    return
-                except Exception as exc:
-                    self.send_json(
-                        {"error": "save failed: %s" % exc}, 500)
-                    return
-                self.send_json(watchlists.watchlist_payload())
-            elif len(parts) == 5 and parts[4] == "entries":
-                self.handle_watchlist_entry_remove(
-                    qs.get("entry", [""])[0], parts[3])
-            else:
-                self.send_body("not found", "text/plain", 404)
-        elif path.startswith("/api/geofences/"):
-            try:
-                fence_id = int(path.rsplit("/", 1)[1])
-            except ValueError:
-                self.send_json({"error": "bad id"}, 400)
-                return
-            if stores.pg_store is None or not stores.pg_store.status().get(
-                    "schema_ready"):
-                self.send_json({"error": "postgres unavailable"}, 503)
-                return
-            if not stores.pg_store.delete_geofence(fence_id):
-                if stores.pg_store.status().get("last_error"):
-                    self.send_json({"error": "delete failed"}, 500)
-                else:
-                    self.send_json({"error": "no such geofence"}, 404)
-                return
-            self.send_json({"geofences":
-                            stores._fences_public(stores.refresh_fences())})
-        else:
-            self.send_body("not found", "text/plain", 404)
+        self.dispatch(self.DELETE_ROUTES, self.DELETE_PREFIX_ROUTES,
+                      path, qs)
 
     @staticmethod
     def _csv_safe(row):
@@ -1157,6 +1289,105 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(result)
         except Exception as exc:
             self.send_json({"messages": [], "error": str(exc)})
+
+    # ---- route tables (handlers above; see dispatch) ----
+    GET_ROUTES = {
+        "/": get_index,
+        "/index.html": get_index,
+        "/style.css": get_style_css,
+        "/api/health": get_health,
+        "/api/storage": get_storage,
+        "/api/geofences": get_geofences,
+        "/api/events": get_events,
+        "/api/config": get_config,
+        "/api/stats": get_stats,
+        "/api/alerts": get_alerts,
+        "/api/alert-tuning": get_alert_tuning,
+        "/api/aircraft": get_aircraft,
+        "/api/search": get_search,
+        "/api/trails": get_trails,
+        "/airport.svg": get_runway_icon,
+        "/heliport.svg": get_runway_icon,
+        "/api/airports": get_airports,
+        "/api/metar": get_metar,
+        "/api/history": get_history,
+        "/api/coverage": get_coverage,
+        "/api/receiver-stats": get_receiver_stats,
+        "/api/feed-health": get_feed_health,
+        "/api/rhythm": get_rhythm,
+        "/api/interesting": get_interesting,
+        "/api/interesting-tuning": get_interesting_tuning,
+        "/api/visitors": get_visitors,
+        "/api/corridors": get_corridors,
+        "/api/deviations": get_deviations,
+        "/api/passes": get_passes,
+        "/api/icon-coverage": get_icon_coverage,
+        "/api/icon-coverage/export": get_icon_coverage_export,
+        "/api/plane-alert": get_plane_alert,
+        "/api/watchlists": get_watchlists,
+        "/api/export/aircraft.json": get_export_aircraft_json,
+        "/api/export/aircraft.csv": get_export_aircraft_csv,
+        "/api/export/history.csv": get_export_history_csv,
+        "/api/icons": get_icons,
+        "/api/wikipedia-image": get_wikipedia_image,
+    }
+    GET_PREFIX_ROUTES = [
+        (lambda path: path.startswith("/api/detail/"),
+         get_detail),
+        (lambda path: path.startswith("/api/trail/") and path.endswith("/export"),
+         get_trail_export),
+        (lambda path: path.startswith("/api/trail/"),
+         get_trail),
+        (lambda path: path.startswith("/api/history/"),
+         get_history_aircraft),
+        (lambda path: path.startswith("/api/plane-alert/"),
+         get_plane_alert_aircraft),
+        (lambda path: path.startswith("/icons/") and path.endswith(".svg"),
+         get_icon_svg),
+        (lambda path: path.startswith("/api/photo/") and path.endswith("/image"),
+         get_photo_image),
+        (lambda path: path.startswith("/api/photo/"),
+         get_photo),
+        (lambda path: path.startswith("/api/route/"),
+         get_route),
+        (lambda path: path.startswith("/api/aircraft-info/"),
+         get_aircraft_info),
+        (lambda path: path.startswith("/api/airframes/"),
+         get_airframes),
+    ]
+
+    POST_ROUTES = {
+        "/api/watchlists": post_watchlists,
+        "/api/alert-tuning": post_alert_tuning,
+        "/api/alert-tuning/reset": post_alert_tuning_reset,
+        "/api/interesting-tuning/reset": post_interesting_tuning_reset,
+        "/api/geofences": post_geofences,
+    }
+    POST_PREFIX_ROUTES = [
+        (lambda path: path.startswith("/api/watchlists/"),
+         post_watchlist_item),
+        (lambda path: path.startswith("/api/geofences/"),
+         post_geofence_item),
+    ]
+
+    PUT_ROUTES = {
+        "/api/alert-tuning": put_alert_tuning,
+        "/api/interesting-tuning": put_interesting_tuning,
+    }
+    PUT_PREFIX_ROUTES = [
+        (lambda path: path.startswith("/api/watchlists/") and len(path.split("/")) == 4,
+         put_watchlist),
+        (lambda path: path.startswith("/api/geofences/"),
+         put_geofence),
+    ]
+
+    DELETE_ROUTES = {}
+    DELETE_PREFIX_ROUTES = [
+        (lambda path: path.startswith("/api/watchlists/"),
+         delete_watchlist_item),
+        (lambda path: path.startswith("/api/geofences/"),
+         delete_geofence),
+    ]
 
 
 # Alert/interesting-detector state is per hex: drop it with the
