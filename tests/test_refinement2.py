@@ -164,7 +164,9 @@ class WiringTest(unittest.TestCase):
             self.assertGreaterEqual(HTML.count('"%s"' % key), 2, key)
 
     def test_staleness_wiring(self):
-        self.assertIn("stale-\" + bucket", HTML)
+        # canvas sprites desaturate by bucket (stale-1..3 levels)
+        self.assertIn("const STALE_SATURATION = [1, 0.65, 0.35, 0.12]", HTML)
+        self.assertIn('"saturate(" + STALE_SATURATION[bucket]', HTML)
         self.assertIn("isEmergency(ac)) return 0", HTML)  # never desaturate
         # aircraft icons always 100% opacity: stale classes only
         # desaturate, and no plane-wrap rule reduces opacity
@@ -174,7 +176,7 @@ class WiringTest(unittest.TestCase):
         for rule in css.split("}"):
             if ".plane-wrap" in rule and "opacity" in rule:
                 self.assertIn("opacity: 1", rule, rule)
-        self.assertIn("opacity: 0.4", HTML)  # airports stay 40%
+        self.assertIn("const AIRPORT_OPACITY = 0.4", HTML)  # airports stay 40%
         self.assertIn('data-live="age"', HTML)
         self.assertIn("liveAgeS", HTML)
         self.assertIn("extrapolateSeconds((nowMs - e.baseTime)",

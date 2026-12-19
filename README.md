@@ -219,7 +219,20 @@ The global map (`:8081`) includes:
   still count in filter totals and appear in nearest/Plane-Alert
   lists and search. Both are Layers toggles, on by default and
   persisted (also in saved views and share URLs). Playback gets
-  label declutter but not clustering.
+  label declutter but not clustering. Clustering is for
+  readability only: with it off the whole world (10k+ aircraft)
+  still renders smoothly (see Map rendering).
+- **Map rendering:** aircraft (live and playback) and airports are
+  drawn on canvas layers rather than one page element per marker,
+  and trails and METAR stations use Leaflet's canvas renderer.
+  Icons are rasterised once per type/colour/size and pre-rotated
+  in 5° steps; the map redraws only as often as aircraft visibly
+  move (about once a second zoomed out, ~30 fps zoomed in). The
+  poll fetches up to 20,000 aircraft, so the whole world fits.
+  Measured in headless Chromium with 12,000 synthetic aircraft:
+  world view with clustering off went from ~4 fps to ~56 fps,
+  and scrubbing playback of 3,000 aircraft from 377 ms to 17 ms
+  per step.
 - **Layout:** three menu buttons in one horizontal row at the
   top-left, left to right on desktop and mobile alike: the
   labelled **☰ Flight map** button, which toggles the settings
