@@ -60,26 +60,31 @@ services:
       READSB_DEVICE_TYPE: rtlsdr
       READSB_RTLSDR_DEVICE: ${READSB_RTLSDR_DEVICE:?set dongle serial in .env}
       READSB_GAIN: auto
-      # Antenna position: required for MLAT, must be accurate (<10 m).
       READSB_LAT: ${READSB_LAT:?set antenna latitude in .env}
       READSB_LON: ${READSB_LON:?set antenna longitude in .env}
       READSB_ALT: ${READSB_ALT:?set antenna altitude e.g. 30m in .env}
+
       UUID: ${UUID:?set station UUID in .env}
       MLAT_USER: ${MLAT_USER:?set station name in .env}
-      # Server build: graphs/collectd stats on, tar1090 self-updates,
-      # aircraft database (registration/type) in the local JSON.
+
       GRAPHS1090_DISABLE: ${GRAPHS1090_DISABLE:-false}
+      GRAPHS1090_DARKMODE: "true"
+
       UPDATE_TAR1090: "true"
       TAR1090_ENABLE_AC_DB: "true"
-      # One decoder feeds all five networks at once; the merged union
-      # beats any single network. To stop feeding a network, delete
-      # its adsb/mlat lines (see README.md).
+
       ULTRAFEEDER_CONFIG: >-
         adsb,in.adsb.lol,30004,beast_reduce_plus_out;
         adsb,feed.adsb.fi,30004,beast_reduce_plus_out;
         adsb,feed.airplanes.live,30004,beast_reduce_plus_out;
         adsb,dati.flyitalyadsb.com,4905,beast_reduce_plus_out;
         adsb,feed.adsbexchange.com,30004,beast_reduce_plus_out;
+        adsb,feed.theairtraffic.com,30004,beast_reduce_plus_out;
+        adsb,feed.planetrack.ai,30004,beast_reduce_plus_out;
+        adsb,feed.planedata.io,30004,beast_reduce_plus_out;
+        mlat,feed.planedata.io,31090,39010;
+        mlat,feed.planetrack.ai,31090;
+        mlat,feed.theairtraffic.com,31090;
         mlat,in.adsb.lol,31090;
         mlat,feed.adsb.fi,31090;
         mlat,feed.airplanes.live,31090;
