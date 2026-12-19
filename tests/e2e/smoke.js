@@ -263,16 +263,25 @@ function expect(cond, msg) { if (!cond) throw new Error(msg); }
       const r = map.getContainer().getBoundingClientRect(), q = map.latLngToContainerPoint([a, b]);
       return {x: r.left + q.x, y: r.top + q.y};
     }, [m.lat, m.lon]);
-    await page.mouse.move(p.x - 25, p.y); await page.mouse.move(p.x, p.y, {steps: 3});
-    await settle(250);
+    /* Leaflet's canvas hover handling ignores mousemoves for 32 ms
+       after each one it handles (and does not replay the last), so
+       a fast burst that ends on the station can go unseen. Move like
+       a person: arrive, pause, nudge. */
+    await page.mouse.move(p.x - 25, p.y); await settle(60);
+    await page.mouse.move(p.x, p.y, {steps: 3}); await settle(60);
+    await page.mouse.move(p.x + 1, p.y); await settle(200);
     const under = await page.evaluate(([x, y]) => {
       const t = document.elementFromPoint(x, y);
-      return t === metarRenderer._container ? "metar canvas"
-        : t.tagName + "." + (t.getAttribute("class") || "");
-    }, [p.x, p.y]);
+      const st = metarLayer.getLayers()[0];
+      return (t === metarRenderer._container ? "metar canvas"
+        : t.tagName + "." + (t.getAttribute("class") || "")) +
+        "; hovered " + !!metarRenderer._hoveredLayer +
+        "; contains " + !!(st && st._containsPoint(
+          map.mouseEventToLayerPoint({clientX: x, clientY: y})));
+    }, [p.x + 1, p.y]);
     expect((await tooltips()).includes("KTEST"),
-           "METAR tooltip blocked (element under pointer: " + under + ")");
-    await page.mouse.click(p.x, p.y); await settle(200);
+           "METAR tooltip blocked (" + under + ")");
+    await page.mouse.click(p.x + 1, p.y); await settle(200);
     expect(await page.evaluate(() => window.__metarClicks) === 1, "METAR click blocked");
     await page.evaluate(() => { metarLayer.clearLayers(); });
     return t.layers + " trail paths on canvas";
