@@ -59,6 +59,7 @@ docs/storage-architecture-plan.md
                         storage design + decisions
 scripts/check-host.sh   read-only host sanity check
 scripts/setup-ubuntu.sh Ubuntu host prep (DVB blacklist, udev rule)
+scripts/env-diff.sh     which .env lines differ from the defaults
 scripts/install-icon-pack.sh  expand a family icon pack to typecodes
 scripts/generate-family-icons.py  regenerate the 36 exact icons
 tests/                  unit tests (python3 -m unittest discover tests)
