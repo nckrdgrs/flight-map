@@ -1,6 +1,6 @@
 """Aircraft classification (passenger, cargo, military, UAV, ...)
 from type, callsign, emitter category and plane-alert data."""
-import merge
+import values
 import planealert
 import icons
 
@@ -47,7 +47,7 @@ def classify_aircraft(rec, pa=_PA_UNSET):
     emitter = str(rec.get("category") or "").strip().upper()
     flight = str(rec.get("flight") or "").strip().upper()
     prefix = flight[:3] if flight[:3].isalpha() else ""
-    military = bool(merge._finite_number(rec.get("dbFlags"))
+    military = bool(values.finite_number(rec.get("dbFlags"))
                     and int(rec["dbFlags"]) & 1)
     icon_cat = icons.category_for_type(t) if t else "fallback"
     # Special airframes first: a military helicopter is still a

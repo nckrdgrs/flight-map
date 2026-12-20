@@ -1,10 +1,10 @@
 """Normalise upstream payloads and merge them into the live
 picture: freshest position wins, source priority breaks ties,
 volatile fields expire, stale aircraft drop out."""
-import math
 import re
 import time
 
+import values
 import airspace
 import config
 
@@ -35,16 +35,6 @@ KEEP = ("hex", "flight", "r", "t", "lat", "lon", "alt_baro", "alt_geom",
 
 
 # ---------------------------------------------------------------- merge
-def _finite_number(value):
-    return isinstance(value, (int, float)) \
-        and not isinstance(value, bool) and math.isfinite(value)
-
-
-def _valid_lat_lon(lat, lon):
-    return _finite_number(lat) and _finite_number(lon) \
-        and abs(lat) <= 90 and abs(lon) <= 180
-
-
 def _clean_fields(row):
     """KEEP fields from an upstream row, with types the rest of the
     app (alerts, SQLite history, JSON snapshot, frontend) can rely
@@ -70,12 +60,12 @@ def _clean_fields(row):
             elif isinstance(value, int) and not isinstance(value, bool):
                 rec[key] = str(value).zfill(4)
         elif key == "alt_baro":
-            if value == "ground" or _finite_number(value):
+            if value == "ground" or values.finite_number(value):
                 rec[key] = value
         elif key == "dbFlags":
-            if _finite_number(value):
+            if values.finite_number(value):
                 rec[key] = int(value)
-        elif _finite_number(value):  # alt_geom, gs, track, baro_rate
+        elif values.finite_number(value):  # alt_geom, gs, track, baro_rate
             rec[key] = value
     if "track" in rec:
         rec["track"] %= 360
@@ -87,7 +77,7 @@ def _clean_fields(row):
 def payload_now(payload, fallback):
     """Envelope timestamp in epoch seconds. v2 APIs use ms, readsb uses s."""
     now = payload.get("now")
-    if _finite_number(now) and now > 0:
+    if values.finite_number(now) and now > 0:
         return now / 1000.0 if now > 1e11 else float(now)
     return fallback
 
@@ -98,7 +88,7 @@ def normalize(payload, source, received_at):
     if rows is None:
         rows = payload.get("ac") or []
     now = payload_now(payload, received_at)
-    expire_s = config.EXPIRE_S if _finite_number(config.EXPIRE_S) and config.EXPIRE_S > 0 else 90
+    expire_s = config.EXPIRE_S if values.finite_number(config.EXPIRE_S) and config.EXPIRE_S > 0 else 90
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -112,10 +102,10 @@ def normalize(payload, source, received_at):
         if not re.fullmatch(r"~?[0-9a-z-]{1,16}", hex_id):
             continue
         lat, lon = row.get("lat"), row.get("lon")
-        if not _valid_lat_lon(lat, lon):
+        if not values.valid_lat_lon(lat, lon):
             continue
         seen_pos = row.get("seen_pos")
-        pos_time = now - seen_pos if _finite_number(seen_pos) else now
+        pos_time = now - seen_pos if values.finite_number(seen_pos) else now
         if pos_time < received_at - expire_s:
             continue  # already expired: would only fire stale alerts
         if pos_time > received_at + max(60.0, expire_s):
@@ -214,7 +204,7 @@ def merge_partial(hex_id, fields, source, ts):
     hex_id = hex_id.strip().lower()
     cleaned = _clean_fields(fields)
     lat, lon = fields.get("lat"), fields.get("lon")
-    if _valid_lat_lon(lat, lon):
+    if values.valid_lat_lon(lat, lon):
         rec = dict(cleaned)
         rec.update(hex=hex_id, lat=lat, lon=lon,
                     _pos_time=ts, _source=source)

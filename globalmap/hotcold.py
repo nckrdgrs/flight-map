@@ -11,8 +11,8 @@ try:
 except Exception:  # storage layer optional; SQLite path remains
     _storage = None
 
+import values
 import config
-import merge
 import geo
 import historydb
 import stores
@@ -517,7 +517,7 @@ def _routed_history(bbox, frm, to, limit, hex_id=None, kind=None,
     cfg = stores.storage_cfg
     if not cfg or not cfg.storage_reads or _storage is None:
         return None
-    if not (merge._finite_number(frm) and merge._finite_number(to)) or to < frm:
+    if not (values.finite_number(frm) and values.finite_number(to)) or to < frm:
         return None
     limit = max(1, int(limit))
     try:

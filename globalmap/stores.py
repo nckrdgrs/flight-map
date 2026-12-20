@@ -11,9 +11,9 @@ try:
 except Exception:  # storage layer optional; SQLite path remains
     _storage = None
 
+import values
 import config
 import airspace
-import merge
 import feeds
 import historydb
 import planealert
@@ -359,7 +359,7 @@ def _storage_enqueue(recs):
     fresh_after = time.time() - config.EXPIRE_S
     receiver_names = {r["name"] for r in feeds.receivers_list()}
     for r in recs:
-        if not merge._finite_number(r.get("_pos_time")) \
+        if not values.finite_number(r.get("_pos_time")) \
                 or r["_pos_time"] < fresh_after:
             continue
         hex_id = str(r.get("hex") or "").lower()
@@ -385,10 +385,10 @@ def _geofence_scan(recs, now):
     positions = []
     wl = watchlists.watchlist_all()
     for r in recs:
-        if not merge._valid_lat_lon(r.get("lat"), r.get("lon")):
+        if not values.valid_lat_lon(r.get("lat"), r.get("lon")):
             continue
         flags = []
-        if merge._finite_number(r.get("dbFlags")) and int(r["dbFlags"]) & 1:
+        if values.finite_number(r.get("dbFlags")) and int(r["dbFlags"]) & 1:
             flags.append("military")
         if str(r.get("squawk") or "") in alerts.EMERGENCY_SQUAWKS:
             flags.append("emergency")
@@ -498,7 +498,7 @@ def _fire_event_alert(ev, test=False, sync=False):
     tuning/cooldown -- that is the point of testing -- but still
     needs a configured webhook to deliver anywhere."""
     now = ev.get("ts", time.time())
-    if not merge._finite_number(now):
+    if not values.finite_number(now):
         now = time.time()
     category = alerts.alert_rule_category(ev.get("kind"))
     if not test:

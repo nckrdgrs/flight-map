@@ -2,7 +2,7 @@
 METAR (also fetched here), Airframes, receiver stats rate."""
 import json
 
-import merge
+import values
 import net
 
 
@@ -35,7 +35,7 @@ def parse_route(payload):
         # computes distance to a nonsense point.
         lat = a.get("latitude", a.get("lat"))
         lon = a.get("longitude", a.get("lon"))
-        if not merge._valid_lat_lon(lat, lon):
+        if not values.valid_lat_lon(lat, lon):
             lat = lon = None
         return {"iata": a.get("iata_code"), "icao": a.get("icao_code"),
                 "name": a.get("name"),
@@ -130,7 +130,7 @@ def parse_stats_rate(payload):
     try:
         last = payload.get("last1min") or {}
         msgs = last.get("messages")
-        if merge._finite_number(msgs) and msgs >= 0:
+        if values.finite_number(msgs) and msgs >= 0:
             return round(msgs / 60.0, 1)
     except AttributeError:
         pass

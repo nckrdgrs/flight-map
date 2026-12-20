@@ -7,6 +7,7 @@ import os
 import threading
 import time
 
+import values
 import config
 import airspace
 import merge
@@ -308,14 +309,14 @@ def interesting_aircraft(now=None):
 
         alt = rec.get("alt_baro")
         gs = rec.get("gs")
-        airborne = merge._finite_number(alt) and alt > 0
+        airborne = values.finite_number(alt) and alt > 0
         if airborne and alt < cfg["low_alt_ft"] \
-                and merge._finite_number(gs) \
+                and values.finite_number(gs) \
                 and 30 < gs < cfg["low_speed_max_kt"]:
             flag("low-and-slow", "%.0f ft at %.0f kt" % (alt, gs),
                  bonus=15.0 * (1 - alt / cfg["low_alt_ft"]))
         rate = rec.get("baro_rate")
-        if merge._finite_number(rate) and rate < -cfg["rapid_descent_fpm"]:
+        if values.finite_number(rate) and rate < -cfg["rapid_descent_fpm"]:
             flag("rapid-descent",
                  "descending %.0f ft/min" % -rate,
                  bonus=(-rate - cfg["rapid_descent_fpm"]) / 400.0)
@@ -380,7 +381,7 @@ def interesting_aircraft(now=None):
             "ts": rec.get("_pos_time") or now,
             "_points": dict(points),
             "_detail_by_kind": dict(detail_by_kind),
-            "military": bool(merge._finite_number(rec.get("dbFlags"))
+            "military": bool(values.finite_number(rec.get("dbFlags"))
                              and int(rec["dbFlags"]) & 1)})
     if config.INTERESTING_WEBHOOK:
         window = interesting_suppression_s()
@@ -453,7 +454,7 @@ def overhead_passes(now=None):
     with airspace.lock:
         recs = [dict(r) for r in airspace.aircraft.values()]
     for rec in recs:
-        military = bool(merge._finite_number(rec.get("dbFlags"))
+        military = bool(values.finite_number(rec.get("dbFlags"))
                         and int(rec["dbFlags"]) & 1)
         flight = rec.get("flight") or ""
         reg = rec.get("r")
@@ -479,7 +480,7 @@ def overhead_passes(now=None):
         # passed closest approach, and stamping eta_ts = now + eta
         # showed it a minute late as still upcoming.
         pos_ts = rec.get("_pos_time")
-        pos_ts = pos_ts if merge._finite_number(pos_ts) else now
+        pos_ts = pos_ts if values.finite_number(pos_ts) else now
         eta_ts = pos_ts + eta
         if eta_ts < now:
             continue
@@ -548,7 +549,7 @@ def deviations():
     with airspace.lock:
         recs = [dict(r) for r in airspace.aircraft.values()]
     for rec in recs:
-        if not merge._finite_number(rec.get("track")):
+        if not values.finite_number(rec.get("track")):
             continue
         key = (round((math.floor(rec["lat"] / cell) + 0.5) * cell, 3),
                round((math.floor(rec["lon"] / cell) + 0.5) * cell, 3))

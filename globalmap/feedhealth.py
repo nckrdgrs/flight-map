@@ -2,6 +2,7 @@
 rate and the /api/stats payload."""
 import time
 
+import values
 import config
 import airspace
 import net
@@ -151,13 +152,13 @@ def _feed_health_entry(name, definition, status, tracked,
     at = status.get("at")
     last_ok = status.get("last_ok_at")
     entry.update(ok=ok, count=count, error=error, at=at)
-    if merge._finite_number(at):
+    if values.finite_number(at):
         entry["poll_age_s"] = round(max(0.0, now - at), 1)
-    if merge._finite_number(last_ok):
+    if values.finite_number(last_ok):
         entry["last_ok_age_s"] = round(max(0.0, now - last_ok), 1)
     elif ok and entry["poll_age_s"] is not None:
         entry["last_ok_age_s"] = entry["poll_age_s"]
-    if merge._finite_number(newest_pos):
+    if values.finite_number(newest_pos):
         # Newest position among aircraft currently attributed to
         # this source in the merge. A source may have reported
         # more that lost the merge, so this is a floor on
@@ -279,7 +280,7 @@ def feed_health_report(now=None, status=None, rows=None,
     /api/health + /api/feed-health)."""
     live = now is None and rows is None
     now = time.time() if now is None else now
-    if not merge._finite_number(messages_rate) or messages_rate < 0:
+    if not values.finite_number(messages_rate) or messages_rate < 0:
         messages_rate = None  # NaN rate produced invalid JSON
     if status is None:
         with airspace.lock:
@@ -296,7 +297,7 @@ def feed_health_report(now=None, status=None, rows=None,
             continue
         tracked[src] = tracked.get(src, 0) + 1
         pos = rec.get("_pos_time")
-        if merge._finite_number(pos) and pos > newest.get(src, 0):
+        if values.finite_number(pos) and pos > newest.get(src, 0):
             newest[src] = pos
     defs = definitions if definitions is not None \
         else _source_definitions()

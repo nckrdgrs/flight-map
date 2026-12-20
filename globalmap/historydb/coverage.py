@@ -4,8 +4,8 @@ itself, dead-sector maths and its settings report
 import threading
 import time
 
+import values
 import config
-import merge
 import feeds
 import geo
 from .reports import icon_coverage_settings
@@ -140,14 +140,14 @@ class CoverageMixin:
         back it resumes from its watermark."""
         out = []
         for rcv in feeds.receivers_list():
-            if merge._valid_lat_lon(rcv.get("lat"), rcv.get("lon")):
+            if values.valid_lat_lon(rcv.get("lat"), rcv.get("lon")):
                 out.append(self._coverage_origin_key(
                     rcv["lat"], rcv["lon"]))
         return out
 
     def _ensure_receiver_coverage_origins(self):
         for rcv in feeds.receivers_list():
-            if merge._valid_lat_lon(rcv.get("lat"), rcv.get("lon")):
+            if values.valid_lat_lon(rcv.get("lat"), rcv.get("lon")):
                 self._ensure_coverage_origin(rcv["lat"], rcv["lon"])
 
     def _coverage_pending_rows(self, origin):
@@ -213,7 +213,7 @@ class CoverageMixin:
             for origin, rlat, rlon, watermark in origins:
                 if budget <= 0:
                     break
-                if not merge._valid_lat_lon(rlat, rlon):
+                if not values.valid_lat_lon(rlat, rlon):
                     continue
                 watermark = watermark or 0
                 max_rowid = self._reader().execute(
@@ -255,8 +255,8 @@ class CoverageMixin:
                         break
                     agg = {}
                     for _rowid, ts, lat, lon, source in rows:
-                        if not merge._finite_number(ts) or \
-                                not merge._valid_lat_lon(lat, lon):
+                        if not values.finite_number(ts) or \
+                                not values.valid_lat_lon(lat, lon):
                             continue
                         hour = int(ts // 3600) * 3600
                         sector = int(geo.bearing_deg(rlat, rlon, lat, lon)
@@ -395,7 +395,7 @@ class CoverageMixin:
         span = days * 86400
         rollup = None
         origin = None
-        if self.enabled and merge._valid_lat_lon(rlat, rlon):
+        if self.enabled and values.valid_lat_lon(rlat, rlon):
             rollup = self._ensure_coverage_rollup(rlat, rlon)
             origin = rollup["origin"]
         cur = self._coverage_window(rlat, rlon, source,
@@ -441,7 +441,7 @@ class CoverageMixin:
         from the sector rollup (primary receiver origin): the
         old GROUP BY over positions scanned every recorded
         report from every source in the window."""
-        if not self.enabled or not merge._valid_lat_lon(config.RECEIVER_LAT,
+        if not self.enabled or not values.valid_lat_lon(config.RECEIVER_LAT,
                                                   config.RECEIVER_LON):
             return []
         now = time.time() if now is None else now

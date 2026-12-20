@@ -1239,6 +1239,7 @@ globalmap/app.py        wiring + main(): singletons, threads, server
 globalmap/config.py     all settings, read once from the environment
 globalmap/airspace.py   shared live state: aircraft, trails, lock
 globalmap/net.py        outbound HTTP + small TTL cache
+globalmap/values.py     shared value checks (finite_number, valid_lat_lon)
 globalmap/merge.py      normalise + merge positions, expiry
 globalmap/feeds.py      position sources (pollers, ADSBHub stream)
 globalmap/geo.py        distance / bearing / projection helpers

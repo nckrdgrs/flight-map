@@ -2,9 +2,9 @@
 history and per-aircraft summaries (History mixin)."""
 import time
 
+import values
 import config
 import airspace
-import merge
 
 
 class SightingsMixin:
@@ -97,13 +97,13 @@ class SightingsMixin:
                 and now - ty_first < 3600)
             for rec in records:
                 hex_id = rec["hex"]
-                military = bool(merge._finite_number(rec.get("dbFlags"))
+                military = bool(values.finite_number(rec.get("dbFlags"))
                                 and int(rec["dbFlags"]) & 1)
                 typ = rec.get("t") if isinstance(rec.get("t"), str) else ""
                 flight = rec.get("flight") if isinstance(
                     rec.get("flight"), str) else ""
                 reg = rec.get("r") if isinstance(rec.get("r"), str) else ""
-                lat = rec.get("lat") if merge._valid_lat_lon(
+                lat = rec.get("lat") if values.valid_lat_lon(
                     rec.get("lat"), rec.get("lon")) else None
                 lon = rec.get("lon") if lat is not None else None
                 row = self._conn.execute(
@@ -266,10 +266,10 @@ class SightingsMixin:
             return None
         firsts = [v for v in (row[0] if row else None,
                               agg[0] if agg else None)
-                  if merge._finite_number(v)]
+                  if values.finite_number(v)]
         lasts = [v for v in (row[1] if row else None,
                              agg[1] if agg else None)
-                 if merge._finite_number(v)]
+                 if values.finite_number(v)]
         return {"first_ts": min(firsts) if firsts else None,
                 "last_ts": max(lasts) if lasts else None,
                 "sightings": row[2] if row else None,

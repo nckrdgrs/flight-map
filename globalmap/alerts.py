@@ -11,9 +11,9 @@ import urllib.parse
 import urllib.request
 from collections import deque
 
+import values
 import config
 import airspace
-import merge
 import geo
 import planealert
 import watchlists
@@ -80,7 +80,7 @@ def alert_rule_category(rule):
 def _tuning_number(value, lo, hi, field):
     if value is None:
         return None
-    if isinstance(value, bool) or not merge._finite_number(value):
+    if isinstance(value, bool) or not values.finite_number(value):
         raise ValueError("%s must be a number or null" % field)
     if not lo <= float(value) <= hi:
         raise ValueError("%s must be between %s and %s"
@@ -164,7 +164,7 @@ def validate_alert_tuning(data, now=None):
         if not hex_id and not rule:
             raise ValueError("a mute needs a hex, a rule, or both")
         expires = mute.get("expires_at")
-        if expires is not None and not merge._finite_number(expires):
+        if expires is not None and not values.finite_number(expires):
             raise ValueError("mute expires_at must be epoch seconds")
         if expires is not None and expires <= now:
             continue            # expired mutes prune on save/load
@@ -173,7 +173,7 @@ def validate_alert_tuning(data, now=None):
             "hex": hex_id or None, "rule": rule or None,
             "expires_at": float(expires) if expires else None,
             "created_at": float(created)
-            if merge._finite_number(created) else now})
+            if values.finite_number(created) else now})
     return out
 
 
@@ -327,12 +327,12 @@ def alert_rules_for(rec):
         out.append(("emergency-%s" % squawk,
                     "%s squawking %s" % (label, squawk)))
     dist = None
-    if config.RECEIVER_LAT is not None and merge._valid_lat_lon(
+    if config.RECEIVER_LAT is not None and values.valid_lat_lon(
             rec.get("lat"), rec.get("lon")):
         dist = geo.haversine_nm(config.RECEIVER_LAT, config.RECEIVER_LON, rec["lat"], rec["lon"])
     near = dist is not None and dist <= alert_radius_nm()
     if near and alert_rule_enabled("military") \
-            and merge._finite_number(rec.get("dbFlags")) and int(rec["dbFlags"]) & 1:
+            and values.finite_number(rec.get("dbFlags")) and int(rec["dbFlags"]) & 1:
         out.append(("military",
                     "Military %s (%s) %.0f nm away" % (label, rec.get("t", "?"), dist)))
     reg_key = reg.strip().upper() if isinstance(reg, str) else ""
