@@ -9,6 +9,7 @@ import os
 import tempfile
 import time
 import unittest
+from frontend_source import read_frontend  # noqa: E402
 
 import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__),
@@ -164,8 +165,7 @@ class RhythmRollupTest(unittest.TestCase):
     def test_frontend_guard_and_note(self):
         root = os.path.join(os.path.dirname(__file__), "..",
                             "globalmap")
-        with open(os.path.join(root, "index.html")) as fh:
-            html = fh.read()
+        html = read_frontend(os.path.join(root, "index.html"))
         self.assertIn('id="rhythmNote"', html)
         self.assertIn("rhythmInFlight", html)
         self.assertIn("backfilling recorded history into hourly "

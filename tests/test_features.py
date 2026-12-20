@@ -4,6 +4,7 @@ import sys
 import tempfile
 import time
 import unittest
+from frontend_source import read_frontend  # noqa: E402
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "globalmap"))
@@ -449,8 +450,8 @@ class AuditFixesTest(unittest.TestCase):
             config.WATCHLIST_FILE, watchlists._watchlists = old_file, old_ui
 
     def test_frontend_audit_fixes_present(self):
-        html = (pathlib.Path(__file__).parent.parent
-                / "globalmap" / "index.html").read_text()
+        html = read_frontend(pathlib.Path(__file__).parent.parent
+                / "globalmap" / "index.html")
         self.assertIn("function sanitizeSvg", html)
         self.assertIn("applyStateObject(state, {persist: false})", html)
         self.assertIn("hasOwnProperty.call(BASEMAPS", html)
@@ -463,8 +464,8 @@ class AuditFixesTest(unittest.TestCase):
 
 class MenuAndWikipediaTests(unittest.TestCase):
     def test_filters_layers_own_menus_and_options(self):
-        html = (pathlib.Path(__file__).parent.parent
-                / "globalmap" / "index.html").read_text()
+        html = read_frontend(pathlib.Path(__file__).parent.parent
+                / "globalmap" / "index.html")
         # Dedicated menus outside the left category list.
         self.assertIn('id="menuRail"', html)
         # All three menu buttons live in the one top-left rail
@@ -773,8 +774,8 @@ class Audit20261216Tests(unittest.TestCase):
         node = shutil.which("node")
         if not node:
             self.skipTest("node not available")
-        html = (pathlib.Path(__file__).parent.parent
-                / "globalmap" / "index.html").read_text()
+        html = read_frontend(pathlib.Path(__file__).parent.parent
+                / "globalmap" / "index.html")
         block = html.split("/* class-filter-logic:start")[1]
         block = block[block.index("*/") + 2:]
         block = block.split("/* class-filter-logic:end */")[0]
@@ -816,8 +817,8 @@ assert(!classPasses(milHeli)&&classPasses(plain),"hide military");
             self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_plane_alert_categories_load_at_init(self):
-        html = (pathlib.Path(__file__).parent.parent
-                / "globalmap" / "index.html").read_text()
+        html = read_frontend(pathlib.Path(__file__).parent.parent
+                / "globalmap" / "index.html")
         init = html.split("async function init()")[1]
         self.assertIn("refreshPlaneAlertStatus();", init)
         self.assertIn("onlyFlags", html)

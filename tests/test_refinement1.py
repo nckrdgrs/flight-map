@@ -5,6 +5,7 @@ import sys
 import tempfile
 import time
 import unittest
+from frontend_source import read_frontend  # noqa: E402
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "globalmap"))
@@ -436,8 +437,8 @@ class HandlerTest(unittest.TestCase):
 class FrontendWiringTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.html = (Path(__file__).parent.parent / "globalmap"
-                    / "index.html").read_text()
+        cls.html = read_frontend(Path(__file__).parent.parent / "globalmap"
+                    / "index.html")
 
     def test_status_feed_health(self):
         self.assertIn('id="feedHealthStatus"', self.html)

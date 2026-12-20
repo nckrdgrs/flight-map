@@ -6,9 +6,10 @@ these guard the wiring against regressions."""
 import pathlib
 import re
 import unittest
+from frontend_source import read_frontend  # noqa: E402
 
 ROOT = pathlib.Path(__file__).parent.parent
-HTML = (ROOT / "globalmap" / "index.html").read_text()
+HTML = read_frontend(ROOT / "globalmap" / "index.html")
 CSS = (ROOT / "globalmap" / "style.css").read_text()
 
 

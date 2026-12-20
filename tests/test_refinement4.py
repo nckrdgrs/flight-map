@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+from frontend_source import read_frontend  # noqa: E402
 import xml.etree.ElementTree as ET
 
 ROOT = pathlib.Path(__file__).parent.parent
@@ -41,7 +42,7 @@ def _home(name):
             return mod
     return app
 
-HTML = (ROOT / "globalmap" / "index.html").read_text()
+HTML = read_frontend(ROOT / "globalmap" / "index.html")
 README = (ROOT / "README.md").read_text()
 ENV_EXAMPLE = (ROOT / ".env.example").read_text()
 COMPOSE = (ROOT / "docker-compose.yml").read_text()
