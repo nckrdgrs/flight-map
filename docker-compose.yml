@@ -41,9 +41,14 @@
 # Enable one with e.g.: docker compose --profile piaware up -d
 #
 # Copy .env.example to .env and fill it in before starting.
+#
+# sdr-enthusiasts images are pinned to their latest-build-N tags
+# (what :latest pointed at on 2026-12-20), so a pull never brings an
+# untested release. To update: pick a newer latest-build-N from the
+# image's ghcr.io package page, edit the tag, docker compose pull.
 services:
   ultrafeeder:
-    image: ghcr.io/sdr-enthusiasts/docker-adsb-ultrafeeder:latest
+    image: ghcr.io/sdr-enthusiasts/docker-adsb-ultrafeeder:latest-build-1006
     container_name: ultrafeeder
     hostname: ultrafeeder
     restart: unless-stopped
@@ -396,7 +401,7 @@ services:
   # account and IP whitelisting; verify the SBSHOST env name against
   # the image docs before relying on it (see README.md).
   adsbhub:
-    image: ghcr.io/sdr-enthusiasts/docker-adsbhub:latest
+    image: ghcr.io/sdr-enthusiasts/docker-adsbhub:latest-build-549
     container_name: adsbhub
     restart: unless-stopped
     profiles: ["adsbhub"]
@@ -415,7 +420,7 @@ services:
   # URL_978=http://dump978/skyaware978 on ultrafeeder (documented in
   # README.md; not enabled in the default config).
   dump978:
-    image: ghcr.io/sdr-enthusiasts/docker-dump978:latest
+    image: ghcr.io/sdr-enthusiasts/docker-dump978:latest-build-821
     container_name: dump978
     hostname: dump978
     restart: unless-stopped
@@ -437,7 +442,7 @@ services:
   # Needs extra dongle(s) with unique serials. ZMQ/OUTPUT env names
   # are unverified; check the image docs (see README.md).
   acars_router:
-    image: ghcr.io/sdr-enthusiasts/docker-acars_router:latest
+    image: ghcr.io/sdr-enthusiasts/acars_router:latest-build-607
     container_name: acars_router
     hostname: acars_router
     restart: unless-stopped
@@ -452,7 +457,7 @@ services:
       AR_RECV_ZMQ_VDLM2: dumpvdl2:45555
 
   dumpvdl2:
-    image: ghcr.io/sdr-enthusiasts/docker-dumpvdl2:latest
+    image: ghcr.io/sdr-enthusiasts/docker-dumpvdl2:latest-build-449
     container_name: dumpvdl2
     hostname: dumpvdl2
     restart: unless-stopped
@@ -476,7 +481,7 @@ services:
       - /dev/bus/usb:/dev/bus/usb
 
   acarsdec:
-    image: ghcr.io/sdr-enthusiasts/docker-acarsdec:latest
+    image: ghcr.io/sdr-enthusiasts/docker-acarsdec:latest-build-522
     container_name: acarsdec
     hostname: acarsdec
     restart: unless-stopped
@@ -502,7 +507,7 @@ services:
   # Beast from ultrafeeder). Premium viewing account only; the data
   # is not reusable in your own map.
   piaware:
-    image: ghcr.io/sdr-enthusiasts/docker-piaware:latest
+    image: ghcr.io/sdr-enthusiasts/docker-piaware:latest-build-685
     container_name: piaware
     hostname: piaware
     restart: unless-stopped
@@ -528,7 +533,7 @@ services:
   # access). Premium viewing account only; the data is not reusable
   # in your own map.
   fr24:
-    image: ghcr.io/sdr-enthusiasts/docker-flightradar24:latest
+    image: ghcr.io/sdr-enthusiasts/docker-flightradar24:latest-build-878
     container_name: fr24
     hostname: fr24
     restart: unless-stopped
