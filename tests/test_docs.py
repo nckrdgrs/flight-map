@@ -84,5 +84,37 @@ class DocsConfigTest(unittest.TestCase):
                 self.assertEqual(mode, "100644", path)
 
 
+
+class EnvDiffScriptTest(unittest.TestCase):
+    """scripts/env-diff.sh sorts .env lines into keep / unknown /
+    repeats-a-default."""
+
+    def test_sorts_lines(self):
+        import os
+        import shutil
+        import subprocess
+        import tempfile
+        if not shutil.which("sh"):
+            self.skipTest("no sh")
+        with tempfile.TemporaryDirectory() as td:
+            env = pathlib.Path(td) / ".env"
+            env.write_text("TZ=America/New_York\r\nGLOBALMAP_PORT=8081\n"
+                           "# comment\n\nALERT_RADIUS_NM=50\n"
+                           "PLANE_ALERT_CATEGORIES=*\nOLD_SETTING=1\n")
+            out = subprocess.run(
+                ["sh", str(ROOT / "scripts" / "env-diff.sh")],
+                env=dict(os.environ, ENV_FILE=str(env)),
+                capture_output=True, text=True, check=True).stdout
+        keep, unknown, same = out.split("\n== ")
+        self.assertIn("(3)", keep)
+        for line in ("TZ=America/New_York", "ALERT_RADIUS_NM=50",
+                     "PLANE_ALERT_CATEGORIES=*"):
+            self.assertIn(line + "\n", keep)
+        self.assertNotIn("GLOBALMAP_PORT", keep)
+        self.assertIn("(1)", unknown)
+        self.assertIn("OLD_SETTING=1", unknown)
+        self.assertIn("1 line(s) only repeat a default", same)
+
+
 if __name__ == "__main__":
     unittest.main()
