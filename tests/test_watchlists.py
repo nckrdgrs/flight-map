@@ -13,6 +13,7 @@ from http.server import ThreadingHTTPServer
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent
                        / "globalmap"))
 import app  # noqa: E402
+import httpapi  # noqa: E402
 import watchlists  # noqa: E402
 import alerts  # noqa: E402
 import config  # noqa: E402
@@ -184,7 +185,7 @@ class CrudTest(WatchlistIsolation):
 class ApiTest(WatchlistIsolation):
     def setUp(self):
         super().setUp()
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), httpapi.Handler)
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever,
                          daemon=True).start()

@@ -19,10 +19,15 @@ import xml.etree.ElementTree as ET
 ROOT = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "globalmap"))
 import app  # noqa: E402
+import stores  # noqa: E402
+import analysis  # noqa: E402
+import trail  # noqa: E402
 import icons  # noqa: E402
 import alerts  # noqa: E402
 import historydb  # noqa: E402
 import config  # noqa: E402
+import feedhealth  # noqa: E402
+import hotcold  # noqa: E402
 import planealert  # noqa: E402
 import watchlists  # noqa: E402
 import airspace  # noqa: E402
@@ -30,7 +35,8 @@ import airspace  # noqa: E402
 
 def _home(name):
     """Module that owns a name a test swaps out and restores."""
-    for mod in (config, alerts, watchlists, planealert):
+    for mod in (config, alerts, watchlists, planealert, historydb, stores,
+                hotcold, analysis, feedhealth, trail):
         if hasattr(mod, name):
             return mod
     return app
@@ -72,29 +78,29 @@ class Isolation(unittest.TestCase):
         config.INTERESTING_TUNING_FILE = os.path.join(
             self.tmp.name, "interesting-tuning.json")
         alerts._alert_tuning = None
-        app._interesting_tuning = None
+        analysis._interesting_tuning = None
         config.RECEIVER_LAT, config.RECEIVER_LON = 40.0, -74.0
         config.ALERT_WEBHOOK_URL = ""
-        app.pg_store = None
+        stores.pg_store = None
         config.INTERESTING_WEBHOOK = False
         config.COVERAGE_DEAD_SECTOR_ALERT_ENABLE = False
-        app._coverage_alert_last = 0.0
+        analysis._coverage_alert_last = 0.0
         airspace.aircraft.clear()
         airspace.trails.clear()
-        app._prev_squawk.clear()
-        app._interesting_last.clear()
+        analysis._prev_squawk.clear()
+        analysis._interesting_last.clear()
         alerts._event_alert_last.clear()
         alerts.recent_alerts.clear()
         self.hist = historydb.History(os.path.join(self.tmp.name, "h.db"))
         self.assertTrue(self.hist.enabled)
-        app.history = self.hist
+        historydb.history = self.hist
 
     def tearDown(self):
         for k, v in self._saved.items():
             setattr(_home(k), k, v)
         airspace.aircraft.clear()
         airspace.trails.clear()
-        app._interesting_last.clear()
+        analysis._interesting_last.clear()
         alerts.recent_alerts.clear()
         self.tmp.cleanup()
 
@@ -178,7 +184,7 @@ class DeadSectorAlertTest(Isolation):
 
     def test_default_off_never_fires(self):
         self.seed_dead()
-        status = app.coverage_dead_sector_check(now=BASE)
+        status = analysis.coverage_dead_sector_check(now=BASE)
         self.assertFalse(status["fired"])
         self.assertIn("false", status["reason"])
         self.assertEqual(len(alerts.recent_alerts), 0)
@@ -186,19 +192,19 @@ class DeadSectorAlertTest(Isolation):
     def test_opt_in_fires_once_then_cooldown(self):
         self.seed_dead()
         config.COVERAGE_DEAD_SECTOR_ALERT_ENABLE = True
-        status = app.coverage_dead_sector_check(now=BASE)
+        status = analysis.coverage_dead_sector_check(now=BASE)
         self.assertTrue(status["fired"], status)
         self.assertEqual(len(alerts.recent_alerts), 1)
         alert = alerts.recent_alerts[0]
         self.assertEqual(alert["rule"], "coverage-dead-sector")
         self.assertIn("0°", alert["message"])
         # Cooldown: immediate recheck does not re-fire.
-        status = app.coverage_dead_sector_check(now=BASE + 60)
+        status = analysis.coverage_dead_sector_check(now=BASE + 60)
         self.assertFalse(status["fired"])
         self.assertEqual(status["reason"], "cooldown")
         self.assertEqual(len(alerts.recent_alerts), 1)
         # After the cooldown it can fire again.
-        status = app.coverage_dead_sector_check(now=BASE + 90000)
+        status = analysis.coverage_dead_sector_check(now=BASE + 90000)
         self.assertTrue(status["fired"], status)
 
     def test_alert_tuning_rule_silences(self):
@@ -207,7 +213,7 @@ class DeadSectorAlertTest(Isolation):
         tuning = alerts._default_tuning()
         tuning["rules"]["coverage"]["enabled"] = False
         alerts.save_alert_tuning(tuning)
-        status = app.coverage_dead_sector_check(now=BASE, force=True)
+        status = analysis.coverage_dead_sector_check(now=BASE, force=True)
         self.assertFalse(status["fired"])
         self.assertIn("tuning", status["reason"])
         self.assertEqual(len(alerts.recent_alerts), 0)
@@ -222,7 +228,7 @@ class DeadSectorAlertTest(Isolation):
 
 class InterestingTuningTest(Isolation):
     def test_defaults_and_payload(self):
-        payload = app.interesting_tuning_payload()
+        payload = analysis.interesting_tuning_payload()
         self.assertEqual(payload["effective"]["low_alt_ft"], 3000.0)
         self.assertEqual(payload["effective"]["min_score"], 0.0)
         # suppression falls back to the alert cooldown
@@ -230,15 +236,15 @@ class InterestingTuningTest(Isolation):
             payload["effective"]["repeat_suppression_s"],
             alerts.alert_cooldown_s("interesting"))
         self.assertEqual(set(payload["kinds"]),
-                         set(app.INTERESTING_KINDS))
+                         set(analysis.INTERESTING_KINDS))
 
     def test_save_persist_validate(self):
-        app.save_interesting_tuning(
+        analysis.save_interesting_tuning(
             {"min_score": 50, "low_alt_ft": 2000,
              "kinds": {"rare-type": False}})
         # Reload from disk.
-        app._interesting_tuning = None
-        settings = app.interesting_settings()
+        analysis._interesting_tuning = None
+        settings = analysis.interesting_settings()
         self.assertEqual(settings["min_score"], 50.0)
         self.assertEqual(settings["low_alt_ft"], 2000.0)
         self.assertFalse(settings["kinds"]["rare-type"])
@@ -248,18 +254,18 @@ class InterestingTuningTest(Isolation):
                     {"kinds": {"orbiting": "yes"}},
                     {"repeat_suppression_s": -1}, "nope"):
             with self.assertRaises(ValueError, msg=repr(bad)):
-                app.validate_interesting_tuning(bad)
+                analysis.validate_interesting_tuning(bad)
         # Corrupt file: defaults + error, never a crash.
         pathlib.Path(config.INTERESTING_TUNING_FILE).write_text("{bad")
-        app._interesting_tuning = None
-        payload = app.interesting_tuning_payload()
+        analysis._interesting_tuning = None
+        payload = analysis.interesting_tuning_payload()
         self.assertEqual(payload["effective"]["min_score"], 0.0)
         self.assertIn("ignored", payload["error"])
 
     def test_scoring_and_min_score_and_kind_toggle(self):
         airspace.aircraft["abc123"] = rec(
             ts=BASE, alt_baro=1000, gs=80, baro_rate=-5000)
-        items = app.interesting_aircraft(now=BASE)["items"]
+        items = analysis.interesting_aircraft(now=BASE)["items"]
         self.assertEqual(len(items), 1)
         item = items[0]
         self.assertEqual(set(item["kinds"]),
@@ -270,44 +276,44 @@ class InterestingTuningTest(Isolation):
         self.assertEqual(set(item["score_reasons"]),
                          set(item["kinds"]))
         # min_score above the score drops it entirely.
-        app.save_interesting_tuning({"min_score": 99})
+        analysis.save_interesting_tuning({"min_score": 99})
         self.assertEqual(
-            app.interesting_aircraft(now=BASE)["items"], [])
+            analysis.interesting_aircraft(now=BASE)["items"], [])
         # Kind toggles remove kinds (and their points).
-        app.save_interesting_tuning(
+        analysis.save_interesting_tuning(
             {"kinds": {"low-and-slow": False,
                        "rapid-descent": False}})
         self.assertEqual(
-            app.interesting_aircraft(now=BASE)["items"], [])
+            analysis.interesting_aircraft(now=BASE)["items"], [])
         # Sensitivity threshold: 1000 ft is not low under 500 ft cap
         # (bounds keep low_alt_ft >= 100; use speed instead).
-        app.save_interesting_tuning({"low_speed_max_kt": 50})
-        items = app.interesting_aircraft(now=BASE)["items"]
+        analysis.save_interesting_tuning({"low_speed_max_kt": 50})
+        items = analysis.interesting_aircraft(now=BASE)["items"]
         self.assertEqual(items[0]["kinds"], ["rapid-descent"])
 
     def test_repeat_suppression_per_hex_kind(self):
         config.INTERESTING_WEBHOOK = True
-        app.save_interesting_tuning({"repeat_suppression_s": 3600})
+        analysis.save_interesting_tuning({"repeat_suppression_s": 3600})
         r = rec(ts=BASE, alt_baro=1000, gs=80, baro_rate=-5000)
         airspace.aircraft["abc123"] = r
-        out = app.interesting_aircraft(now=BASE)
+        out = analysis.interesting_aircraft(now=BASE)
         self.assertEqual(len(alerts.recent_alerts), 1)
         self.assertEqual(out["items"][0]["suppressed_kinds"], [])
         # Same kinds again inside the window: suppressed, no alert.
-        out = app.interesting_aircraft(now=BASE + 60)
+        out = analysis.interesting_aircraft(now=BASE + 60)
         self.assertEqual(len(alerts.recent_alerts), 1)
         self.assertEqual(
             set(out["items"][0]["suppressed_kinds"]),
             {"low-and-slow", "rapid-descent"})
         # A NEW kind on the same hex still alerts.
-        app._prev_squawk["abc123"] = "1200"
+        analysis._prev_squawk["abc123"] = "1200"
         r["squawk"] = "7700"
-        out = app.interesting_aircraft(now=BASE + 120)
+        out = analysis.interesting_aircraft(now=BASE + 120)
         self.assertEqual(len(alerts.recent_alerts), 2)
         self.assertIn("squawk-change", out["items"][0]["kinds"])
         self.assertIn("score", alerts.recent_alerts[0]["message"])
         # After the window, repeats alert again.
-        app.interesting_aircraft(now=BASE + 4000)
+        analysis.interesting_aircraft(now=BASE + 4000)
         self.assertEqual(len(alerts.recent_alerts), 3)
 
 
@@ -361,7 +367,7 @@ class TrailExportTest(Isolation):
         airspace.trails["abc123"] = [[40.2, -74.0, BASE - 60]]
 
     def test_csv_source_column_and_filename(self):
-        filename, ctype, body = app.trail_export(
+        filename, ctype, body = trail.trail_export(
             "abc123", "csv", now=BASE)
         self.assertTrue(filename.startswith("trail-abc123-"))
         self.assertTrue(filename.endswith(".csv"))
@@ -385,11 +391,11 @@ class TrailExportTest(Isolation):
              "alt": 8000, "gs": 230, "src": "own"},
             {"ts": BASE - 60, "lat": 40.3, "lon": -74.0,
              "alt": None, "gs": None, "src": "own"}]
-        old = app.trail_backfill
-        app.trail_backfill = lambda hex_id, now=None: {
+        old = trail.trail_backfill
+        trail.trail_backfill = lambda hex_id, now=None: {
             "hex": hex_id, "points": points}
         try:
-            _fn, _ct, gpx = app.trail_export("abc123", "gpx",
+            _fn, _ct, gpx = trail.trail_export("abc123", "gpx",
                                              now=BASE)
             root = ET.fromstring(gpx)
             ns = {"g": "http://www.topografix.com/GPX/1/1"}
@@ -397,23 +403,23 @@ class TrailExportTest(Isolation):
             self.assertEqual(len(segs), 2)  # adsblol run + own run
             self.assertIn("adsb.lol backfill", gpx)
             self.assertIn("<ele>3048.0</ele>", gpx)  # 10000 ft in m
-            _fn, _ct, kml = app.trail_export("abc123", "kml",
+            _fn, _ct, kml = trail.trail_export("abc123", "kml",
                                              now=BASE)
             ET.fromstring(kml)
             self.assertEqual(kml.count("<Placemark>"), 2)
             self.assertIn("<value>adsblol</value>", kml)
             self.assertIn("<value>own</value>", kml)
-            _fn, _ct, csv_body = app.trail_export("abc123", "csv",
+            _fn, _ct, csv_body = trail.trail_export("abc123", "csv",
                                                   now=BASE)
             self.assertIn(",adsblol", csv_body)
             self.assertIn(",own", csv_body)
         finally:
-            app.trail_backfill = old
+            trail.trail_backfill = old
 
     def test_bad_format_and_empty_trail(self):
         with self.assertRaises(ValueError):
-            app.trail_export("abc123", "json", now=BASE)
-        filename, _ct, body = app.trail_export(
+            trail.trail_export("abc123", "json", now=BASE)
+        filename, _ct, body = trail.trail_export(
             "ffffff", "gpx", now=BASE)
         ET.fromstring(body)  # valid empty file, not an error
         self.assertIn("ffffff", filename)

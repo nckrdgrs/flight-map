@@ -10,6 +10,14 @@ import unittest
 ROOT = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "globalmap"))
 import app  # noqa: E402
+import httpapi  # noqa: E402
+import enrichment  # noqa: E402
+import stores  # noqa: E402
+import hotcold  # noqa: E402
+import feedhealth  # noqa: E402
+import analysis  # noqa: E402
+import views  # noqa: E402
+import trail  # noqa: E402
 import icons  # noqa: E402
 import watchlists  # noqa: E402
 import alerts  # noqa: E402
@@ -45,24 +53,24 @@ class MuteValidationTest(unittest.TestCase):
 
 class FeedHealthBasisTest(unittest.TestCase):
     def test_aggregator_green_is_inferred(self):
-        defs = app._source_definitions()
+        defs = feedhealth._source_definitions()
         status = {"adsbfi": {"ok": True, "count": 5000,
                               "error": None, "at": NOW,
                               "last_ok_at": NOW}}
         rows = [{"hex": "abc123", "_source": "adsbfi",
                  "_pos_time": NOW - 5}]
-        rep = app.feed_health_report(now=NOW, status=status,
+        rep = feedhealth.feed_health_report(now=NOW, status=status,
                                      rows=rows, definitions=defs)
         entry = rep["sources"]["adsbfi"]
         self.assertEqual(entry["state"], "green")
         self.assertEqual(entry["basis"], "inferred")
 
     def test_ultrafeeder_down_is_red_with_hint(self):
-        defs = app._source_definitions()
+        defs = feedhealth._source_definitions()
         status = {"local": {"ok": False, "count": 0,
                             "error": "Connection refused",
                             "at": NOW, "last_ok_at": NOW - 3600}}
-        rep = app.feed_health_report(now=NOW, status=status, rows=[],
+        rep = feedhealth.feed_health_report(now=NOW, status=status, rows=[],
                                      definitions=defs)
         entry = rep["sources"]["local"]
         self.assertEqual(entry["state"], "red")
@@ -168,13 +176,13 @@ if __name__ == "__main__":
 class BackendAuditTest(unittest.TestCase):
     def test_sample_plan_product_within_limit(self):
         for limit in (1, 10, 100, 1234, 20000):
-            plan = app._sample_plan(0, 86400, limit)
+            plan = hotcold._sample_plan(0, 86400, limit)
             self.assertLessEqual(
                 plan["bucket_count"] * plan["per_bucket"], limit)
 
     def test_quest_where_keeps_hyphen(self):
         self.assertIn("hex = 'abc-123'",
-                      app._quest_where(None, 0, 10, hex_id="abc-123"))
+                      hotcold._quest_where(None, 0, 10, hex_id="abc-123"))
 
     def test_normalize_rejects_unendpointable_hex_and_caps(self):
         now = NOW
@@ -193,9 +201,9 @@ class BackendAuditTest(unittest.TestCase):
 
     def test_stats_rate_hostile(self):
         for bad in (float("nan"), float("inf"), -600, True, "x"):
-            self.assertIsNone(app.parse_stats_rate(
+            self.assertIsNone(enrichment.parse_stats_rate(
                 {"last1min": {"messages": bad}}))
-        self.assertEqual(app.parse_stats_rate(
+        self.assertEqual(enrichment.parse_stats_rate(
             {"last1min": {"messages": 600}}), 10.0)
 
     def test_tuning_strict_types(self):
@@ -206,19 +214,19 @@ class BackendAuditTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 alerts.validate_alert_tuning(bad, now=NOW)
         with self.assertRaises(ValueError):
-            app.validate_interesting_tuning({"kinds": []})
+            analysis.validate_interesting_tuning({"kinds": []})
 
     def test_csv_safe_leading_space_formula(self):
         self.assertEqual(
-            app.Handler._csv_safe({"flight": " =2+5"})["flight"],
+            httpapi.Handler._csv_safe({"flight": " =2+5"})["flight"],
             "' =2+5")
 
     def test_xml_escape_strips_control(self):
-        self.assertNotIn("\x01", app._xml_escape("a\x01<b>"))
-        self.assertIn("&lt;", app._xml_escape("a\x01<b>"))
+        self.assertNotIn("\x01", trail._xml_escape("a\x01<b>"))
+        self.assertIn("&lt;", trail._xml_escape("a\x01<b>"))
 
     def test_search_limit_nan(self):
-        out = app.search_aircraft("ual", limit=float("nan"), rows=[],
+        out = views.search_aircraft("ual", limit=float("nan"), rows=[],
                                   now=NOW)
         self.assertEqual(out["total"], 0)
 
@@ -276,22 +284,22 @@ class BackendAuditTest(unittest.TestCase):
                  "alert_rules": {"classes": [],
                                  "flags": ["watchlist"],
                                  "alert": True}}
-        old = (app.geofence_tracker, app._fences_cache,
-               watchlists._watchlists, app.pg_store)
+        old = (stores.geofence_tracker, stores._fences_cache,
+               watchlists._watchlists, stores.pg_store)
         try:
-            app.geofence_tracker = storage.GeofenceTracker([fence])
-            app._fences_cache = [fence]
+            stores.geofence_tracker = storage.GeofenceTracker([fence])
+            stores._fences_cache = [fence]
             watchlists._watchlists = watchlists._default_watchlist_state({"N123UA"})
-            app.pg_store = None
+            stores.pg_store = None
             alerts.recent_alerts.clear()
-            app._geofence_scan(
+            stores._geofence_scan(
                 [{"hex": "def456", "lat": 40, "lon": -74,
                   "_pos_time": NOW, "flight": "UAL2",
                   "r": "N123UA", "t": "B738"}], NOW)
             self.assertTrue(list(alerts.recent_alerts))
         finally:
-            (app.geofence_tracker, app._fences_cache,
-             watchlists._watchlists, app.pg_store) = old
+            (stores.geofence_tracker, stores._fences_cache,
+             watchlists._watchlists, stores.pg_store) = old
 
 
 class BackendAudit2Test(unittest.TestCase):

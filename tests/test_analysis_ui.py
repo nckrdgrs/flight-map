@@ -11,6 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "globalmap"))
 import app  # noqa: E402
+import analysis  # noqa: E402
 import historydb  # noqa: E402
 import config  # noqa: E402
 import airspace  # noqa: E402
@@ -26,11 +27,11 @@ class IconCoverageSeenTypesTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.hist = historydb.History(os.path.join(self.tmp.name, "h.db"))
         self.assertTrue(self.hist.enabled)
-        app.history = self.hist
+        historydb.history = self.hist
         airspace.aircraft.clear()
 
     def tearDown(self):
-        app.history = None
+        historydb.history = None
         airspace.aircraft.clear()
         self.tmp.cleanup()
 
@@ -74,13 +75,13 @@ class IconCoverageSeenTypesTest(unittest.TestCase):
             "t": "C172", "_source": "local", "_pos_time": now - 5,
             "dbFlags": 1, "track": 180}
         try:
-            items = app.interesting_aircraft(now=now)["items"]
+            items = analysis.interesting_aircraft(now=now)["items"]
             self.assertTrue(items)
             self.assertEqual(items[0]["ts"], now - 5)
             old_lat, old_lon = config.RECEIVER_LAT, config.RECEIVER_LON
             config.RECEIVER_LAT, config.RECEIVER_LON = 40.0, -74.0
             try:
-                passes = app.overhead_passes(now=now)["passes"]
+                passes = analysis.overhead_passes(now=now)["passes"]
             finally:
                 config.RECEIVER_LAT, config.RECEIVER_LON = old_lat, old_lon
             self.assertTrue(passes)
@@ -169,11 +170,11 @@ class IconCoverageAuditTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.hist = historydb.History(os.path.join(self.tmp.name, "h.db"))
-        app.history = self.hist
+        historydb.history = self.hist
         airspace.aircraft.clear()
 
     def tearDown(self):
-        app.history = None
+        historydb.history = None
         airspace.aircraft.clear()
         self.tmp.cleanup()
 
@@ -268,9 +269,9 @@ class IconCoverageAuditTest(unittest.TestCase):
             # position has already passed closest approach.
             airspace.aircraft["abc123"] = dict(base, _pos_time=now - 600)
             self.assertEqual(
-                app.overhead_passes(now=now)["passes"], [])
+                analysis.overhead_passes(now=now)["passes"], [])
             airspace.aircraft["abc123"] = dict(base, _pos_time=now - 60)
-            passes = app.overhead_passes(now=now)["passes"]
+            passes = analysis.overhead_passes(now=now)["passes"]
             self.assertTrue(passes)
             self.assertAlmostEqual(passes[0]["eta_ts"] - now,
                                    passes[0]["eta_s"], delta=1.5)

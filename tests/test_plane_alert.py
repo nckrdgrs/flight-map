@@ -8,6 +8,7 @@ import unittest
 sys.path.insert(
     0, os.path.join(os.path.dirname(__file__), "..", "globalmap"))
 import app  # noqa: E402
+import views  # noqa: E402
 import planealert  # noqa: E402
 import alerts  # noqa: E402
 import config  # noqa: E402
@@ -108,7 +109,7 @@ class DBTests(unittest.TestCase):
             airspace.aircraft.clear()
             airspace.aircraft["abc123"] = rec
         try:
-            snap = app.snapshot()
+            snap = views.snapshot()
             self.assertEqual(snap["aircraft"][0]["pa"]["category"],
                              "Dictator Alert")
         finally:

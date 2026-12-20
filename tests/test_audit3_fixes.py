@@ -13,6 +13,8 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "globalmap"))
 import app  # noqa: E402
+import stores  # noqa: E402
+import analysis  # noqa: E402
 import watchlists  # noqa: E402
 import historydb  # noqa: E402
 import config  # noqa: E402
@@ -116,7 +118,7 @@ class WatchlistAuditTest(WatchlistIsolation):
             airspace.aircraft.clear()
             airspace.aircraft["abc123"] = rec
         try:
-            out = app.overhead_passes(now=now)
+            out = analysis.overhead_passes(now=now)
             self.assertEqual(
                 [p["hex"] for p in out["passes"]], ["abc123"])
         finally:
@@ -133,14 +135,14 @@ class WatchlistAuditTest(WatchlistIsolation):
             "INSERT INTO seen_aircraft VALUES"
             " ('abc123', 1, 2, 'B738', 'UAL1', 'N12345', 0, 1)")
         hist._conn.commit()
-        old_hist = app.history
-        app.history = hist
+        old_hist = historydb.history
+        historydb.history = hist
         try:
             class Cfg:
                 cold_flagged_hexes = []
-            self.assertIn("abc123", app._flagged_hexes(Cfg()))
+            self.assertIn("abc123", stores._flagged_hexes(Cfg()))
         finally:
-            app.history = old_hist
+            historydb.history = old_hist
             tmp.cleanup()
 
 

@@ -6,6 +6,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "globalmap"))
 import app  # noqa: E402
+import httpapi  # noqa: E402
+import storage  # noqa: E402
+import enrichment  # noqa: E402
+import photos  # noqa: E402
+import stores  # noqa: E402
+import hotcold  # noqa: E402
+import views  # noqa: E402
 import geo  # noqa: E402
 import icons  # noqa: E402
 import watchlists  # noqa: E402
@@ -84,7 +91,7 @@ class SnapshotTest(unittest.TestCase):
         now = time.time()
         merge.merge([("abc123", {"hex": "abc123", "lat": 1.0, "lon": 2.0,
                                 "_source": "local", "_pos_time": now})])
-        snap = app.snapshot()
+        snap = views.snapshot()
         self.assertEqual(snap["total"], 1)
         self.assertEqual(snap["aircraft"][0]["source"], "local")
         self.assertNotIn("_pos_time", snap["aircraft"][0])
@@ -93,9 +100,9 @@ class SnapshotTest(unittest.TestCase):
         airspace.trails.clear()
         airspace.trails["abc123"] = [[1.0, 2.0, 100], [1.1, 2.1, 110]]
         airspace.trails["def456"] = [[3.0, 4.0, 100], [3.1, 4.1, 110]]
-        out = app.trails_snapshot(hex_id="ABC123")
+        out = views.trails_snapshot(hex_id="ABC123")
         self.assertEqual(list(out["trails"]), ["abc123"])
-        self.assertEqual(len(app.trails_snapshot()["trails"]), 2)
+        self.assertEqual(len(views.trails_snapshot()["trails"]), 2)
         airspace.trails.clear()
 
 
@@ -191,7 +198,7 @@ class AlertTest(unittest.TestCase):
         old = config.ALERT_WEBHOOK_URL
         config.ALERT_WEBHOOK_URL = ""
         try:
-            features = app.config_payload()["features"]
+            features = httpapi.live.config_payload()["features"]
         finally:
             config.ALERT_WEBHOOK_URL = old
         self.assertTrue(features["alerts"])
@@ -274,7 +281,7 @@ class HistoryTest(unittest.TestCase):
                 "_pos_time": now - 60, "_source": "adsbfi",
                 "dbFlags": 0, "squawk": "7700"}
         try:
-            out = app.snapshot(limit=3)
+            out = views.snapshot(limit=3)
             hexes = [r["hex"] for r in out["aircraft"]]
             self.assertIn("mil0001", hexes)
             self.assertIn("emg0001", hexes)
@@ -284,11 +291,11 @@ class HistoryTest(unittest.TestCase):
                 airspace.aircraft.clear(); airspace.aircraft.update(saved)
 
     def test_bbox_normalizes_past_antimeridian(self):
-        bbox = app.parse_bbox({"bbox": ["-10,150,10,210"]})
+        bbox = httpapi.common.parse_bbox({"bbox": ["-10,150,10,210"]})
         self.assertTrue(geo.in_bbox(0, -170, bbox))
         self.assertTrue(geo.in_bbox(0, 170, bbox))
         self.assertFalse(geo.in_bbox(0, 0, bbox))
-        world = app.parse_bbox({"bbox": ["-90,-200,90,200"]})
+        world = httpapi.common.parse_bbox({"bbox": ["-90,-200,90,200"]})
         self.assertTrue(geo.in_bbox(0, -179, world))
 
     def test_disabled_and_unwritable(self):
@@ -302,12 +309,12 @@ class EnrichmentTest(unittest.TestCase):
     def test_parse_photo_credit(self):
         payload = {"photos": [{"thumbnail_large": {"src": "http://x/t.jpg"},
                                "link": "http://x/p", "photographer": "Jane"}]}
-        out = app.parse_photo(payload)
+        out = enrichment.parse_photo(payload)
         self.assertEqual(out["photos"][0]["photographer"], "Jane")
         self.assertEqual(out["photos"][0]["thumbnail"], "http://x/t.jpg")
 
     def test_parse_route_and_info(self):
-        route = app.parse_route({"response": {"flightroute": {
+        route = enrichment.parse_route({"response": {"flightroute": {
             "callsign": "UAL123", "airline": {"name": "United"},
             "origin": {"iata_code": "EWR", "icao_code": "KEWR",
                        "name": "Newark", "municipality": "Newark"},
@@ -315,14 +322,14 @@ class EnrichmentTest(unittest.TestCase):
                             "name": "London", "municipality": "London"}}}})
         self.assertEqual(route["origin"]["iata"], "EWR")
         self.assertIn("stale", route["note"])
-        self.assertIsNone(app.parse_route({"response": {}}))
-        info = app.parse_aircraft_info({"response": {"aircraft": {
+        self.assertIsNone(enrichment.parse_route({"response": {}}))
+        info = enrichment.parse_aircraft_info({"response": {"aircraft": {
             "mode_s": "abc123", "registration": "N123UA",
             "icao_type": "B738", "registered_owner": "United"}}})
         self.assertEqual(info["operator"], "United")
 
     def test_parse_metar(self):
-        out = app.parse_metar([{"icaoId": "KEWR", "name": "Newark",
+        out = enrichment.parse_metar([{"icaoId": "KEWR", "name": "Newark",
                                 "lat": 40.69, "lon": -74.17,
                                 "rawOb": "KEWR 142351Z", "fltCat": "VFR",
                                 "temp": 5, "wdir": 270, "wspd": 10,
@@ -332,11 +339,11 @@ class EnrichmentTest(unittest.TestCase):
         self.assertEqual(out["stations"][0]["fltcat"], "VFR")
 
     def test_parse_airframes_defensive(self):
-        self.assertEqual(app.parse_airframes({"messages": [
+        self.assertEqual(enrichment.parse_airframes({"messages": [
             {"timestamp": "t", "type": "acars", "text": "hi"}]})
             ["messages"][0]["text"], "hi")
-        self.assertEqual(app.parse_airframes({"nope": 1})["messages"], [])
-        self.assertEqual(app.parse_airframes(None)["messages"], [])
+        self.assertEqual(enrichment.parse_airframes({"nope": 1})["messages"], [])
+        self.assertEqual(enrichment.parse_airframes(None)["messages"], [])
 
     def test_cache(self):
         calls = []
@@ -352,10 +359,10 @@ class StatsTest(unittest.TestCase):
         self.assertAlmostEqual(geo.haversine_nm(40, -74, 41, -74), 60, delta=1)
 
     def test_stats_rate(self):
-        self.assertEqual(app.parse_stats_rate(
+        self.assertEqual(enrichment.parse_stats_rate(
             {"last1min": {"messages": 6000}}), 100.0)
-        self.assertIsNone(app.parse_stats_rate({}))
-        self.assertIsNone(app.parse_stats_rate(None))
+        self.assertIsNone(enrichment.parse_stats_rate({}))
+        self.assertIsNone(enrichment.parse_stats_rate(None))
 
     def test_point_url(self):
         self.assertEqual(
@@ -532,7 +539,7 @@ class PhotoCacheTest(unittest.TestCase):
                                    "link": "https://x/p1",
                                    "photographer": "Jane", "id": 111}],
                       "credit": "Planespotters.net"}
-        self.cache = app.PhotoCache(
+        self.cache = photos.PhotoCache(
             self.dir, True, ttl_h=24, max_mb=512,
             meta_fetcher=self._meta, image_fetcher=self._img)
         self.assertTrue(self.cache.enabled)
@@ -622,7 +629,7 @@ class PhotoCacheTest(unittest.TestCase):
 
     def test_prune_oldest_first(self):
         import os, time
-        small = app.PhotoCache(self.dir, True, ttl_h=24,
+        small = photos.PhotoCache(self.dir, True, ttl_h=24,
                                max_mb=0.0001,  # ~105 bytes
                                meta_fetcher=self._meta,
                                image_fetcher=lambda url: (b"x" * 80,
@@ -650,13 +657,13 @@ class PhotoCacheTest(unittest.TestCase):
         self.assertIsNone(self.cache.image_file("abc12"))  # too short
 
     def test_disabled_and_unwritable(self):
-        off = app.PhotoCache(self.dir, False, meta_fetcher=self._meta,
+        off = photos.PhotoCache(self.dir, False, meta_fetcher=self._meta,
                              image_fetcher=self._img)
         self.assertFalse(off.enabled)
         out = off.get("abc123", now=1000)
         self.assertEqual(out["photos"][0]["thumbnail"], "https://x/t1.jpg")
         self.assertFalse(out["cached"])
-        bad = app.PhotoCache("/proc/cannot/photos", True,
+        bad = photos.PhotoCache("/proc/cannot/photos", True,
                              fallback_dir="/proc/also/cannot")
         self.assertFalse(bad.enabled)
         self.assertIsNotNone(bad.error)
@@ -664,7 +671,7 @@ class PhotoCacheTest(unittest.TestCase):
     def test_fallback_dir_used(self):
         import tempfile
         fallback = tempfile.mkdtemp()
-        cache = app.PhotoCache("/proc/cannot/photos", True,
+        cache = photos.PhotoCache("/proc/cannot/photos", True,
                                fallback_dir=fallback,
                                meta_fetcher=self._meta,
                                image_fetcher=self._img)
@@ -679,16 +686,16 @@ class PhotoImageHttpTest(unittest.TestCase):
         import tempfile, threading
         from http.server import ThreadingHTTPServer
         self.dir = tempfile.mkdtemp()
-        self._old_cache = app.photo_cache
-        app.photo_cache = app.PhotoCache(
+        self._old_cache = photos.photo_cache
+        photos.photo_cache = photos.PhotoCache(
             self.dir, True,
             meta_fetcher=lambda h: {"photos": [{
                 "thumbnail": "https://x/t.jpg", "link": "https://x/p",
                 "photographer": "Jane", "id": 1}],
                 "credit": "Planespotters.net"},
             image_fetcher=lambda url: (b"\xff\xd8img", "image/jpeg", "jpg"))
-        app.photo_cache.get("abc123", now=1000)
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        photos.photo_cache.get("abc123", now=1000)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), httpapi.Handler)
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever,
                                        daemon=True)
@@ -697,7 +704,7 @@ class PhotoImageHttpTest(unittest.TestCase):
     def tearDown(self):
         self.server.shutdown()
         self.server.server_close()
-        app.photo_cache = self._old_cache
+        photos.photo_cache = self._old_cache
 
     def _get(self, path, headers=None):
         import urllib.request, urllib.error
@@ -801,7 +808,7 @@ class MalformedUpstreamTest(unittest.TestCase):
         self.assertEqual(rec["dbFlags"], 1)
         merge.merge(rows)
         # snapshot must be strict JSON (browser JSON.parse rejects NaN)
-        json.dumps(app.snapshot(), allow_nan=False)
+        json.dumps(views.snapshot(), allow_nan=False)
         self.assertTrue(math.isfinite(rec["_pos_time"]))
 
     def test_future_and_stale_timestamps(self):
@@ -860,14 +867,14 @@ class MalformedUpstreamTest(unittest.TestCase):
 
     def test_parse_bbox_rejects_nonfinite(self):
         with self.assertRaises(ValueError):
-            app.parse_bbox({"bbox": ["nan,0,1,2"]})
-        self.assertEqual(app.parse_bbox({"bbox": ["-10,170,10,-170"]}),
+            httpapi.common.parse_bbox({"bbox": ["nan,0,1,2"]})
+        self.assertEqual(httpapi.common.parse_bbox({"bbox": ["-10,170,10,-170"]}),
                          [-10.0, 170.0, 10.0, -170.0])
 
     def test_download_image_rejects_non_http_schemes(self):
         for url in ("file:///etc/passwd", "ftp://x/y.jpg", None, 42):
             with self.assertRaises(ValueError):
-                app.download_image(url)
+                photos.download_image(url)
 
 
 class FrontendPersistenceTest(unittest.TestCase):
@@ -990,16 +997,16 @@ class StorageAuditRegressionTest(unittest.TestCase):
     """2026-12-16 storage/iconpack audit fixes."""
 
     def test_flagged_hexes_wiring(self):
-        cfg = app._storage.StorageConfig(
+        cfg = storage.StorageConfig(
             cold_flagged_hexes=("ABC123", "~def456"))
-        flagged = app._flagged_hexes(cfg)
+        flagged = stores._flagged_hexes(cfg)
         self.assertIn("abc123", flagged)
         self.assertIn("def456", flagged)
 
     def test_routed_points_fallback_on_questdb_error(self):
-        old_cfg = app.storage_cfg
+        old_cfg = stores.storage_cfg
         try:
-            app.storage_cfg = app._storage.StorageConfig(
+            stores.storage_cfg = storage.StorageConfig(
                 questdb_enable=True, cold_enable=True,
                 storage_reads=True,
                 questdb_http_addr="127.0.0.1:1",
@@ -1007,10 +1014,10 @@ class StorageAuditRegressionTest(unittest.TestCase):
             import time as _t
             now = _t.time()
             # QuestDB down -> None (SQLite fallback), not []
-            self.assertIsNone(app._routed_points(
+            self.assertIsNone(hotcold._routed_points(
                 None, now - 3600, now, 10))
         finally:
-            app.storage_cfg = old_cfg
+            stores.storage_cfg = old_cfg
 
     def test_icon_alias_covers_all_known_types(self):
         manifest = icons.icons_manifest(custom_dir="/nonexistent")
