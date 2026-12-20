@@ -85,7 +85,8 @@ ASSERT = ('const assert=(c,m)=>{if(!c){console.error("FAIL",m);'
           'process.exit(1);}};\n')
 
 
-README = (ROOT / "README.md").read_text()
+# The README plus docs/: the user docs the checks below look for.
+README = "\n".join(p.read_text() for p in [ROOT / "README.md"] + sorted((ROOT / "docs").glob("*.md")))
 
 
 HTML_R3 = (read_frontend(ROOT / "globalmap" / "index.html")
