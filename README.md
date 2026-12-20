@@ -1260,7 +1260,14 @@ globalmap/enrichment.py parsers for external lookups
 globalmap/httpapi/      HTTP API: core.py (Handler, route tables) +
                         static/live/history/exports/settings/lookups
 globalmap/storage.py    QuestDB/Parquet-DuckDB/PostGIS storage layers
-globalmap/index.html    Leaflet map (tiles/CDN loaded by the browser)
+globalmap/index.html    map page markup; loads Leaflet (CDN) and js/
+globalmap/js/           the map's code, one file per section, loaded
+                        in order by index.html (plain scripts, no
+                        build step): core/ (helpers, map, settings,
+                        state), render/ (canvas, appearance, icons,
+                        layout, animation, follow), layers/,
+                        panels/, ui/, logic/ (pure, tested under
+                        node), data/poll.js, main.js (init, last)
 globalmap/style.css     all map styling (linked from index.html)
 globalmap/assets/iconpack/  bundled per-type SVG icon pack
 globalmap/Dockerfile    python:3.11-slim + pinned duckdb/psycopg,

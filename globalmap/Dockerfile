@@ -37,6 +37,9 @@ RUN pip install --no-cache-dir --root-user-action=ignore \
 COPY --chmod=0644 *.py index.html style.css ./
 COPY --chmod=0644 historydb/*.py ./historydb/
 COPY --chmod=0644 httpapi/*.py ./httpapi/
+# The map's scripts (index.html loads js/**/*.js in order); the
+# chmod -R a+rX below makes the js/ subfolders traversable.
+COPY --chmod=0644 js/ ./js/
 # Bundled per-type icon pack (user overrides live in /data/icons
 # and win over these; see README "Custom plane icons").
 COPY --chmod=0644 assets/iconpack/ ./assets/iconpack/

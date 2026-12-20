@@ -1,0 +1,79 @@
+"""index.html loads the map's code from js/ (classic scripts, in
+order). Guards: every tag has a file and every file a tag, each file
+is strict, no inline script is left, the server serves /js/ safely,
+and the image ships js/."""
+import pathlib
+import re
+import sys
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+ROOT = pathlib.Path(__file__).parent.parent
+GM = ROOT / "globalmap"
+sys.path.insert(0, str(GM))
+import httpapi  # noqa: E402
+
+INDEX = (GM / "index.html").read_text()
+TAGS = re.findall(r'<script src="(js/[^"]+)"></script>', INDEX)
+
+
+class ScriptFilesTest(unittest.TestCase):
+    def test_tags_and_files_match(self):
+        files = sorted(p.relative_to(GM).as_posix() for p in (GM / "js").rglob("*.js"))
+        self.assertTrue(TAGS)
+        self.assertEqual(len(TAGS), len(set(TAGS)), "a script loaded twice")
+        self.assertEqual(sorted(TAGS), files, "tag without file or file never loaded")
+        self.assertEqual(TAGS[-1], "js/main.js", "init() must run last")
+
+    def test_each_file_is_strict(self):
+        for rel in TAGS:
+            self.assertTrue((GM / rel).read_text().startswith('"use strict";\n'), rel)
+
+    def test_no_inline_script_left(self):
+        inline = re.findall(r"<script>(.*?)</script>", INDEX, re.S)
+        self.assertEqual(inline, [])
+
+    def test_image_ships_js(self):
+        self.assertIn("COPY --chmod=0644 js/ ./js/", (GM / "Dockerfile").read_text())
+
+
+class ScriptRouteTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), httpapi.Handler)
+        cls.port = cls.srv.server_address[1]
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def get(self, path):
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:%d%s" % (self.port, path),
+                                        timeout=5) as r:
+                return r.status, r.headers, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers, b""
+
+    def test_serves_every_loaded_script(self):
+        for rel in TAGS:
+            status, headers, body = self.get("/" + rel)
+            self.assertEqual(status, 200, rel)
+            self.assertEqual(headers["Content-Type"], "application/javascript; charset=utf-8")
+            self.assertEqual(headers["Cache-Control"], "no-cache")
+            self.assertEqual(body, (GM / rel).read_bytes(), rel)
+
+    def test_rejects_anything_else(self):
+        for path in ("/js/../app.py", "/js/core/../../app.py.js", "/js/%2e%2e/app.js",
+                     "/js/Main.js", "/js/core/helpers.js.map", "/js/nope.js",
+                     "/js/core//helpers.js", "/js/"):
+            self.assertEqual(self.get(path)[0], 404, path)
+
+
+if __name__ == "__main__":
+    unittest.main()

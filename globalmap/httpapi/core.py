@@ -14,8 +14,8 @@ from .settings import SettingsRoutes
 from .static import StaticRoutes
 
 
-_GZIP_TYPES = ("application/json", "text/html", "text/css", "text/csv",
-               "text/plain", "image/svg+xml")
+_GZIP_TYPES = ("application/json", "application/javascript", "text/html",
+               "text/css", "text/csv", "text/plain", "image/svg+xml")
 
 
 class Handler(StaticRoutes,
@@ -235,6 +235,8 @@ class Handler(StaticRoutes,
          LiveRoutes.get_plane_alert_aircraft),
         (lambda path: path.startswith("/icons/") and path.endswith(".svg"),
          StaticRoutes.get_icon_svg),
+        (lambda path: path.startswith("/js/") and path.endswith(".js"),
+         StaticRoutes.get_script),
         (lambda path: path.startswith("/api/photo/") and path.endswith("/image"),
          LookupRoutes.get_photo_image),
         (lambda path: path.startswith("/api/photo/"),

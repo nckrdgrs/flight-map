@@ -2,6 +2,7 @@ import os
 import sys
 import time
 import unittest
+from frontend_source import read_frontend  # noqa: E402
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "globalmap"))
@@ -887,8 +888,8 @@ class FrontendPersistenceTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.html = (Path(__file__).parent.parent / "globalmap"
-                    / "index.html").read_text()
+        cls.html = read_frontend(Path(__file__).parent.parent / "globalmap"
+                    / "index.html")
         cls.css = (Path(__file__).parent.parent / "globalmap"
                    / "style.css").read_text()
 
@@ -1032,7 +1033,7 @@ class StorageAuditRegressionTest(unittest.TestCase):
         self.assertEqual(manifest["types"]["B789"], "b789")
 
     def test_sanitizer_covers_root_and_style(self):
-        html = (Path(__file__).parent.parent / "globalmap"
-                / "index.html").read_text()
+        html = read_frontend(Path(__file__).parent.parent / "globalmap"
+                / "index.html")
         self.assertIn('[root, ...root.querySelectorAll("*")]', html)
         self.assertIn('"style"', html)

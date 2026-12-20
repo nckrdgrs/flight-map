@@ -6,6 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
+from frontend_source import read_frontend  # noqa: E402
 import xml.etree.ElementTree as ET
 
 sys.path.insert(
@@ -540,7 +541,7 @@ class AuditRegressionTests(unittest.TestCase):
 class FrontendTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.html = (ROOT / "globalmap" / "index.html").read_text()
+        cls.html = read_frontend(ROOT / "globalmap" / "index.html")
         cls.css = (ROOT / "globalmap" / "style.css").read_text()
 
     def test_airport_layer_wiring(self):

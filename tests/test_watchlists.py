@@ -6,6 +6,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from frontend_source import read_frontend  # noqa: E402
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -19,7 +20,7 @@ import alerts  # noqa: E402
 import config  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-HTML = (ROOT / "globalmap" / "index.html").read_text()
+HTML = read_frontend(ROOT / "globalmap" / "index.html")
 CSS = (ROOT / "globalmap" / "style.css").read_text()
 
 

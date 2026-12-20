@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
+from frontend_source import read_frontend  # noqa: E402
 
 ROOT = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "globalmap"))
@@ -20,7 +21,7 @@ import app  # noqa: E402
 import historydb  # noqa: E402
 import config  # noqa: E402
 
-HTML = (ROOT / "globalmap" / "index.html").read_text()
+HTML = read_frontend(ROOT / "globalmap" / "index.html")
 BASE = 1700000000.0
 
 

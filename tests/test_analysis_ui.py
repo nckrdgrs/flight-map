@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from frontend_source import read_frontend  # noqa: E402
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "globalmap"))
@@ -16,8 +17,8 @@ import historydb  # noqa: E402
 import config  # noqa: E402
 import airspace  # noqa: E402
 
-HTML = (Path(__file__).parent.parent
-        / "globalmap" / "index.html").read_text()
+HTML = read_frontend(Path(__file__).parent.parent
+        / "globalmap" / "index.html")
 CSS = (Path(__file__).parent.parent
        / "globalmap" / "style.css").read_text()
 

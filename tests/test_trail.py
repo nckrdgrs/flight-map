@@ -3,6 +3,7 @@ import sys
 import threading
 import time
 import unittest
+from frontend_source import read_frontend  # noqa: E402
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -304,8 +305,8 @@ class TrailAuditRegressionTest(unittest.TestCase):
 
 class FrontendTrailTest(unittest.TestCase):
     def test_frontend_backfill_wiring(self):
-        html = (Path(__file__).parent.parent / "globalmap" /
-                "index.html").read_text()
+        html = read_frontend(Path(__file__).parent.parent / "globalmap" /
+                "index.html")
         self.assertIn("/api/trail/", html)
         self.assertIn("dashArray", html)
         self.assertIn('data-sect="trail"', html)

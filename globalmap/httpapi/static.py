@@ -1,5 +1,6 @@
 """Index page, stylesheet and icons (bundled/custom aircraft
 SVGs, the airport/heliport glyphs, the /api/icons manifest)."""
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -16,6 +17,9 @@ INDEX = APP_DIR / "index.html"
 
 
 STYLE = APP_DIR / "style.css"
+# The map's scripts (js/**/*.js, loaded in order by index.html).
+JS_DIR = APP_DIR / "js"
+_SCRIPT_PATH_RE = re.compile(r"^/js/(?:[a-z0-9-]+/)*[a-z0-9-]+\.js$")
 
 
 AIRPORT_ICON = APP_DIR / "assets" / "airport.svg"
@@ -91,6 +95,22 @@ class StaticRoutes:
         # hour of stale CSS from the same URL.
         self.send_body(STYLE.read_bytes(),
                        "text/css; charset=utf-8", 200,
+                       {"Cache-Control": "no-cache"})
+
+    def get_script(self, path, qs):
+        # GET /js/<dirs>/<name>.js
+        # Strict name pattern, then the resolved file must sit inside
+        # js/ (no ../ escapes). no-cache for the same reason as the
+        # stylesheet: a rebuild's index.html must never pair with
+        # stale scripts.
+        target = (JS_DIR / path[len("/js/"):]).resolve() \
+            if _SCRIPT_PATH_RE.match(path) else None
+        if target is None or JS_DIR.resolve() not in target.parents \
+                or not target.is_file():
+            self.send_body("not found", "text/plain", 404)
+            return
+        self.send_body(target.read_bytes(),
+                       "application/javascript; charset=utf-8", 200,
                        {"Cache-Control": "no-cache"})
 
     def get_runway_icon(self, path, qs):

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from frontend_source import read_frontend  # noqa: E402
 from datetime import datetime, timezone
 
 ROOT = pathlib.Path(__file__).parent.parent
@@ -42,7 +43,7 @@ def _home(name):
             return mod
     return app
 
-HTML = ((ROOT / "globalmap" / "index.html").read_text()
+HTML = (read_frontend(ROOT / "globalmap" / "index.html")
         + (ROOT / "globalmap" / "style.css").read_text())
 README = (ROOT / "README.md").read_text()
 ENV_EXAMPLE = (ROOT / ".env.example").read_text()
