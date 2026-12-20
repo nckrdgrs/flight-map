@@ -1256,7 +1256,6 @@ class PGStore:
         down at startup used to mean tables were never created
         until a restart), and retries once on a fresh connection
         when a pre-existing connection turns out to be dead."""
-        empty = [] if fetch == "all" else None
         with self._lock:
             if (not self._schema_ready and not self._in_ensure
                     and time.time() - self._ensure_failed_at >= 60):

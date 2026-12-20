@@ -1,6 +1,7 @@
 """Hot/cold storage tiers: QuestDB -> Parquet compaction,
 and history reads routed across QuestDB + Parquet with
 the SQLite fallback."""
+import logging
 import os
 import re
 import threading
@@ -15,6 +16,8 @@ import merge
 import geo
 import historydb
 import stores
+
+logger = logging.getLogger(__name__)
 
 
 _compact_lock = threading.Lock()
@@ -90,10 +93,9 @@ def _compact_hot_locked(now, cfg):
                 # container as Python dicts. Keep the partition,
                 # log loudly; server-side downsampling is the fix
                 # if a real day ever reaches this (see README).
-                print("cold compaction %s shard %s over 1M rows; "
-                      "partition kept (raise HOT_RETENTION_DAYS "
-                      "disk or shard finer)" % (day, shard),
-                      flush=True)
+                logger.warning("cold compaction %s shard %s over 1M rows; "
+                               "partition kept (raise HOT_RETENTION_DAYS "
+                               "disk or shard finer)" % (day, shard))
                 return {"ok": False, "days": done,
                         "error": "shard too large"}
             if not srows:
@@ -108,8 +110,8 @@ def _compact_hot_locked(now, cfg):
             written += report.get("rows_written", 0)
             if not report.get("verified"):
                 verified = False
-                print("cold compaction %s shard %s NOT verified: %s"
-                      % (day, shard, report), flush=True)
+                logger.warning("cold compaction %s shard %s NOT verified: %s"
+                               % (day, shard, report))
                 break
         if verified and seen < expected:
             # Catch-all for hexes not starting [0-9a-f] (e.g. ~hex).
@@ -142,9 +144,9 @@ def _compact_hot_locked(now, cfg):
         if not verified or seen != expected:
             # Never drop on a short read: a truncated /exec result
             # would otherwise verify against itself.
-            print("cold compaction %s aborted: seen %d of %d rows, "
-                  "verified=%s; partition kept"
-                  % (day, seen, expected, verified), flush=True)
+            logger.warning("cold compaction %s aborted: seen %d of %d rows, "
+                           "verified=%s; partition kept"
+                           % (day, seen, expected, verified))
             return {"ok": False, "days": done,
                     "error": "count mismatch %d/%d" % (seen, expected)}
         for sql in _storage.drop_partition_sql([day], verified=True):
@@ -153,13 +155,12 @@ def _compact_hot_locked(now, cfg):
             if err:
                 # Parquet is written; a failed drop only means the
                 # next run re-exports (read-merge dedups). Loud log.
-                print("cold compaction: DROP %s failed: %s "
-                      "(will re-export next run)" % (day, err),
-                      flush=True)
+                logger.warning("cold compaction: DROP %s failed: %s "
+                               "(will re-export next run)" % (day, err))
                 return {"ok": False, "days": done,
                         "error": "drop failed: " + err}
-        print("cold compaction: %s %d rows -> %d parquet rows, "
-              "partition dropped" % (day, seen, written), flush=True)
+        logger.info("cold compaction: %s %d rows -> %d parquet rows, "
+                    "partition dropped" % (day, seen, written))
         done.append(day)
         day = next_day
     return {"ok": True, "error": "", "days": done}
@@ -237,7 +238,7 @@ def _log_throttled(key, msg, interval=300.0):
     if suppressed:
         msg = "%s (+%d suppressed in last %ds)" % (
             msg, suppressed, int(interval))
-    print(msg, flush=True)
+    logger.warning(msg)
 
 
 # Routed QuestDB queries are heavy full-partition scans at
@@ -726,7 +727,7 @@ def _compact_hot_guarded(now):
     try:
         _compact_hot(now)
     except Exception as exc:
-        print("cold compaction failed: %s" % exc, flush=True)
+        logger.warning("cold compaction failed: %s" % exc)
 
 
 class _SkipStage(Exception):

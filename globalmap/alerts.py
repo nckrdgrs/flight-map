@@ -1,5 +1,6 @@
 """Alert rules, tuning (JSON file), webhook payloads/delivery
 and evaluate_alerts, run for each merged aircraft."""
+import logging
 import json
 import os
 import re
@@ -16,6 +17,8 @@ import merge
 import geo
 import planealert
 import watchlists
+
+logger = logging.getLogger(__name__)
 
 
 recent_alerts = deque(maxlen=100)
@@ -438,8 +441,8 @@ def send_webhook(alert):
         urllib.request.urlopen(req, timeout=10).read()
         return True
     except Exception:
-        print("alert webhook delivery failed for %s/%s"
-              % (alert["hex"], alert["rule"]), flush=True)
+        logger.warning("alert webhook delivery failed for %s/%s"
+                       % (alert["hex"], alert["rule"]))
         return False
 
 

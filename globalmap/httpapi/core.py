@@ -2,6 +2,7 @@
 do_* entry points, dispatch and the route tables."""
 import gzip
 import json
+import logging
 from urllib.parse import parse_qs, urlparse
 from http.server import BaseHTTPRequestHandler
 
@@ -12,6 +13,8 @@ from .live import LiveRoutes
 from .lookups import LookupRoutes
 from .settings import SettingsRoutes
 from .static import StaticRoutes
+
+logger = logging.getLogger(__name__)
 
 
 _GZIP_TYPES = ("application/json", "application/javascript", "text/html",
@@ -29,8 +32,11 @@ class Handler(StaticRoutes,
     check, do_* entry points, dispatch and the route tables at the
     bottom); the route handlers come from one class per area."""
 
-    def log_message(self, *args):
-        pass
+    def log_message(self, fmt, *args):
+        # Every request at DEBUG; the map polls several endpoints a
+        # second, so INFO stays quiet.
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug("%s %s", self.address_string(), fmt % args)
 
     def handle_error(self, request, client_address):
         # socketserver's default prints a full traceback;
@@ -113,6 +119,11 @@ class Handler(StaticRoutes,
         except ValueError:
             self.send_json({"error": "bad query parameters"}, 400)
         except Exception as exc:
+            # The client only sees str(exc); keep the cause and the
+            # traceback (DEBUG) in the log.
+            logger.warning("GET %s failed: %s: %s", path,
+                           type(exc).__name__, exc,
+                           exc_info=logger.isEnabledFor(logging.DEBUG))
             self.send_json({"error": str(exc)}, 502)
 
     def route(self, path, qs):

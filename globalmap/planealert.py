@@ -1,5 +1,6 @@
 """SDR-Enthusiasts plane-alert-db: CSV parsing, the cached
 database, lookups by hex and the refresher thread."""
+import logging
 import csv
 import io
 import os
@@ -9,6 +10,8 @@ import time
 
 import config
 import net
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------- plane-alert-db
@@ -333,14 +336,14 @@ def plane_alert_refresher():
                        if plane_alert.updated_at else None)
                 if age is None or age >= config.PLANE_ALERT_REFRESH_H * 3600:
                     ok = plane_alert.refresh()
-                    print("plane-alert-db refresh %s (%d entries)%s"
-                          % ("ok" if ok else "failed",
-                             plane_alert.status()["count"],
-                             "" if ok else ": " + str(plane_alert.error)),
-                          flush=True)
+                    logger.log(logging.INFO if ok else logging.WARNING,
+                               "plane-alert-db refresh %s (%d entries)%s",
+                               "ok" if ok else "failed",
+                               plane_alert.status()["count"],
+                               "" if ok else ": " + str(plane_alert.error))
                     if not ok:
                         time.sleep(3600)  # retry hourly, stale cache serves
                         continue
         except Exception as exc:
-            print("plane-alert-db refresh failed: %s" % exc, flush=True)
+            logger.warning("plane-alert-db refresh failed: %s" % exc)
         time.sleep(300)

@@ -130,6 +130,9 @@ services:
       # The query is a 1000 km radius (the feeder API maximum)
       # centred on READSB_LAT/LON.
       FIA_API_KEY: ${FIA_API_KEY:-}
+      # DEBUG adds every HTTP request and swallowed lookup errors;
+      # WARNING shows problems only.
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       # CARTO basemap key (dark/light styles); free at
       # carto.com/basemaps/apikey. Browser-visible in tile URLs.
       CARTO_API_KEY: ${CARTO_API_KEY:-}

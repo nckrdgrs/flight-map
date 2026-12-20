@@ -1,5 +1,6 @@
 """Position sources: HTTP pollers (local readsb, aggregators),
 the ADSBHub SBS stream and their request URLs."""
+import logging
 import math
 import re
 import socket
@@ -13,6 +14,8 @@ import config
 import merge
 import net
 
+logger = logging.getLogger(__name__)
+
 
 def receivers_list():
     out = [{"name": "local", "lat": config.RECEIVER_LAT, "lon": config.RECEIVER_LON,
@@ -25,6 +28,7 @@ def receivers_list():
 
 # ---------------------------------------------------------------- sources
 def poller(name, url, interval, headers=None):
+    last_error = None  # log a failure once, not every poll
     while True:
         started = time.time()
         try:
@@ -32,6 +36,10 @@ def poller(name, url, interval, headers=None):
             records = list(merge.normalize(payload, name, started))
             merge.merge(records)
             merge.expire()
+            if last_error is not None:
+                logger.info("%s poll recovered (%d aircraft)",
+                            name, len(records))
+                last_error = None
             with airspace.lock:
                 airspace.source_status[name] = {"ok": True, "count": len(records),
                                        "error": None, "at": started,
@@ -53,7 +61,10 @@ def poller(name, url, interval, headers=None):
                     "ok": False, "count": 0, "error": msg,
                     "at": started,
                     "last_ok_at": prev.get("last_ok_at")}
-            print("%s poll failed: %s" % (name, msg), flush=True)
+            logger.log(logging.DEBUG if msg == last_error
+                       else logging.WARNING,
+                       "%s poll failed: %s", name, msg)
+            last_error = msg
         time.sleep(max(1.0, interval - (time.time() - started)))
 
 
@@ -153,7 +164,7 @@ def adsbhub_stream():
                     "error": "%s (account + IP whitelist required)" % exc,
                     "at": time.time(),
                     "last_ok_at": prev.get("last_ok_at")}
-            print("adsbhub stream failed: %s; retry in %ds"
-                  % (exc, backoff), flush=True)
+            logger.warning("adsbhub stream failed: %s; retry in %ds"
+                           % (exc, backoff))
             time.sleep(backoff)
             backoff = min(300, backoff * 2)

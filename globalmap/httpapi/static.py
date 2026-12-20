@@ -1,5 +1,6 @@
 """Index page, stylesheet and icons (bundled/custom aircraft
 SVGs, the airport/heliport glyphs, the /api/icons manifest)."""
+import logging
 import re
 import urllib.error
 import urllib.parse
@@ -7,6 +8,8 @@ import urllib.request
 from pathlib import Path
 
 import icons
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------- HTTP
@@ -66,8 +69,8 @@ def _icon_bytes(path, fallback):
     except OSError as exc:
         if path.name not in _icon_warned:
             _icon_warned.add(path.name)
-            print("%s unreadable (%s); serving embedded "
-                  "fallback" % (path.name, exc), flush=True)
+            logger.warning("%s unreadable (%s); serving embedded "
+                           "fallback" % (path.name, exc))
         return fallback
 
 

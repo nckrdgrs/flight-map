@@ -1,6 +1,7 @@
 """The app's storage layers (QuestDB hot, Parquet cold, PostGIS):
 setup and retry, status, writes, geofences (list, edits,
 entry/exit scan) and event alerts (_fire_event_alert)."""
+import logging
 import os
 import re
 import threading
@@ -20,6 +21,8 @@ import classify
 import watchlists
 import alerts
 
+logger = logging.getLogger(__name__)
+
 
 # ---------------------------------------------------------------- storage layers
 # QuestDB hot / PostGIS reference+events / Parquet cold (storage.py).
@@ -36,7 +39,7 @@ def init_storage():
     """Create storage layer objects from env; never raises."""
     global storage_cfg, quest_writer, pg_store, geofence_tracker
     if _storage is None:
-        print("storage.py unavailable; SQLite-only history", flush=True)
+        logger.warning("storage.py unavailable; SQLite-only history")
         return
     try:
         storage_cfg = _storage.StorageConfig.from_env()
@@ -54,15 +57,15 @@ def init_storage():
         geofence_tracker = _storage.GeofenceTracker(_fences_cache)
         threading.Thread(target=_storage_init_retry,
                          name="storage-init", daemon=True).start()
-        print("storage: questdb=%s postgres=%s cold=%s reads=%s "
-              "hot_retention=%dd" % (
-                  storage_cfg.questdb_enable,
-                  bool(pg_store), storage_cfg.cold_enable,
-                  storage_cfg.storage_reads,
-                  storage_cfg.hot_retention_days), flush=True)
+        logger.info("storage: questdb=%s postgres=%s cold=%s reads=%s "
+                    "hot_retention=%dd" % (
+                        storage_cfg.questdb_enable,
+                        bool(pg_store), storage_cfg.cold_enable,
+                        storage_cfg.storage_reads,
+                        storage_cfg.hot_retention_days))
     except Exception as exc:
-        print("storage init failed (continuing SQLite-only): %s"
-              % exc, flush=True)
+        logger.warning("storage init failed (continuing SQLite-only): %s"
+                       % exc)
 
 
 def _storage_init_retry():
@@ -92,11 +95,10 @@ def _storage_init_retry():
                     "SELECT ts, hex FROM positions LIMIT 0",
                     timeout=5)
                 if perr:
-                    print("questdb positions table has unexpected "
-                          "schema (%s); ILP writer NOT started. "
-                          "Drop/rename the table and restart "
-                          "globalmap to recreate it." % perr,
-                          flush=True)
+                    logger.warning("questdb positions table has unexpected "
+                                   "schema (%s); ILP writer NOT started. "
+                                   "Drop/rename the table and restart "
+                                   "globalmap to recreate it." % perr)
                     quest_done = True   # don't retry-loop forever
                 else:
                     # Trail/history hex lookups scan the whole
@@ -109,9 +111,9 @@ def _storage_init_retry():
                         "ALTER TABLE positions ALTER COLUMN hex "
                         "ADD INDEX", timeout=10)
                     if ierr and "already" not in ierr.lower():
-                        print("questdb hex index not added (%s); "
-                              "hex history queries will scan"
-                              % ierr, flush=True)
+                        logger.warning("questdb hex index not added (%s); "
+                                       "hex history queries will scan"
+                                       % ierr)
                     # Startup migration: reclaim storage from
                     # the removed heatmap rollup table on
                     # existing installs. Idempotent; failure
@@ -122,23 +124,22 @@ def _storage_init_retry():
                         "DROP TABLE IF EXISTS heat_cells",
                         timeout=5)
                     if herr:
-                        print("questdb migration: could not "
-                              "drop legacy heat_cells table "
-                              "(%s)" % herr, flush=True)
+                        logger.warning("questdb migration: could not "
+                                       "drop legacy heat_cells table "
+                                       "(%s)" % herr)
                     else:
-                        print("questdb migration: dropped "
-                              "legacy heat_cells table if "
-                              "present", flush=True)
+                        logger.info("questdb migration: dropped "
+                                    "legacy heat_cells table if "
+                                    "present")
                     quest_done = True
                     if quest_writer is not None:
                         quest_writer.start()
-                    print("questdb table ready; ILP writer started",
-                          flush=True)
+                    logger.info("questdb table ready; ILP writer started")
         if not pg_done and pg_store.ensure_schema():
             pg_done = True
             refresh_fences()
-            print("postgres schema ready; %d geofences loaded"
-                  % len(_fences_cache), flush=True)
+            logger.info("postgres schema ready; %d geofences loaded"
+                        % len(_fences_cache))
         if quest_done and pg_done:
             break
         time.sleep(delay)
@@ -533,8 +534,8 @@ def _fire_event_alert(ev, test=False, sync=False):
                          "message": alert.get("message", ""),
                          "test": bool(test),
                          "geofence_name": ev.get("geofence_name")})
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("postgres alert event insert failed: %s", exc)
     if config.ALERT_WEBHOOK_URL:
         if sync:
             alert["delivered"] = alerts.send_webhook(alert)
