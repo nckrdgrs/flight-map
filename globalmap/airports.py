@@ -1,5 +1,6 @@
 """OurAirports airport layer: CSV parsing, the per-type cached
 database with bbox queries, and the refresher thread."""
+import logging
 import csv
 import io
 import json
@@ -10,6 +11,8 @@ import time
 
 import config
 import net
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------- airports
@@ -274,14 +277,12 @@ class AirportDB:
     def _remove_legacy_cache(self):
         try:
             os.remove(self.cache_file)
-            print("airports legacy cache %s migrated to %s/ "
-                  "and removed" % (self.cache_file, self.cache_dir),
-                  flush=True)
+            logger.info("airports legacy cache %s migrated to %s/ "
+                        "and removed" % (self.cache_file, self.cache_dir))
         except FileNotFoundError:
             pass
         except OSError as exc:
-            print("airports legacy cache remove failed: %s" % exc,
-                  flush=True)
+            logger.warning("airports legacy cache remove failed: %s" % exc)
 
     @staticmethod
     def _sane_updated(value):
@@ -491,8 +492,7 @@ class AirportDB:
         except OSError as exc:
             # Split-write failure keeps the legacy file for the
             # next load/refresh to retry from.
-            print("airports cache split failed: %s" % exc,
-                  flush=True)
+            logger.warning("airports cache split failed: %s" % exc)
         else:
             self._remove_legacy_cache()
         return True
@@ -648,14 +648,14 @@ def airports_refresher():
                        if airports_db.updated_at else None)
                 if age is None or age >= config.AIRPORTS_REFRESH_H * 3600:
                     ok = airports_db.refresh()
-                    print("airports refresh %s (%d entries)%s"
-                          % ("ok" if ok else "failed",
-                             airports_db.status()["count"],
-                             "" if ok else ": " + str(airports_db.error)),
-                          flush=True)
+                    logger.log(logging.INFO if ok else logging.WARNING,
+                               "airports refresh %s (%d entries)%s",
+                               "ok" if ok else "failed",
+                               airports_db.status()["count"],
+                               "" if ok else ": " + str(airports_db.error))
                     if not ok:
                         time.sleep(3600)  # retry hourly, stale serves
                         continue
         except Exception as exc:
-            print("airports refresh failed: %s" % exc, flush=True)
+            logger.warning("airports refresh failed: %s" % exc)
         time.sleep(300)

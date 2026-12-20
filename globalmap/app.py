@@ -23,11 +23,16 @@ Other modules read shared names through their owner (config.X,
 airspace.aircraft, historydb.history), so tests replace them there.
 Python 3.11; stdlib plus duckdb/psycopg for the optional storage layers.
 """
+import logging
 import threading
 import time
 from http.server import ThreadingHTTPServer
 
 import config
+if __name__ == "__main__":
+    # Before the other imports: some modules log while loading
+    # (history/photo cache init, migrations).
+    config.setup_logging()
 import airspace
 import merge
 import feeds
@@ -40,6 +45,8 @@ import stores
 import analysis
 import recorder
 import httpapi
+
+logger = logging.getLogger(__name__)
 
 
 # Alert/interesting-detector state is per hex: drop it with the
@@ -104,7 +111,7 @@ def main():
                          "(or set FIA_URL)",
                 "at": time.time()}
     else:
-        print("FIA_API_KEY not set; FlyItalyADSB source disabled", flush=True)
+        logger.warning("FIA_API_KEY not set; FlyItalyADSB source disabled")
     if config.ADSBHUB_ENABLE:
         threads.append(threading.Thread(target=feeds.adsbhub_stream, daemon=True))
     for rcv in config.EXTRA_RECEIVERS:
@@ -144,11 +151,11 @@ def main():
         _signal.signal(_signal.SIGTERM, _shutdown)
     except (ValueError, OSError):
         pass
-    print("global map on http://0.0.0.0:%d/ (alerts %s, history %s,"
-          " photo cache %s)"
-          % (config.PORT, "on" if config.ALERT_WEBHOOK_URL else "off",
-             "on" if historydb.history.enabled else "off",
-             "on" if photos.photo_cache.enabled else "off"), flush=True)
+    logger.info("global map on http://0.0.0.0:%d/ (alerts %s, history %s,"
+                " photo cache %s)"
+                % (config.PORT, "on" if config.ALERT_WEBHOOK_URL else "off",
+                   "on" if historydb.history.enabled else "off",
+                   "on" if photos.photo_cache.enabled else "off"))
     ThreadingHTTPServer(("0.0.0.0", config.PORT), httpapi.Handler).serve_forever()
 
 

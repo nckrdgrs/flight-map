@@ -1,5 +1,6 @@
 """Planespotters thumbnail cache: bounded download, on-disk
 cache with TTL and size cap."""
+import logging
 import json
 import os
 import re
@@ -12,6 +13,8 @@ import urllib.request
 import config
 import net
 import enrichment
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------- photo cache
@@ -91,7 +94,7 @@ class PhotoCache:
                 errors.append("%s: %s" % (cand, exc))
         self.error = ("; ".join(errors) +
                       " (check data/globalmap ownership: uid 65534)")
-        print("photo cache disabled: %s" % self.error, flush=True)
+        logger.warning("photo cache disabled: %s" % self.error)
 
     # -- paths (hex is validated before any of these are called)
     def _meta_path(self, hex_id):

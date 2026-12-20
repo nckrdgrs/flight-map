@@ -1,6 +1,7 @@
 """History: the SQLite store itself (schema, recording, pruning,
 playback queries, sampling, compaction, backups). Its other
 method groups come from the mixins in this package."""
+import logging
 import os
 import re
 import sqlite3
@@ -14,6 +15,8 @@ from .coverage import CoverageMixin
 from .reports import ReportsMixin
 from .rhythm import RhythmMixin
 from .sightings import SightingsMixin
+
+logger = logging.getLogger(__name__)
 
 
 class History(SightingsMixin, CoverageMixin, RhythmMixin, ReportsMixin):
@@ -162,20 +165,20 @@ class History(SightingsMixin, CoverageMixin, RhythmMixin, ReportsMixin):
                     self._conn.execute(
                         "DROP TABLE IF EXISTS heat_rollup_buckets")
                     self._conn.commit()
-                    print("history migration: dropped legacy "
-                          "heat_rollup_buckets table", flush=True)
+                    logger.info("history migration: dropped legacy "
+                                "heat_rollup_buckets table")
             except Exception as exc:
                 try:
                     self._conn.rollback()
                 except Exception:
                     pass
-                print("history migration: could not drop "
-                      "legacy heat_rollup_buckets table "
-                      "(%s)" % exc, flush=True)
+                logger.warning("history migration: could not drop "
+                               "legacy heat_rollup_buckets table "
+                               "(%s)" % exc)
             self.enabled = True
         except Exception as exc:
             self.error = "%s (check data/globalmap ownership: uid 65534)" % exc
-            print("history disabled: %s" % self.error, flush=True)
+            logger.warning("history disabled: %s" % self.error)
 
     def _reader(self):
         """Per-thread read connection. WAL lets readers run beside

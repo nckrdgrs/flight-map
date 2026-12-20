@@ -97,13 +97,11 @@ class BrokenPipeTest(unittest.TestCase):
 
 class LogThrottleTest(unittest.TestCase):
     def test_throttles_repeats(self):
-        import contextlib
         hotcold._log_throttle.clear()
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
+        with self.assertLogs("hotcold", "WARNING") as logs:
             for _ in range(5):
                 hotcold._log_throttled("k", "msg", interval=300)
-        self.assertEqual(buf.getvalue().count("msg"), 1)
+        self.assertEqual(len(logs.output), 1)
 
 
 class DdlIndexTest(unittest.TestCase):

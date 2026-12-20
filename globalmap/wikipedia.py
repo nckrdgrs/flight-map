@@ -3,6 +3,7 @@ page/category checks and the on-disk cache."""
 import hashlib
 import json
 import os
+import logging
 import re
 import threading
 import time
@@ -13,6 +14,8 @@ import urllib.request
 import config
 import net
 import merge
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------- wikipedia image fallback
@@ -305,8 +308,8 @@ def wikipedia_image(registration="", type_name="", type_code="",
                     if result and not _wiki_result_ok(result):
                         raise ValueError("cached result failed checks")
                     return dict(result, cached=True) if result else None
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("wikipedia cache %s unusable: %s", path, exc)
     # Fetch outside the lock: up to 4 queries x 10 s timeout must
     # not serialise every other detail-panel open behind them.
     # Concurrent duplicate fetches are harmless (atomic replace).
@@ -333,6 +336,6 @@ def wikipedia_image(registration="", type_name="", type_code="",
                            "fetched_at": now, "queries": queries,
                            "result": result}, fh)
             os.replace(tmp, path)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("wikipedia cache write %s failed: %s", path, exc)
     return dict(result, cached=False) if result else None

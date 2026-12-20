@@ -1,6 +1,7 @@
 """The background loop: records positions to history and the
 storage layers, and drives scans, detectors, compaction and
 backups on their intervals."""
+import logging
 import os
 import threading
 import time
@@ -12,6 +13,8 @@ import stores
 import hotcold
 import feedhealth
 import analysis
+
+logger = logging.getLogger(__name__)
 
 
 def recorder():
@@ -36,7 +39,7 @@ def recorder():
             stores._storage_enqueue(recs)
             stores._geofence_scan(recs, time.time())
         except Exception as exc:
-            print("storage stage failed: %s" % exc, flush=True)
+            logger.warning("storage stage failed: %s" % exc)
         # NOTE: no early continue when SQLite history is disabled:
         # cold compaction and the Postgres backup below must still
         # run (they were silently disabled by HISTORY_ENABLE=false).
@@ -69,12 +72,12 @@ def recorder():
                 for ev in events[:20]:
                     stores._fire_event_alert(ev)
                 if len(events) > 20:
-                    print("visitor alerts capped: %d events, "
-                          "20 sent" % len(events), flush=True)
+                    logger.warning("visitor alerts capped: %d events, "
+                                   "20 sent" % len(events))
         except hotcold._SkipStage:
             pass
         except Exception as exc:
-            print("history record failed: %s" % exc, flush=True)
+            logger.warning("history record failed: %s" % exc)
         now = time.time()
         if hist_on and now - last_sample >= 60:
             last_sample = now
@@ -85,15 +88,14 @@ def recorder():
                 historydb.history.build_coverage_rollup(max_rows=100000)
                 historydb.history.build_rhythm_rollup(max_hours=48)
             except Exception as exc:
-                print("coverage rollup failed: %s" % exc,
-                      flush=True)
+                logger.warning("coverage rollup failed: %s" % exc)
             try:
                 st = feedhealth.stats()
                 historydb.history.sample(status, st["messages_rate"],
                                st["local_count"], st["tracked"],
                                st["max_range_nm"], now=now)
             except Exception as exc:
-                print("history sample failed: %s" % exc, flush=True)
+                logger.warning("history sample failed: %s" % exc)
         if (config.INTERESTING_WEBHOOK or config.PASS_ALERT_ENABLE) \
                 and now - last_scan >= 60:
             # Webhook detection must run without a browser open;
@@ -105,7 +107,7 @@ def recorder():
                 if config.PASS_ALERT_ENABLE:
                     analysis.overhead_passes(now=now)
             except Exception as exc:
-                print("alert scan failed: %s" % exc, flush=True)
+                logger.warning("alert scan failed: %s" % exc)
         if config.COVERAGE_DEAD_SECTOR_ALERT_ENABLE \
                 and now - last_coverage_check \
                 >= config.COVERAGE_CHECK_INTERVAL_H * 3600:
@@ -113,8 +115,7 @@ def recorder():
             try:
                 analysis.coverage_dead_sector_check(now=now)
             except Exception as exc:
-                print("coverage dead-sector check failed: %s" % exc,
-                      flush=True)
+                logger.warning("coverage dead-sector check failed: %s" % exc)
         if now - last_prune > 3600:
             last_prune = now
             # Own thread: compaction exports whole partitions and
@@ -127,8 +128,7 @@ def recorder():
                     historydb.history.compact(now=now)
                     historydb.history.prune(now=now)
             except Exception as exc:
-                print("history compact/prune failed: %s" % exc,
-                      flush=True)
+                logger.warning("history compact/prune failed: %s" % exc)
         if config.HISTORY_BACKUP_ENABLE and \
                 now - last_backup >= config.HISTORY_BACKUP_INTERVAL_H * 3600:
             last_backup = now
@@ -136,7 +136,7 @@ def recorder():
                 if hist_on:
                     historydb.history.backup(now=now)
             except Exception as exc:
-                print("history backup failed: %s" % exc, flush=True)
+                logger.warning("history backup failed: %s" % exc)
             # Separate try: a SQLite backup failure must not skip
             # the Postgres dump for a whole interval.
             if stores.pg_store is not None:
@@ -146,9 +146,10 @@ def recorder():
                         "postgres-%d.sql" % int(now))
                     os.makedirs(config.HISTORY_BACKUP_DIR, exist_ok=True)
                     result = stores.pg_store.backup(dest)
-                    print("postgres backup: %s" % result, flush=True)
+                    logger.log(logging.INFO if result.get("ok")
+                               else logging.WARNING,
+                               "postgres backup: %s", result)
                     if result.get("ok"):
                         hotcold._rotate_pg_backups()
                 except Exception as exc:
-                    print("postgres backup failed: %s" % exc,
-                          flush=True)
+                    logger.warning("postgres backup failed: %s" % exc)

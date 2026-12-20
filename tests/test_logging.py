@@ -1,0 +1,77 @@
+import os, sys, unittest
+from unittest import mock
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "globalmap"))
+import json, threading, urllib.error, urllib.request
+from http.server import ThreadingHTTPServer
+import config, feeds, httpapi, merge, net
+
+
+class _Stop(Exception):
+    pass
+
+
+class PollerLogTest(unittest.TestCase):
+    """A dead source logs WARNING once, DEBUG after, INFO on recovery."""
+
+    def test_failure_logged_on_change_only(self):
+        answers = [OSError("down"), OSError("down"), OSError("down"),
+                   {"aircraft": []}]
+        def fetch(url, headers=None):
+            a = answers.pop(0)
+            if isinstance(a, Exception):
+                raise a
+            return a
+        sleeps = []
+        def sleep(s):
+            sleeps.append(s)
+            if not answers:
+                raise _Stop
+        with mock.patch.object(net, "fetch_json", fetch), \
+                mock.patch.object(merge, "normalize", lambda p, n, t: []), \
+                mock.patch.object(merge, "merge", lambda r: None), \
+                mock.patch.object(merge, "expire", lambda: None), \
+                mock.patch.object(feeds.time, "sleep", sleep), \
+                self.assertLogs("feeds", "DEBUG") as logs:
+            with self.assertRaises(_Stop):
+                feeds.poller("testsrc", "http://x", 1)
+        levels = [line.split(":")[0] for line in logs.output]
+        self.assertEqual(levels, ["WARNING", "DEBUG", "DEBUG", "INFO"])
+
+
+class LevelConfigTest(unittest.TestCase):
+    def test_level_parse(self):
+        import config
+        self.assertEqual(config._log_level(" debug "), "DEBUG")
+        self.assertEqual(config._log_level("loud"), "INFO")
+        self.assertEqual(config._log_level(None), "INFO")
+
+
+class ApiErrorLogTest(unittest.TestCase):
+    """A route that raises answers 502 and logs the cause (the METAR
+    400 was invisible: only the browser saw it)."""
+
+    def test_502_logged_with_cause(self):
+        def boom(url, **kw):
+            raise urllib.error.URLError("upstream said no")
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), httpapi.Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            with mock.patch.object(net, "fetch_text", boom), \
+                    mock.patch.object(config, "METAR_ENABLE", True), \
+                    self.assertLogs("httpapi.core", "WARNING") as logs:
+                url = ("http://127.0.0.1:%d/api/metar?bbox=1.1,2.2,3.3,4.4"
+                       % srv.server_address[1])
+                with self.assertRaises(urllib.error.HTTPError) as err:
+                    urllib.request.urlopen(url, timeout=5)
+                self.assertEqual(err.exception.code, 502)
+                self.assertIn("upstream said no",
+                              json.load(err.exception)["error"])
+        finally:
+            srv.shutdown(); srv.server_close()
+        self.assertTrue(any("GET /api/metar failed" in line
+                            and "upstream said no" in line
+                            for line in logs.output), logs.output)
+
+
+if __name__ == "__main__":
+    unittest.main()

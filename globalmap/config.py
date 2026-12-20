@@ -1,7 +1,9 @@
 """All settings, read once from the environment (see .env.example)."""
+import logging
 import math
 import os
 import re
+import sys
 
 
 def _env_bool(name, default=False):
@@ -21,6 +23,26 @@ def _env_float(name, default):
 
 
 PORT = int(os.environ.get("GLOBALMAP_PORT", "8081"))
+
+
+def _log_level(value):
+    value = (value or "").strip().upper()
+    return value if value in ("DEBUG", "INFO", "WARNING", "ERROR") \
+        else "INFO"
+
+
+# Log verbosity: DEBUG (adds every HTTP request and swallowed
+# errors), INFO (default: startup, refreshes, compaction),
+# WARNING (problems only) or ERROR.
+LOG_LEVEL = _log_level(os.environ.get("LOG_LEVEL"))
+
+
+def setup_logging():
+    """One stdout handler on the root logger, at LOG_LEVEL."""
+    logging.basicConfig(
+        level=LOG_LEVEL, stream=sys.stdout, force=True,
+        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S")
 LOCAL_URL = os.environ.get("LOCAL_AIRCRAFT_URL",
                            "http://ultrafeeder/data/aircraft.json")
 LOCAL_POLL_S = _env_float("LOCAL_POLL_S", 2)

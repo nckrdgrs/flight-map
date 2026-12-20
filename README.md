@@ -161,6 +161,11 @@ Then open:
   `POSTGRES_PASSWORD` (above). The map serves normally either way;
   storage layers fill in the background and history reads stay on
   SQLite until you flip `STORAGE_READS=true`.
+- Logs: `docker compose logs -f globalmap`. Set `LOG_LEVEL` in
+  `.env` to `DEBUG` (every HTTP request, plus a traceback for any
+  API error), `INFO` (default), `WARNING` (problems only) or `ERROR`.
+  An API route that answers `{"error": ...}` with a 502 always logs
+  the cause at WARNING.
 
 ## Features
 

@@ -1,5 +1,6 @@
 """Read-only views of the live picture for the API: snapshot,
 trails, search and the detail-panel depth payload."""
+import logging
 import re
 import time
 
@@ -11,6 +12,8 @@ import classify
 import alerts
 import historydb
 import stores
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------- snapshot/stats
@@ -82,18 +85,20 @@ def detail_depth(hex_id, now=None):
     if historydb.history is not None and historydb.history.enabled:
         try:
             squawk = historydb.history.squawk_history(hex_id)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("squawk history %s: %s", hex_id, exc)
         try:
             sightings = historydb.history.sighting_summary(hex_id)
-        except Exception:
+        except Exception as exc:
+            logger.debug("sqlite sightings %s: %s", hex_id, exc)
             sightings = None
         if sightings:
             sources.append("sqlite")
     if stores.pg_store is not None:
         try:
             pg = stores.pg_store.get_sighting(hex_id)
-        except Exception:
+        except Exception as exc:
+            logger.debug("postgres sightings %s: %s", hex_id, exc)
             pg = None
         if pg:
             sources.append("postgres")
