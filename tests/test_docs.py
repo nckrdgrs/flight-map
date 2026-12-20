@@ -1,5 +1,6 @@
 """README / .env.example / docker-compose.yml consistency."""
 import pathlib
+import re
 import sys
 import unittest
 
@@ -12,6 +13,48 @@ COMPOSE = (ROOT / "docker-compose.yml").read_text()
 
 
 ENV_EXAMPLE = (ROOT / ".env.example").read_text()
+ENV_DOC = (ROOT / "docs" / "env.md").read_text()
+
+
+def compose_vars():
+    """{name: (default, required)} for every ${VAR...} in compose."""
+    out = {}
+    for m in re.finditer(r"\$\{([A-Z0-9_]+)(:?[-?])?", COMPOSE):
+        name, op = m.group(1), m.group(2)
+        if name in out:
+            continue
+        rest, depth, i = COMPOSE[m.end():], 1, 0
+        while op and depth:
+            depth += {"{": 1, "}": -1}.get(rest[i], 0)
+            i += 1
+        val = rest[:i - 1].strip('"') if op else ""
+        out[name] = ("" if op and op.endswith("?") else val,
+                     bool(op and op.endswith("?")))
+    return out
+
+
+class EnvReferenceTest(unittest.TestCase):
+    """.env.example lists every variable compose reads, commented out
+    at compose's default; docs/env.md has an entry for each."""
+
+    def test_example_is_all_commented_at_compose_defaults(self):
+        example = dict(re.findall(r"^#([A-Z][A-Z0-9_]+)=(.*)$",
+                                  ENV_EXAMPLE, re.M))
+        self.assertFalse(re.findall(r"^[A-Z][A-Z0-9_]+=", ENV_EXAMPLE,
+                                    re.M), "uncommented setting")
+        cv = compose_vars()
+        self.assertEqual(sorted(example), sorted(cv))
+        for name, (default, required) in cv.items():
+            if name == "ICONS_DIR":     # nested default, documented
+                continue
+            self.assertEqual(example[name], "" if required else default,
+                             name)
+
+    def test_every_variable_documented(self):
+        documented = set(re.findall(r"`([A-Z][A-Z0-9_]+)`",
+                                    "\n".join(l for l in ENV_DOC.splitlines()
+                                              if l.startswith("### "))))
+        self.assertEqual(sorted(set(compose_vars()) - documented), [])
 
 
 class DocsConfigTest(unittest.TestCase):

@@ -55,8 +55,9 @@ cd flight-map
 sh scripts/check-host.sh          # read-only sanity check
 sh scripts/setup-ubuntu.sh        # report: docker, group, dongle, DVB module
 sh scripts/setup-ubuntu.sh --apply  # blacklist DVB driver + udev rule (sudo)
-cp .env.example .env              # fill in antenna position, serial, UUID,
-                                  # and POSTGRES_PASSWORD (required, below)
+cp .env.example .env              # everything is commented out at its default:
+                                  # uncomment + set TZ, serial, antenna position,
+                                  # UUID, MLAT_USER and POSTGRES_PASSWORD (below)
 mkdir -p data/globalmap data/cold data/questdb data/postgres
 sudo chown -R 65534:65534 data/globalmap data/cold
 docker compose up -d --build
@@ -71,7 +72,8 @@ If Docker is not installed yet, install Docker Engine and the
 Compose plugin from Docker's Ubuntu repository, then
 `sudo usermod -aG docker $USER` and log back in.
 
-Find the values for `.env`:
+Find the values for `.env` (every variable is described in
+[docs/env.md](docs/env.md)):
 
 - Dongle serial: `rtl_test` (package `rtl-sdr`) prints the serial;
   or `lsusb -v` and look for `iSerial`.
@@ -169,6 +171,7 @@ Then open:
 
 ## Documentation
 
+- [Environment variables](docs/env.md): every `.env` setting, its default and what it does.
 - [Features](docs/features.md): what the map and its backend do.
 - [Alerts](docs/alerts.md): webhook alerts for watched and interesting aircraft.
 - [Sources and enrichment](docs/sources.md): position sources beyond the local receiver, what feeding unlocks, and lookup credits.
