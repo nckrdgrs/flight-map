@@ -1280,6 +1280,7 @@ scripts/install-icon-pack.sh  expand a family icon pack to typecodes
 scripts/generate-family-icons.py  regenerate the 36 exact icons
 tests/                  unit tests (python3 -m unittest discover tests)
 tests/e2e/smoke.js      browser smoke test (see Tests)
+tests/js/logic.test.js  node tests of globalmap/js/logic/ (see Tests)
 data/                   globe_history + collectd volumes,
                         data/globalmap (SQLite history, photos/
                         cache, icons/ overrides; uid 65534),
@@ -1313,6 +1314,16 @@ needs Node 18+ with Playwright, and skips otherwise:
 cd tests/e2e && npm install playwright && npx playwright install chromium
 ```
 
-Nothing leaves the machine except Leaflet from unpkg (basemap
+The frontend's pure logic (`globalmap/js/logic/`: staleness,
+clustering, declutter, trail colours, detail-panel maths, class
+filters) is tested directly with Node's built-in runner; the files
+are the ones the browser loads (`tests/test_js_logic.py` runs this as
+part of the suite, and skips without Node 18+):
+
+```sh
+node --test tests/js/logic.test.js
+```
+
+The smoke test sends nothing off the machine except Leaflet from unpkg (basemap
 tiles are blocked, detail-panel lookups stubbed). Offline, point
 `LEAFLET_DIR` at a local `leaflet/dist` folder.

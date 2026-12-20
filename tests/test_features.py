@@ -768,53 +768,8 @@ class Audit20261216Tests(unittest.TestCase):
                  stores._fire_event_alert) = saved
                 airspace.aircraft.clear()
 
-    def test_class_filter_logic_under_node(self):
-        import shutil
-        import subprocess
-        node = shutil.which("node")
-        if not node:
-            self.skipTest("node not available")
-        html = read_frontend(pathlib.Path(__file__).parent.parent
-                / "globalmap" / "index.html")
-        block = html.split("/* class-filter-logic:start")[1]
-        block = block[block.index("*/") + 2:]
-        block = block.split("/* class-filter-logic:end */")[0]
-        script = (
-            "const isMilitary=ac=>!!(ac.dbFlags&1);"
-            "const isEmergency=ac=>[\"7500\",\"7600\",\"7700\"]"
-            ".includes(String(ac.squawk||\"\"));"
-            "const syncClassFilterUI=()=>{},applyFilters=()=>{},"
-            "saveState=()=>{};\n" + block + """
-const pa={cls:"passenger",dbFlags:0,squawk:"1200",pa:{category:"Historic"}};
-const paPol={cls:"helicopter",dbFlags:0,squawk:"1200",pa:{category:"Police Forces"}};
-const milHeli={cls:"helicopter",dbFlags:1,squawk:"1200"};
-const milJet={cls:"military",dbFlags:1,squawk:"1200"};
-const emerg={cls:"passenger",dbFlags:0,squawk:"7700"};
-const plain={cls:"passenger",dbFlags:0,squawk:"1200"};
-const assert=(c,m)=>{if(!c){console.error("FAIL",m);process.exit(1);}};
-onlyClass("plane-alert");
-assert(classPasses(pa)&&classPasses(paPol)&&!classPasses(plain),"only PA");
-onlyPaCategory("Historic",["Historic","Police Forces"]);
-assert(classPasses(pa)&&!classPasses(paPol)&&!classPasses(plain),"only PA cat");
-onlyClass("military");
-assert(classPasses(milHeli)&&classPasses(milJet)&&!classPasses(plain),"only mil");
-onlyClass("emergency");
-assert(classPasses(emerg)&&!classPasses(plain),"only emerg");
-onlyClass("passenger");
-assert(classPasses(plain)&&classPasses(pa)&&classPasses(emerg)
-  &&!classPasses(milJet)&&!classPasses(milHeli),"only passenger");
-onlyFlags=new Set();classOff=new Set(["military"]);paOff=new Set();
-assert(!classPasses(milHeli)&&classPasses(plain),"hide military");
-""")
-        with tempfile.TemporaryDirectory() as td:
-            script_path = os.path.join(td, "harness.js")
-            pathlib.Path(script_path).write_text(script)
-            proc = subprocess.run([node, "--check", script_path],
-                                  capture_output=True, text=True)
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            proc = subprocess.run([node, script_path],
-                                  capture_output=True, text=True)
-            self.assertEqual(proc.returncode, 0, proc.stderr)
+    # test_class_filter_logic_under_node moved to tests/js/logic.test.js (runs the real
+    # js/logic files under node; see tests/test_js_logic.py).
 
     def test_plane_alert_categories_load_at_init(self):
         html = read_frontend(pathlib.Path(__file__).parent.parent

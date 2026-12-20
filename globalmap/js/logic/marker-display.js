@@ -1,8 +1,8 @@
 "use strict";
 
-/* marker-display-logic:start -- pure staleness / trail-colour /
+/* Pure staleness / trail-colour /
    declutter / clustering logic (refinement bundle 2, items 5-8);
-   the regression test extracts this block and runs it under node.
+   tested directly under node (tests/js/logic.test.js).
    No DOM, no Leaflet: callers project to container pixels first. */
 /* Age buckets tuned to the feed mix: the adsb.fi snapshot cycles
    ~30 s, so <=35 s is "as fresh as that source gets"; local data
@@ -201,4 +201,12 @@ function planClusters(items, zoom, enabled) {
   }
   return {singles: singles, clusters: clusters};
 }
-/* marker-display-logic:end */
+
+/* Node (tests/js/logic.test.js) loads this file directly; in the
+   browser `module` is undefined and this does nothing. */
+if (typeof module === "object" && module && module.exports)
+  module.exports = {
+    staleBucket, staleLabel, formatAge, extrapolateSeconds,
+    TRAIL_ALT_STOPS, altitudeColor, trailSegmentStyle,
+    nearestTrailIndex, labelPriority, planLabelDeclutter,
+    clusterExempt, clusterCellPx, planClusters};

@@ -2,7 +2,6 @@
 
 /* ---------- state ---------- */
 const SOURCES = ["local", "adsbhub", "flyitaly", "adsblol", "airplanes", "adsbfi"];
-const EMERGENCY = new Set(["7500", "7600", "7700"]);
 let config = {receiver: {lat: null, lon: null}, receivers: [],
               features: {playback: true, alerts: true, metar: true, airports: true, photo: true, route: true, airframes: true,
                         geofences: true, events: true, storage: true}};

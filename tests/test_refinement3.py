@@ -583,56 +583,8 @@ class StorageCountsTest(unittest.TestCase):
 
 
 class PureLogicTest(unittest.TestCase):
-    def test_detail_depth_logic_under_node(self):
-        block = HTML.split("/* detail-depth-logic:start")[1]
-        block = block[block.index("*/") + 2:]
-        block = block.split("/* detail-depth-logic:end */")[0]
-        run_node(block + r"""
-const assert=(c,m)=>{if(!c){console.error("FAIL",m);process.exit(1);}};
-/* trail distance: gaps/jumps not counted */
-const pts=[{lat:40,lon:-74,ts:0},{lat:41,lon:-74,ts:600},
-           {lat:42,lon:-74,ts:1200}];
-const d=trailDistanceNm(pts);
-assert(d>118&&d<122,"2 deg lat ~120nm: "+d);
-assert(trailDistanceNm([pts[0]])===null,"one point null");
-assert(trailDistanceNm([{lat:40,lon:-74,ts:0},
-  {lat:41,lon:-74,ts:7200}])===null,"2h gap not counted");
-assert(trailDistanceNm([{lat:40,lon:-74,ts:0},
-  {lat:0,lon:0,ts:60}])===null,"huge jump not counted");
-/* route progress: hidden without route/dest coords */
-const route={origin:{lat:40,lon:-74},destination:{lat:42,lon:-74}};
-assert(routeProgress(null,{lat:41,lon:-74,gs:400},pts,0)===null,
-  "no route hidden");
-assert(routeProgress({destination:{iata:"LHR"}},
-  {lat:41,lon:-74,gs:400},pts,0)===null,"no dest coords hidden");
-assert(routeProgress(route,{gs:400},pts,0)===null,"no position hidden");
-const prog=routeProgress(route,{lat:41,lon:-74,gs:360},pts,1000);
-assert(Math.abs(prog.remainingNm-60)<1,"remaining ~60: "+prog.remainingNm);
-assert(Math.abs(prog.flownNm-120)<2,"flown from trail");
-assert(Math.abs(prog.progressPct-66.7)<1,"progress %");
-assert(Math.abs(prog.etaS-600)<10,"eta 60nm at 360kt = 600s");
-assert(Math.abs(prog.etaTs-1600)<10,"eta ts");
-/* no origin coords: remaining/ETA still, no % */
-const p2=routeProgress({destination:{lat:42,lon:-74}},
-  {lat:41,lon:-74,gs:360},pts,0);
-assert(p2.progressPct===null&&p2.etaS!==null,"no origin no pct");
-/* slow/on ground: no ETA */
-assert(routeProgress(route,{lat:41,lon:-74,gs:20},pts,0).etaS===null,
-  "slow gs no eta");
-assert(routeProgress(route,{lat:41,lon:-74},pts,0).etaS===null,
-  "no gs no eta");
-/* no trail: flown null, remaining still shown */
-const p3=routeProgress(route,{lat:41,lon:-74,gs:360},[],0);
-assert(p3.flownNm===null&&p3.remainingNm>0,"no trail");
-/* nearest by ts mapping between point sets */
-assert(nearestIndexByTs(pts,650)===1,"nearest");
-assert(nearestIndexByTs(pts,100000)===2,"clamps to last");
-assert(nearestIndexByTs([],5)===-1,"empty");
-assert(nearestIndexByTs(pts,null)===-1,"null ts");
-/* airport coords spellings + validation */
-assert(airportCoords({latitude:40,longitude:-74}).lat===40,"adsbdb spelling");
-assert(airportCoords({lat:999,lon:0})===null,"invalid dropped");
-""")
+    # test_detail_depth_logic_under_node moved to tests/js/logic.test.js (runs the real
+    # js/logic files under node; see tests/test_js_logic.py).
 
     def test_whole_frontend_script_syntax(self):
         scripts = re.findall(r"<script>(.*?)</script>", HTML, re.S)
