@@ -8,7 +8,7 @@ cp .env.example .env
 
 The **Station** variables are required: `docker compose up` stops with a message naming the missing one. `.env` holds your station UUID, keys and passwords: never commit it.
 
-To see which lines of an existing `.env` actually matter, run the script below. It lists the lines that differ from the defaults (keep these), the variables compose doesn't know (typos or removed settings), and how many lines only repeat a default (safe to delete). It changes nothing.
+To see which lines of an existing `.env` actually matter, run the script below. It lists the lines that differ from the defaults (keep these), the variables compose doesn't know (typos or removed settings), and the lines that only repeat a default (safe to delete). It changes nothing.
 
 ```sh
 sh scripts/env-diff.sh

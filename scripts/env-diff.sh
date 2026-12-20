@@ -1,8 +1,8 @@
 #!/bin/sh
 # Show which lines of your .env actually matter: the ones that differ
 # from the defaults in .env.example (every default there is commented
-# out). Lines that only repeat a default can be deleted. Changes
-# nothing; prints to the terminal (your keys/passwords included).
+# out), plus the ones that only repeat a default (safe to delete).
+# Changes nothing; prints to the terminal (keys/passwords included).
 #
 #   sh scripts/env-diff.sh
 set -u
@@ -15,7 +15,7 @@ EXAMPLE_FILE="${EXAMPLE_FILE:-$REPO_DIR/.env.example}"
 [ -f "$ENV_FILE" ] || { echo "no $ENV_FILE" >&2; exit 1; }
 [ -f "$EXAMPLE_FILE" ] || { echo "no $EXAMPLE_FILE" >&2; exit 1; }
 
-keep="" unknown="" same=0
+keep="" unknown="" same=""
 # Settings only (no comments/blanks); CRLF line ends tolerated.
 while IFS= read -r line; do
     [ -n "$line" ] || continue
@@ -24,7 +24,8 @@ while IFS= read -r line; do
         unknown="$unknown$line
 "
     elif grep -qxF "#$line" "$EXAMPLE_FILE"; then
-        same=$((same + 1))
+        same="$same$line
+"
     else
         keep="$keep$line
 "
@@ -40,4 +41,5 @@ echo
 echo "== unknown: not in .env.example, docker compose ignores it ($(count "$unknown")) =="
 printf '%s' "$unknown"
 echo
-echo "== $same line(s) only repeat a default and can be deleted =="
+echo "== repeats the default, safe to delete ($(count "$same")) =="
+printf '%s' "$same"

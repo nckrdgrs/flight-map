@@ -113,7 +113,8 @@ class EnvDiffScriptTest(unittest.TestCase):
         self.assertNotIn("GLOBALMAP_PORT", keep)
         self.assertIn("(1)", unknown)
         self.assertIn("OLD_SETTING=1", unknown)
-        self.assertIn("1 line(s) only repeat a default", same)
+        self.assertIn("(1)", same)
+        self.assertIn("GLOBALMAP_PORT=8081\n", same)
 
 
 if __name__ == "__main__":
