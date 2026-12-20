@@ -1,7 +1,7 @@
 """Great-circle helpers: distance, bearing, projection, bbox."""
 import math
 
-import merge
+import values
 
 
 # ---------------------------------------------------------------- geo
@@ -36,7 +36,7 @@ def destination(lat, lon, bearing, dist_nm):
 
 def closest_approach(lat, lon, track, gs_kt, rlat, rlon):
     """(closest_nm, eta_s) for straight-line motion, or (None, None)."""
-    if not (merge._finite_number(track) and merge._finite_number(gs_kt) and gs_kt > 10):
+    if not (values.finite_number(track) and values.finite_number(gs_kt) and gs_kt > 10):
         return None, None
     dist = haversine_nm(lat, lon, rlat, rlon)
     brg = bearing_deg(lat, lon, rlat, rlon)

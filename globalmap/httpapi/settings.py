@@ -9,6 +9,7 @@ except Exception:  # storage layer optional; SQLite path remains
 import watchlists
 import alerts
 import stores
+import geofences
 import analysis
 
 from . import common
@@ -27,7 +28,7 @@ class SettingsRoutes:
                             "error": "postgres unavailable"})
         else:
             self.send_json({"geofences":
-                            stores._fences_public(stores.refresh_fences())})
+                            geofences._fences_public(geofences.refresh_fences())})
 
     def get_events(self, path, qs):
         # GET /api/events
@@ -171,7 +172,7 @@ class SettingsRoutes:
                 self.send_json({"error": "no such geofence"}, 404)
             return
         self.send_json({"geofences":
-                        stores._fences_public(stores.refresh_fences())})
+                        geofences._fences_public(geofences.refresh_fences())})
 
     def handle_watchlist_entry_add(self, body, list_id=None):
         # No authentication, like geofences/alert tuning (README).
@@ -266,20 +267,20 @@ class SettingsRoutes:
             self.send_json({"error": "bad id"}, 400)
             return
         if action == "duplicate":
-            fence, status, error = stores.duplicate_geofence(fence_id)
+            fence, status, error = geofences.duplicate_geofence(fence_id)
         elif action == "rename":
-            fence, status, error = stores.rename_geofence(
+            fence, status, error = geofences.rename_geofence(
                 fence_id, body.get("name"))
         else:   # test-webhook: only ever from an explicit click
-            payload, status = stores.test_geofence_webhook(fence_id)
+            payload, status = geofences.test_geofence_webhook(fence_id)
             self.send_json(payload, status)
             return
         if error:
             self.send_json({"error": error}, status)
             return
         self.send_json({"geofence": fence,
-                        "geofences": stores._fences_public(
-                            stores.refresh_fences())})
+                        "geofences": geofences._fences_public(
+                            geofences.refresh_fences())})
 
     def handle_geofence_write(self, body, fence_id):
         if not isinstance(body.get("name"), str):
@@ -312,7 +313,7 @@ class SettingsRoutes:
         classes = []
         for c in (rules.get("classes") or []):
             c = str(c).strip().lower()
-            if c not in stores.GEOFENCE_CLASSES:
+            if c not in geofences.GEOFENCE_CLASSES:
                 self.send_json(
                     {"error": "unknown geofence class: %s" % c}, 400)
                 return
@@ -321,7 +322,7 @@ class SettingsRoutes:
         flags = []
         for f in (rules.get("flags") or []):
             f = str(f).strip().lower()
-            if f not in stores.GEOFENCE_FLAGS:
+            if f not in geofences.GEOFENCE_FLAGS:
                 self.send_json(
                     {"error": "unknown geofence flag: %s" % f}, 400)
                 return
@@ -371,9 +372,9 @@ class SettingsRoutes:
                 else:
                     self.send_json({"error": "no such geofence"}, 404)
                 return
-        fences = stores.refresh_fences()
+        fences = geofences.refresh_fences()
         fence = next((f for f in fences
                       if f.get("id") == fence_id), None)
-        self.send_json({"geofence": stores._fence_public(fence)
+        self.send_json({"geofence": geofences._fence_public(fence)
                         if fence else {"id": fence_id},
-                        "geofences": stores._fences_public(fences)})
+                        "geofences": geofences._fences_public(fences)})

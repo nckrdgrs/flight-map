@@ -1,26 +1,33 @@
-"""Named watchlists + rail exclusivity + finer zoom (2026-12-18)."""
+"""Tests for globalmap/watchlists.py: named watchlists, rail exclusivity, finer zoom."""
 import json
 import os
 import pathlib
 import sys
 import tempfile
 import threading
+import time
 import unittest
-from frontend_source import read_frontend  # noqa: E402
 import urllib.error
 import urllib.request
+from frontend_source import read_frontend
 from http.server import ThreadingHTTPServer
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent
-                       / "globalmap"))
-import app  # noqa: E402
-import httpapi  # noqa: E402
-import watchlists  # noqa: E402
-import alerts  # noqa: E402
-import config  # noqa: E402
-
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "globalmap"))
+import airspace  # noqa: E402
+import alerts  # noqa: E402
+import analysis  # noqa: E402
+import app  # noqa: E402
+import config  # noqa: E402
+import historydb  # noqa: E402
+import httpapi  # noqa: E402
+import stores  # noqa: E402
+import watchlists  # noqa: E402
+
+
 HTML = read_frontend(ROOT / "globalmap" / "index.html")
+
+
 CSS = (ROOT / "globalmap" / "style.css").read_text()
 
 
@@ -37,6 +44,28 @@ class WatchlistIsolation(unittest.TestCase):
         (config.WATCHLIST_FILE, watchlists._watchlists,
          config.ALERT_WATCHLIST) = self.old
         self.tmp.cleanup()
+
+
+class WatchlistIsolationAudit3(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.old = (config.WATCHLIST_FILE, watchlists._watchlists,
+                    config.ALERT_WATCHLIST, watchlists._watchlist_load_failed)
+        config.WATCHLIST_FILE = os.path.join(self.tmp.name, "wl.json")
+        watchlists._watchlists = None
+        watchlists._watchlist_load_failed = False
+        config.ALERT_WATCHLIST = set()
+
+    def tearDown(self):
+        (config.WATCHLIST_FILE, watchlists._watchlists,
+         config.ALERT_WATCHLIST, watchlists._watchlist_load_failed) = self.old
+        self.tmp.cleanup()
+
+    def write_file(self, data):
+        pathlib.Path(config.WATCHLIST_FILE).write_text(
+            data if isinstance(data, str) else json.dumps(data))
+        watchlists._watchlists = None
+        watchlists._watchlist_load_failed = False
 
 
 class MigrationTest(WatchlistIsolation):
@@ -290,6 +319,191 @@ class FrontendTest(unittest.TestCase):
         # fractional zoom cannot fall through.
         self.assertNotIn("zoom === 5", HTML)
         self.assertIn("if (zoom < 6) return 66;", HTML)
+
+
+class WatchlistAuditTest(WatchlistIsolationAudit3):
+    def test_env_name_does_not_collide_with_builtin(self):
+        lid = watchlists.watchlist_create("Env")
+        self.assertNotEqual(lid, "env")
+        ids = [l["id"] for l in watchlists.watchlist_payload()["lists"]]
+        self.assertNotIn("env", ids)
+
+    def test_env_id_in_file_is_skipped(self):
+        self.write_file({"version": 2, "default_list_id": "env",
+                         "lists": [
+                             {"id": "env", "name": "Env",
+                              "enabled": True, "entries": ["ABC123"]},
+                             {"id": "mine", "name": "Mine",
+                              "enabled": True, "entries": []}]})
+        payload = watchlists.watchlist_payload()
+        self.assertEqual([l["id"] for l in payload["lists"]],
+                         ["mine"])
+        self.assertEqual(payload["default_list_id"], "mine")
+
+    def test_load_caps_and_typed_values(self):
+        # 50 junk rows must not push the valid list past the cap.
+        lists = [{"bogus": i} for i in range(50)]
+        lists.append({"id": "real", "name": "Real",
+                      "enabled": "false",
+                      "entries": [True, None, 123456, "ok123",
+                                  "N12345"]})
+        self.write_file({"version": 2, "lists": lists})
+        payload = watchlists.watchlist_payload()
+        self.assertEqual([l["id"] for l in payload["lists"]],
+                         ["real"])
+        self.assertFalse(payload["lists"][0]["enabled"])
+        self.assertEqual(payload["lists"][0]["entries"],
+                         ["N12345", "OK123"])
+
+    def test_load_entry_cap(self):
+        self.write_file(["H%05d" % i for i in range(5000)])
+        entries = watchlists.watchlist_payload()["lists"][0]["entries"]
+        self.assertEqual(len(entries), watchlists.WATCHLIST_MAX)
+
+    def test_corrupt_file_backed_up_on_save(self):
+        self.write_file("{not json")
+        watchlists.watchlist_add_entry("ABC123")
+        bak = pathlib.Path(config.WATCHLIST_FILE + ".bak")
+        self.assertTrue(bak.exists())
+        self.assertEqual(bak.read_text(), "{not json")
+        saved = json.loads(
+            pathlib.Path(config.WATCHLIST_FILE).read_text())
+        self.assertEqual(saved["version"], 2)
+
+    def test_bogus_entries_rejected(self):
+        for bad in ("-", "---", "~-", "-ABC-"):
+            with self.assertRaises(ValueError, msg=bad):
+                watchlists.watchlist_add_entry(bad)
+        with self.assertRaises(ValueError):
+            watchlists.watchlist_remove_entry("")
+        with self.assertRaises(ValueError):
+            watchlists.watchlist_remove_entry(None)
+
+    def test_overhead_passes_strip_callsign(self):
+        old = (config.RECEIVER_LAT, config.RECEIVER_LON)
+        config.RECEIVER_LAT, config.RECEIVER_LON = 40.0, -74.0
+        watchlists.watchlist_add_entry("UAL123")
+        now = time.time()
+        rec = {"hex": "abc123", "lat": 40.1, "lon": -74.0,
+               "flight": " UAL123 ", "r": "", "track": 180,
+               "gs": 250, "alt_baro": 10000, "dbFlags": 0,
+               "_pos_time": now}
+        with airspace.lock:
+            saved = dict(airspace.aircraft)
+            airspace.aircraft.clear()
+            airspace.aircraft["abc123"] = rec
+        try:
+            out = analysis.overhead_passes(now=now)
+            self.assertEqual(
+                [p["hex"] for p in out["passes"]], ["abc123"])
+        finally:
+            with airspace.lock:
+                airspace.aircraft.clear()
+                airspace.aircraft.update(saved)
+            config.RECEIVER_LAT, config.RECEIVER_LON = old
+
+    def test_flagged_hexes_resolve_reg_entry(self):
+        watchlists.watchlist_add_entry("N12345")
+        tmp = tempfile.TemporaryDirectory()
+        hist = historydb.History(os.path.join(tmp.name, "h.db"))
+        hist._conn.execute(
+            "INSERT INTO seen_aircraft VALUES"
+            " ('abc123', 1, 2, 'B738', 'UAL1', 'N12345', 0, 1)")
+        hist._conn.commit()
+        old_hist = historydb.history
+        historydb.history = hist
+        try:
+            class Cfg:
+                cold_flagged_hexes = []
+            self.assertIn("abc123", stores._flagged_hexes(Cfg()))
+        finally:
+            historydb.history = old_hist
+            tmp.cleanup()
+
+
+class DetectorTest(unittest.TestCase):
+    def setUp(self):
+        airspace.aircraft.clear()
+        airspace.trails.clear()
+        analysis._prev_squawk.clear()
+        self.tmp = tempfile.TemporaryDirectory()
+        historydb.history = historydb.History(os.path.join(self.tmp.name, "h.db"))
+
+    def tearDown(self):
+        historydb.history = None
+        airspace.aircraft.clear()
+        airspace.trails.clear()
+        self.tmp.cleanup()
+
+    def test_watchlist_roundtrip(self):
+        old_file, old_ui = config.WATCHLIST_FILE, watchlists._watchlists
+        config.WATCHLIST_FILE = os.path.join(self.tmp.name, "wl.json")
+        watchlists._watchlists = None
+        try:
+            watchlists.watchlist_add_entry("ABC123")
+            watchlists._watchlists = None
+            self.assertIn("ABC123", watchlists.watchlist_all())
+        finally:
+            config.WATCHLIST_FILE, watchlists._watchlists = old_file, old_ui
+
+
+class AuditFixesTest(unittest.TestCase):
+    """Regressions from the 2026-12-15 post-ship audit."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.hist = historydb.History(os.path.join(self.tmp.name, "h.db"))
+        self.assertTrue(self.hist.enabled)
+        historydb.history = self.hist
+        airspace.aircraft.clear()
+
+    def tearDown(self):
+        historydb.history = None
+        airspace.aircraft.clear()
+        self.tmp.cleanup()
+
+    def insert(self, ts, hex_id, lat, lon, military=0, typ="", source="local"):
+        self.hist._conn.execute(
+            "INSERT INTO positions VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (ts, hex_id, lat, lon, 10000, "UAL123", source, military,
+             "1200", 250, typ))
+        self.hist._conn.commit()
+
+    def test_watchlist_post_validation(self):
+        import json as json_mod
+        import threading
+        import urllib.error
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        old_file, old_ui = config.WATCHLIST_FILE, watchlists._watchlists
+        config.WATCHLIST_FILE = os.path.join(self.tmp.name, "wl.json")
+        watchlists._watchlists = watchlists._default_watchlist_state()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), httpapi.Handler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            def post(body):
+                req = urllib.request.Request(
+                    "http://127.0.0.1:%d/api/watchlists/default/entries" % port,
+                    data=body, method="POST",
+                    headers={"Content-Type": "application/json"})
+                try:
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        return resp.status
+                except urllib.error.HTTPError as e:
+                    return e.code
+            self.assertEqual(post(b'["ABC123"]'), 400)      # non-dict
+            self.assertEqual(post(b'{"entry": "AB CD"}'), 400)
+            self.assertEqual(post(b'{"entry": "N12345"}'), 200)
+            self.assertIn("N12345", watchlists.watchlist_enabled_entries())
+            saved = json_mod.loads(
+                pathlib.Path(config.WATCHLIST_FILE).read_text())
+            self.assertEqual(saved["version"], 2)
+            self.assertEqual(saved["lists"][0]["entries"], ["N12345"])
+        finally:
+            server.shutdown()
+            server.server_close()
+            config.WATCHLIST_FILE, watchlists._watchlists = old_file, old_ui
 
 
 if __name__ == "__main__":

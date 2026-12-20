@@ -1,12 +1,21 @@
+"""Tests for globalmap/storage/: QuestDB, Parquet/DuckDB, PostGIS layers and the router."""
 import json
 import os
+import pathlib
 import sys
 import tempfile
+import time
 import unittest
+from datetime import datetime
+from datetime import timezone
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent.parent / "globalmap"))
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "globalmap"))
+import app  # noqa: E402
+import hotcold  # noqa: E402
 import storage  # noqa: E402
+
 
 BASE_TS = 1700000000.0          # 2023-11-14T22:13:20Z
 
@@ -22,6 +31,76 @@ def canon(hex_id="abc123", ts=BASE_TS, lat=40.0, lon=-74.0, **kw):
     row = storage.normalize_record(rec(hex_id, ts, lat, lon, **kw))
     assert row is not None
     return row
+
+
+class FakeSocket:
+    def __init__(self):
+        self.sent = b""
+        self.closed = False
+
+    def sendall(self, data):
+        self.sent += data
+
+    def close(self):
+        self.closed = True
+
+
+SQUARE = {"type": "Polygon", "coordinates": [[
+    [-75.0, 39.0], [-73.0, 39.0], [-73.0, 41.0], [-75.0, 41.0],
+    [-75.0, 39.0]]]}
+
+
+class FakeCursor:
+    def __init__(self, conn):
+        self.conn = conn
+        self.description = None
+        self._rows = []
+        self.rowcount = 1
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, sql, params=()):
+        self.conn.calls.append((sql, params))
+        if "RETURNING id" in sql:
+            self.description = [("id",)]
+            self._rows = [(42,)]
+        elif sql.strip().upper().startswith("SELECT"):
+            self.description = [("id",), ("name",)]
+            self._rows = [(1, "fence")]
+
+    def fetchall(self):
+        return self._rows
+
+
+class FakeConn:
+    def __init__(self):
+        self.calls = []
+        self.commits = 0
+
+    def cursor(self):
+        return FakeCursor(self)
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        pass
+
+    def close(self):
+        pass
+
+
+BASE = 1700000000.0          # 2023-11-14T22:13:20Z
+
+
+NOW = 1_800_000_000.0
+
+
+BASE_R3 = 1700000000.0
 
 
 class NormalizeTest(unittest.TestCase):
@@ -93,18 +172,6 @@ class IlpTest(unittest.TestCase):
             self.assertIn(needle, ddl)
         with self.assertRaises(ValueError):
             storage.questdb_table_ddl("positions; DROP TABLE x")
-
-
-class FakeSocket:
-    def __init__(self):
-        self.sent = b""
-        self.closed = False
-
-    def sendall(self, data):
-        self.sent += data
-
-    def close(self):
-        self.closed = True
 
 
 class WriterTest(unittest.TestCase):
@@ -270,11 +337,6 @@ class PartitionDropTest(unittest.TestCase):
         self.assertIn("DETACH PARTITION", detach[0])
 
 
-SQUARE = {"type": "Polygon", "coordinates": [[
-    [-75.0, 39.0], [-73.0, 39.0], [-73.0, 41.0], [-75.0, 41.0],
-    [-75.0, 39.0]]]}
-
-
 class GeofenceTest(unittest.TestCase):
     def test_point_in_polygon(self):
         ring = SQUARE["coordinates"][0]
@@ -337,50 +399,6 @@ class GeofenceTest(unittest.TestCase):
         events = tracker.update([rec("cgo001", cls="cargo")])
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["geofence_id"], 1)
-
-
-class FakeCursor:
-    def __init__(self, conn):
-        self.conn = conn
-        self.description = None
-        self._rows = []
-        self.rowcount = 1
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *a):
-        return False
-
-    def execute(self, sql, params=()):
-        self.conn.calls.append((sql, params))
-        if "RETURNING id" in sql:
-            self.description = [("id",)]
-            self._rows = [(42,)]
-        elif sql.strip().upper().startswith("SELECT"):
-            self.description = [("id",), ("name",)]
-            self._rows = [(1, "fence")]
-
-    def fetchall(self):
-        return self._rows
-
-
-class FakeConn:
-    def __init__(self):
-        self.calls = []
-        self.commits = 0
-
-    def cursor(self):
-        return FakeCursor(self)
-
-    def commit(self):
-        self.commits += 1
-
-    def rollback(self):
-        pass
-
-    def close(self):
-        pass
 
 
 class PostgresTest(unittest.TestCase):
@@ -639,6 +657,229 @@ class AuditRegressionTest(unittest.TestCase):
         cutoff -= cutoff % 86400
         self.assertEqual(seen["cold"], (BASE_TS, cutoff))
         self.assertEqual(seen["hot"], (cutoff, now))
+
+
+class ColdGlobTest(unittest.TestCase):
+    def test_missing_day_and_partitionless_midnight(self):
+        try:
+            import duckdb
+        except Exception:
+            self.skipTest("duckdb not importable")
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = duckdb.connect()
+            cols = ("ts DOUBLE, hex VARCHAR, lat DOUBLE, "
+                    "lon DOUBLE, alt DOUBLE, gs DOUBLE, "
+                    "track DOUBLE, baro_rate DOUBLE, "
+                    "squawk VARCHAR, flight VARCHAR, "
+                    "type VARCHAR, class VARCHAR, "
+                    "military BOOLEAN, source VARCHAR, "
+                    "receiver VARCHAR")
+            # Partitions for the 14th and 16th; the 15th and the
+            # end-midnight 17th have none (uncompacted cutoff day).
+            for day, ts in (("2023-11-14", BASE),
+                            ("2023-11-16", BASE + 2 * 86400)):
+                part = Path(tmp) / ("date=" + day)
+                part.mkdir()
+                conn.execute(
+                    "COPY (SELECT %r::DOUBLE AS ts, 'abc123' AS hex,"
+                    " 40.0 AS lat, -74.0 AS lon, 10000.0 AS alt,"
+                    " 250.0 AS gs, 90.0 AS track, 0.0 AS baro_rate,"
+                    " '1200' AS squawk, 'TEST1' AS flight,"
+                    " 'B738' AS type, 'passenger' AS class,"
+                    " false AS military, 'local' AS source,"
+                    " '' AS receiver) TO '%s' (FORMAT PARQUET)"
+                    % (ts, part / "part.parquet"))
+            conn.close()
+            start = BASE - 3600
+            end = BASE - (BASE % 86400) + 3 * 86400  # 17th 00:00Z
+            count, err = storage.cold_history_count(tmp, start, end)
+            self.assertIsNone(err)
+            self.assertEqual(count, 2)
+            result = storage.cold_history_result(tmp, start, end)
+            self.assertIsNone(result["error"])
+            self.assertEqual(len(result["rows"]), 2)
+
+
+class RoutingGapTest(unittest.TestCase):
+    def setUp(self):
+        hotcold._quest_breaker_reset()
+        self.now = BASE + 20 * 86400
+        cutoff = self.now - 14 * 86400
+        self.floor = cutoff - (cutoff % 86400)
+        self.cutoff = cutoff
+
+    def test_window_ending_in_gap_touches_hot(self):
+        route = storage.route_sources(
+            self.floor - 86400, self.floor + 3600, now=self.now)
+        self.assertTrue(route["hot"])
+        self.assertTrue(route["cold"])
+        self.assertLess(self.floor + 3600, self.cutoff)
+
+    def test_window_starting_in_gap_is_hot_only(self):
+        route = storage.route_sources(
+            self.floor + 3600, self.now, now=self.now)
+        self.assertTrue(route["hot"])
+        self.assertFalse(route["cold"])
+        called = []
+        rows, _ = storage.routed_history(
+            self.floor + 3600, self.now,
+            hot_fn=lambda s, e: called.append(("hot", s, e)) or [],
+            cold_fn=lambda s, e: called.append(("cold", s, e)) or [],
+            now=self.now)
+        self.assertEqual([c[0] for c in called], ["hot"])
+        self.assertEqual(called[0][1], self.floor + 3600)
+
+    def test_window_entirely_in_gap(self):
+        route = storage.route_sources(
+            self.floor + 100, self.floor + 200, now=self.now)
+        self.assertEqual((route["hot"], route["cold"]),
+                         (True, False))
+
+
+class GeofenceRulesTest(unittest.TestCase):
+    def test_prune_single_pass_correct(self):
+        tracker = storage.GeofenceTracker(
+            [{"id": i, "name": "f%d" % i,
+              "geojson": {"type": "Polygon", "coordinates": [[
+                  [-75, 39], [-73, 39], [-73, 41], [-75, 41],
+                  [-75, 39]]]}} for i in range(20)],
+            stale_s=600)
+        for n in range(200):
+            tracker.update([{"hex": "h%05d" % n, "lat": 40.0,
+                             "lon": -74.0, "ts": BASE}])
+        self.assertEqual(tracker.prune(now=BASE + 10000), 200)
+        self.assertEqual(tracker._inside, {})
+        self.assertEqual(tracker._last_seen, {})
+
+    def test_rules_match_non_list_values(self):
+        row = {"hex": "abc123", "class": "passenger",
+               "flags": ["military"], "military": True,
+               "squawk": "1200"}
+        for rules in ({"classes": 5}, {"hexes": 5},
+                      {"exclude_classes": 5}, {"flags": 5},
+                      {"classes": {"cargo": 1}}, "junk", 5):
+            # Must not raise; non-list filters are ignored.
+            self.assertTrue(storage._rules_match(rules, row), rules)
+        self.assertFalse(storage._rules_match(
+            {"classes": ["cargo"]}, row))
+        self.assertTrue(storage._rules_match(
+            {"classes": "military"}, row))
+
+
+class ColdResultTest(unittest.TestCase):
+    def test_no_files_is_empty_not_error(self):
+        with tempfile.TemporaryDirectory() as cold:
+            out = storage.cold_history_result(cold, NOW, NOW + 60)
+            self.assertEqual(out["rows"], [])
+            self.assertIsNone(out["error"])
+            self.assertEqual(
+                storage.cold_history_count(cold, NOW, NOW + 60),
+                (0, None))
+
+    def test_files_but_unreadable_is_error(self):
+        with tempfile.TemporaryDirectory() as cold:
+            day = time.strftime("%Y-%m-%d", time.gmtime(NOW))
+            part = os.path.join(cold, "date=%s" % day)
+            os.makedirs(part)
+            Path(part, "x.parquet").write_bytes(b"not parquet")
+            out = storage.cold_history_result(cold, NOW, NOW + 60)
+            self.assertEqual(out["rows"], [])
+            self.assertIsNotNone(out["error"])
+
+
+class StorageCountsTest(unittest.TestCase):
+    def test_counts_and_sighting_sql_parsing(self):
+        calls = []
+
+        class Cursor:
+            description = None
+            rowcount = 1
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, sql, params=()):
+                calls.append(sql)
+                if "GROUP BY geofence_id" in sql:
+                    self.description = [("geofence_id",), ("kind",),
+                                        ("n",), ("last_ts",)]
+                    when = datetime.fromtimestamp(
+                        BASE_R3, timezone.utc)
+                    self._rows = [(7, "geofence_entry", 3, when),
+                                  (7, "geofence_exit", 2, when),
+                                  (8, "geofence_entry", 1, when)]
+                elif "FROM sightings" in sql:
+                    self.description = [("hex",), ("first_seen",),
+                                        ("last_seen",),
+                                        ("sighting_count",),
+                                        ("last_lat",), ("last_lon",)]
+                    when = datetime.fromtimestamp(
+                        BASE_R3, timezone.utc)
+                    self._rows = [("abc123", when, when, 4,
+                                   40.0, -74.0)]
+                else:
+                    self.description = None
+                    self._rows = []
+
+            def fetchall(self):
+                return self._rows
+
+        class Conn:
+            def cursor(self):
+                return Cursor()
+
+            def commit(self):
+                pass
+
+            def rollback(self):
+                pass
+
+            def close(self):
+                pass
+
+        store = storage.PGStore(
+            "postgresql://x", connect_factory=lambda dsn: Conn())
+        store.ensure_schema()
+        counts = store.geofence_event_counts()
+        self.assertEqual(counts[7],
+                         {"entry": 3, "exit": 2, "last_ts": BASE_R3})
+        self.assertEqual(counts[8]["entry"], 1)
+        self.assertEqual(counts[8]["exit"], 0)
+        # test events excluded from counts by the SQL itself
+        self.assertIn("geofence_entry', 'geofence_exit'",
+                      " ".join(calls))
+        sg = store.get_sighting("ABC123")
+        self.assertEqual(sg["sightings"], 4)
+        self.assertEqual(sg["first_ts"], BASE_R3)
+        json.dumps(counts)
+        json.dumps(sg)
+
+
+class BackendAuditTest(unittest.TestCase):
+
+    def test_cold_missing_dir_is_error(self):
+        import storage
+        count, err = storage.cold_history_count(
+            "/tmp/fmaudit-no-such-cold-dir", NOW - 100, NOW)
+        self.assertEqual(count, 0)
+        self.assertTrue(err)
+
+    def test_pg_ts_clamped_and_details_guarded(self):
+        import storage
+        self.assertLessEqual(storage._ts_value(1e20), 4102444800.0)
+        pg = storage.PGStore("postgresql://u:p@127.0.0.1:1/db")
+        # Must not raise OverflowError/ValueError before connect.
+        self.assertIsNone(pg.insert_event_dict(
+            {"kind": "x", "ts": 1e20, "details": "abc"}))
+
+
+class DdlIndexTest(unittest.TestCase):
+    def test_hex_indexed(self):
+        self.assertIn("hex SYMBOL INDEX",
+                      storage.questdb_table_ddl())
 
 
 if __name__ == "__main__":

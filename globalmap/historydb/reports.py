@@ -6,16 +6,16 @@ import io
 import math
 import time
 
+import values
 import config
 import airspace
-import merge
 import geo
 import icons
 
 
 # ---------------------------------------------------------------- history
 def _iso_ts(epoch):
-    if not merge._finite_number(epoch) or not epoch:
+    if not values.finite_number(epoch) or not epoch:
         return ""
     return time.strftime("%Y-%m-%dT%H:%M:%SZ",
                          time.gmtime(epoch))
@@ -211,9 +211,9 @@ class ReportsMixin:
             entry = buckets[bucket].setdefault(
                 typ, {"t": typ, "count": 0, "last_seen": None,
                       "resolution": bucket, "icon": icon})
-            if merge._finite_number(n):
+            if values.finite_number(n):
                 entry["count"] += n
-            if merge._finite_number(last):
+            if values.finite_number(last):
                 entry["last_seen"] = max(entry["last_seen"] or 0,
                                           last)
 

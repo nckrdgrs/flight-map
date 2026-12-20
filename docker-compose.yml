@@ -12,7 +12,7 @@
 #   globalmap   - merges local + adsb.fi snapshot + FlyItalyADSB (plus
 #                 optional extra sources) into one world map
 #   questdb     - hot storage: full-rate positions, 14-day retention
-#                 (HOT_RETENTION_DAYS); see README "Storage architecture"
+#                 (HOT_RETENTION_DAYS); see docs/storage.md
 #   postgis     - PostgreSQL + PostGIS: aircraft registry, airports,
 #                 geofences, detected events (never raw positions)
 #   cold        - not a service: aged hot partitions are compacted to
@@ -240,7 +240,7 @@ services:
       # Extra local receivers (second site/dongle), off by default.
       EXTRA_RECEIVERS: ${EXTRA_RECEIVERS:-}
       EXTRA_RECEIVER_POLL_S: ${EXTRA_RECEIVER_POLL_S:-2}
-      # Storage layers (see README "Storage architecture" and
+      # Storage layers (see docs/storage.md and
       # .env.example). Each layer can be disabled independently;
       # globalmap degrades to SQLite/live data if a layer is off
       # or unreachable. STORAGE_READS=false keeps history reads

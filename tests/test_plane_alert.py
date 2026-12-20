@@ -1,3 +1,4 @@
+"""planealert.py: plane-alert-db parsing, cache and lookup."""
 import os
 import pathlib
 import sys
@@ -5,14 +6,23 @@ import tempfile
 import time
 import unittest
 
-sys.path.insert(
-    0, os.path.join(os.path.dirname(__file__), "..", "globalmap"))
-import app  # noqa: E402
-import views  # noqa: E402
-import planealert  # noqa: E402
-import alerts  # noqa: E402
-import config  # noqa: E402
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "globalmap"))
 import airspace  # noqa: E402
+import alerts  # noqa: E402
+import analysis  # noqa: E402
+import app  # noqa: E402
+import config  # noqa: E402
+import feedhealth  # noqa: E402
+import geofences  # noqa: E402
+import historydb  # noqa: E402
+import hotcold  # noqa: E402
+import planealert  # noqa: E402
+import stores  # noqa: E402
+import trail  # noqa: E402
+import views  # noqa: E402
+import watchlists  # noqa: E402
+
 
 DB_CSV = """$ICAO,$Registration,$Operator,$Type,$ICAO Type,#CMPG,$Tag 1,$#Tag 2,$#Tag 3,Category,$#Link
 ABC123,N123,"Acme, Inc.",Boeing 737,B738,Civ,Taggy,,,"Dictator Alert",https://example.com/a
@@ -22,14 +32,72 @@ DEF456,,Police Air,Helicopter,H145,Pol,Rotors,,,Police Forces,
 BADROW
 ,NoHex,,,,,,,,,
 """
+
+
 IMAGES_CSV = """$ICAO,#ImageLink,#ImageLink2,#ImageLink3,#ImageLink4
 ABC123,https://example.com/img.jpg,,,
 DEF456,,https://example.com/img2.jpg,,
 """
+
+
 PIA_CSV = """$ICAO,$Registration,$Operator,$Type,$ICAO Type,#CMPG,$Tag 1,$#Tag 2,$#Tag 3,Category,$#Link,#ImageLink
 111AAA,N111,,,,,,,,,,https://example.com/pia.jpg
 ABC123,N123,,,,,,,,,,
 """
+
+
+def _home(name):
+    """Module that owns a name a test swaps out and restores."""
+    for mod in (config, alerts, watchlists, planealert, historydb, stores, geofences,
+                hotcold, analysis, feedhealth, trail):
+        if hasattr(mod, name):
+            return mod
+    return app
+
+
+class Isolation(unittest.TestCase):
+    def setUp(self):
+        hotcold._quest_breaker_reset()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.saved = {k: getattr(_home(k), k) for k in (
+            "ALERT_TUNING_FILE", "_alert_tuning",
+            "_alert_tuning_error", "INTERESTING_TUNING_FILE",
+            "_interesting_tuning", "_interesting_tuning_error",
+            "RECEIVER_LAT", "RECEIVER_LON", "ALERT_WEBHOOK_URL",
+            "pg_store", "history", "INTERESTING_WEBHOOK",
+            "PLANE_ALERT_ALERT_ENABLE", "plane_alert",
+            "_watchlists", "ALERT_WATCHLIST")}
+        config.ALERT_TUNING_FILE = os.path.join(
+            self.tmp.name, "alert-tuning.json")
+        config.INTERESTING_TUNING_FILE = os.path.join(
+            self.tmp.name, "interesting-tuning.json")
+        alerts._alert_tuning = None
+        analysis._interesting_tuning = None
+        config.RECEIVER_LAT, config.RECEIVER_LON = 40.0, -74.0
+        config.ALERT_WEBHOOK_URL = ""
+        stores.pg_store = None
+        config.INTERESTING_WEBHOOK = False
+        config.PLANE_ALERT_ALERT_ENABLE = False
+        planealert.plane_alert = None
+        watchlists._watchlists = watchlists._default_watchlist_state()
+        config.ALERT_WATCHLIST = set()
+        airspace.aircraft.clear()
+        airspace.trails.clear()
+        analysis._prev_squawk.clear()
+        analysis._interesting_last.clear()
+        alerts._event_alert_last.clear()
+        alerts.recent_alerts.clear()
+        self.hist = historydb.History(os.path.join(self.tmp.name, "h.db"))
+        historydb.history = self.hist
+
+    def tearDown(self):
+        for k, v in self.saved.items():
+            setattr(_home(k), k, v)
+        airspace.aircraft.clear()
+        airspace.trails.clear()
+        analysis._interesting_last.clear()
+        alerts.recent_alerts.clear()
+        self.tmp.cleanup()
 
 
 class ParseTests(unittest.TestCase):
@@ -237,6 +305,26 @@ class Audit20261216Tests(unittest.TestCase):
         self.assertEqual(len(entry["category"]), 80)
         self.assertEqual(len(entry["operator"]), 120)
         self.assertEqual(len(entry["link"]), 1000)
+
+
+class PlaneAlertTildeTest(Isolation):
+    def test_tilde_hex_never_matches(self):
+        pa = planealert.PlaneAlertDB.__new__(planealert.PlaneAlertDB)
+        pa.enabled = True
+        pa.entries = {"abc123": {"category": "X"},
+                      "0abc12": {"category": "Y"}}
+        import threading
+        pa._lock = threading.Lock()
+        planealert.plane_alert = pa
+        self.assertIsNotNone(planealert.plane_alert_lookup("abc123"))
+        self.assertIsNotNone(planealert.plane_alert_lookup("ABC12"))
+        self.assertIsNone(planealert.plane_alert_lookup("~abc123"))
+        self.assertIsNone(planealert.plane_alert_lookup("~0abc12"))
+        self.assertIsNone(pa.lookup("~abc123"))
+        # CSV normalization still zero-fills / strips ~.
+        entries = planealert.parse_plane_alert_csv(
+            "icao,category\n~abc12,Test\n")
+        self.assertIn("0abc12", entries)
 
 
 if __name__ == "__main__":

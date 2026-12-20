@@ -6,10 +6,10 @@ import re
 import threading
 import time
 
+import values
 import config
 import airspace
 import net
-import merge
 import historydb
 import hotcold
 
@@ -44,7 +44,7 @@ def parse_adsblol_trace(payload, frm=None, to=None):
         return []
     base = payload.get("timestamp")
     trace = payload.get("trace")
-    if not merge._finite_number(base) or not isinstance(trace, list):
+    if not values.finite_number(base) or not isinstance(trace, list):
         return []
     out = []
     pending_leg = False
@@ -52,9 +52,9 @@ def parse_adsblol_trace(payload, frm=None, to=None):
         if not isinstance(pt, (list, tuple)) or len(pt) < 3:
             continue
         offset, lat, lon = pt[0], pt[1], pt[2]
-        if not merge._finite_number(offset) or not merge._valid_lat_lon(lat, lon):
+        if not values.finite_number(offset) or not values.valid_lat_lon(lat, lon):
             continue
-        flags = pt[6] if len(pt) > 6 and merge._finite_number(pt[6]) else 0
+        flags = pt[6] if len(pt) > 6 and values.finite_number(pt[6]) else 0
         if int(flags) & 1:      # stale position, not a real fix
             # A stale new-leg marker still starts a leg: carry it
             # to the next real fix instead of losing the boundary.
@@ -69,8 +69,8 @@ def parse_adsblol_trace(payload, frm=None, to=None):
         alt = pt[3] if len(pt) > 3 else None
         gs = pt[4] if len(pt) > 4 else None
         point = {"ts": ts, "lat": lat, "lon": lon,
-                 "alt": alt if merge._finite_number(alt) else None,
-                 "gs": gs if merge._finite_number(gs) else None,
+                 "alt": alt if values.finite_number(alt) else None,
+                 "gs": gs if values.finite_number(gs) else None,
                  "src": "adsblol"}
         if int(flags) & 2 or pending_leg:
             point["leg"] = True   # first fix of a new leg/flight
@@ -181,21 +181,21 @@ def _own_trail_points(hex_id, frm, to):
             rows = []
     out = []
     for r in rows or []:
-        if isinstance(r, dict) and merge._finite_number(r.get("ts")) \
-                and merge._valid_lat_lon(
+        if isinstance(r, dict) and values.finite_number(r.get("ts")) \
+                and values.valid_lat_lon(
                 r.get("lat"), r.get("lon")):
             out.append({"ts": r["ts"], "lat": r["lat"],
                         "lon": r["lon"],
-                        "alt": r.get("alt") if merge._finite_number(
+                        "alt": r.get("alt") if values.finite_number(
                             r.get("alt")) else None,
-                        "gs": r.get("gs") if merge._finite_number(
+                        "gs": r.get("gs") if values.finite_number(
                             r.get("gs")) else None,
                         "src": "own"})
     with airspace.lock:
         mem = list(airspace.trails.get(hex_id, []))
     for pt in mem:
-        if len(pt) >= 3 and merge._valid_lat_lon(pt[0], pt[1]) \
-                and merge._finite_number(pt[2]) and frm <= pt[2] <= to:
+        if len(pt) >= 3 and values.valid_lat_lon(pt[0], pt[1]) \
+                and values.finite_number(pt[2]) and frm <= pt[2] <= to:
             out.append({"ts": pt[2], "lat": pt[0], "lon": pt[1],
                         "alt": None, "gs": None, "src": "own"})
     out.sort(key=lambda r: r["ts"])
@@ -339,8 +339,8 @@ def trail_export(hex_id, fmt, now=None):
     hex_id = str(hex_id).strip().lower()
     data = trail_backfill(hex_id, now=now)
     points = [p for p in data["points"]
-              if merge._finite_number(p.get("ts"))
-              and merge._valid_lat_lon(p.get("lat"), p.get("lon"))]
+              if values.finite_number(p.get("ts"))
+              and values.valid_lat_lon(p.get("lat"), p.get("lon"))]
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now))
     safe_hex = re.sub(r"[^0-9a-z-]", "", hex_id) or "aircraft"
     filename = "trail-%s-%s.%s" % (safe_hex, stamp, fmt)
@@ -370,10 +370,10 @@ def trail_export(hex_id, fmt, now=None):
             parts.append("<trkseg>")
             for p in run:
                 ele = ("<ele>%.1f</ele>" % (p["alt"] * 0.3048)
-                       if merge._finite_number(p.get("alt")) else "")
+                       if values.finite_number(p.get("alt")) else "")
                 ext = "<extensions><source>%s</source>%s</extensions>" \
                     % (src, "<gs_kt>%.0f</gs_kt>" % p["gs"]
-                       if merge._finite_number(p.get("gs")) else "")
+                       if values.finite_number(p.get("gs")) else "")
                 parts.append(
                     '<trkpt lat="%.6f" lon="%.6f">%s<time>%s</time>'
                     "%s</trkpt>" % (p["lat"], p["lon"], ele,
@@ -396,16 +396,16 @@ def trail_export(hex_id, fmt, now=None):
             # Missing altitudes borrow the nearest known one in
             # the run instead of dipping to sea level.
             known = [p["alt"] for p in run
-                     if merge._finite_number(p.get("alt"))]
+                     if values.finite_number(p.get("alt"))]
             fill = known[0] if known else 0.0
             coord_parts = []
             for p in run:
-                if merge._finite_number(p.get("alt")):
+                if values.finite_number(p.get("alt")):
                     fill = p["alt"]
                 coord_parts.append("%.6f,%.6f,%.1f" % (
                     p["lon"], p["lat"], fill * 0.3048))
             coords = " ".join(coord_parts)
-            has_alt = any(merge._finite_number(p.get("alt")) for p in run)
+            has_alt = any(values.finite_number(p.get("alt")) for p in run)
             parts.append(
                 "<Placemark><name>%s (%s)</name>"
                 "<styleUrl>#%s</styleUrl>"

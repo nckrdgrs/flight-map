@@ -8,8 +8,8 @@ import sqlite3
 import threading
 import time
 
+import values
 import config
-import merge
 import alerts
 from .coverage import CoverageMixin
 from .reports import ReportsMixin
@@ -202,10 +202,10 @@ class History(SightingsMixin, CoverageMixin, RhythmMixin, ReportsMixin):
             # One malformed record must not fail the whole batch
             # (a dict `flight` used to raise on every recorder pass).
             if not isinstance(rec.get("hex"), str) \
-                    or not merge._valid_lat_lon(rec.get("lat"), rec.get("lon")) \
-                    or not merge._finite_number(rec.get("_pos_time")):
+                    or not values.valid_lat_lon(rec.get("lat"), rec.get("lon")) \
+                    or not values.finite_number(rec.get("_pos_time")):
                 continue
-            military = bool(merge._finite_number(rec.get("dbFlags"))
+            military = bool(values.finite_number(rec.get("dbFlags"))
                             and int(rec["dbFlags"]) & 1)
             if military:
                 if not config.HISTORY_MILITARY_ENABLE:
@@ -236,12 +236,12 @@ class History(SightingsMixin, CoverageMixin, RhythmMixin, ReportsMixin):
             alt = rec.get("alt_baro")
             flight = rec.get("flight")
             rows.append((rec["_pos_time"], rec["hex"], rec["lat"],
-                         rec["lon"], alt if merge._finite_number(alt) else None,
+                         rec["lon"], alt if values.finite_number(alt) else None,
                          flight if isinstance(flight, str) else "",
                          rec.get("_source") if isinstance(
                              rec.get("_source"), str) else "",
                          1 if military else 0, squawk,
-                         rec.get("gs") if merge._finite_number(
+                         rec.get("gs") if values.finite_number(
                              rec.get("gs")) else None,
                          rec.get("t") if isinstance(
                              rec.get("t"), str) else ""))
@@ -434,7 +434,7 @@ class History(SightingsMixin, CoverageMixin, RhythmMixin, ReportsMixin):
                 "squawk,gs,type")
         try:
             if sampled and count > limit and bucket_width \
-                    and merge._finite_number(bucket_width) \
+                    and values.finite_number(bucket_width) \
                     and bucket_width > 0 and per_bucket:
                 origin = float(bucket_origin if bucket_origin
                                is not None else (frm or 0))

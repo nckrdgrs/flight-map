@@ -11,9 +11,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import values
 import config
 import net
-import merge
 
 logger = logging.getLogger(__name__)
 
@@ -193,7 +193,7 @@ def parse_wikipedia_image(payload, query=""):
         rows = []
     rows = [r for r in rows if isinstance(r, dict)]
     rows.sort(key=lambda r: r.get("index", 9999)
-              if merge._finite_number(r.get("index")) else 9999)
+              if values.finite_number(r.get("index")) else 9999)
     for page in rows:
         thumb = page.get("thumbnail") or {}
         src = thumb.get("source") if isinstance(thumb, dict) else None

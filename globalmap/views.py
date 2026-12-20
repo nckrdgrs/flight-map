@@ -4,6 +4,7 @@ import logging
 import re
 import time
 
+import values
 import airspace
 import merge
 import geo
@@ -36,7 +37,7 @@ def snapshot(bbox=None, limit=3000):
     def priority(pair):
         r, pa = pair
         return (str(r.get("squawk") or "") in alerts.EMERGENCY_SQUAWKS,
-                bool(merge._finite_number(r.get("dbFlags"))
+                bool(values.finite_number(r.get("dbFlags"))
                      and int(r["dbFlags"]) & 1),
                 pa is not None,
                 r.get("_source") == "local",
@@ -110,13 +111,13 @@ def detail_depth(hex_id, now=None):
             else:
                 firsts = [v for v in (sightings.get("first_ts"),
                                       pg.get("first_ts"))
-                          if merge._finite_number(v)]
+                          if values.finite_number(v)]
                 lasts = [v for v in (sightings.get("last_ts"),
                                      pg.get("last_ts"))
-                         if merge._finite_number(v)]
+                         if values.finite_number(v)]
                 counts = [v for v in (sightings.get("sightings"),
                                       pg.get("sightings"))
-                          if merge._finite_number(v)]
+                          if values.finite_number(v)]
                 sightings = {
                     "first_ts": min(firsts) if firsts else None,
                     "last_ts": max(lasts) if lasts else None,
@@ -137,7 +138,7 @@ def _public_aircraft(rec, pa=None, now=None):
     item["source"] = rec.get("_source")
     pos = rec.get("_pos_time")
     item["age_s"] = round(max(0.0, now - pos), 1) \
-        if merge._finite_number(pos) else None
+        if values.finite_number(pos) else None
     if pa:
         item["pa"] = pa
     item["cls"] = classify.classify_aircraft(rec, pa=pa)
@@ -170,7 +171,7 @@ def search_aircraft(query, limit=50, now=None, rows=None):
             rows = list(airspace.aircraft.values())
     scored = []
     for rec in rows:
-        if not merge._valid_lat_lon(rec.get("lat"), rec.get("lon")):
+        if not values.valid_lat_lon(rec.get("lat"), rec.get("lon")):
             continue
         best = None
         for field_order, field in enumerate(("flight", "hex", "r")):

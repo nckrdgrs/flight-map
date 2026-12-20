@@ -1,0 +1,123 @@
+# Development
+
+Code layout and tests. Back to the [README](../README.md).
+
+## Layout
+
+```
+docker-compose.yml      ultrafeeder + globalmap + questdb + postgis,
+                        plus optional profile services (adsbhub,
+                        uat978, airframes, piaware, fr24)
+.env.example            copy to .env and fill in
+globalmap/app.py        wiring + main(): singletons, threads, server
+globalmap/config.py     all settings, read once from the environment
+globalmap/airspace.py   shared live state: aircraft, trails, lock
+globalmap/net.py        outbound HTTP + small TTL cache
+globalmap/values.py     shared value checks (finite_number, valid_lat_lon)
+globalmap/merge.py      normalise + merge positions, expiry
+globalmap/feeds.py      position sources (pollers, ADSBHub stream)
+globalmap/geo.py        distance / bearing / projection helpers
+globalmap/planealert.py plane-alert-db: parse, cache, lookup
+globalmap/icons.py      icon tables, custom icons, /api/icons
+globalmap/classify.py   aircraft classification (cls field)
+globalmap/watchlists.py named watchlists: storage + CRUD
+globalmap/alerts.py     alert rules, tuning, webhooks, evaluation
+globalmap/historydb/    SQLite history: core.py (History) plus
+                        sightings/coverage/rhythm/reports mixins
+globalmap/airports.py   OurAirports layer: parse, cache, bbox queries
+globalmap/stores.py     storage layers: setup, status, writes,
+                        event alerts; hooks for geofences.py
+globalmap/geofences.py  geofence list, edits, live entry/exit scan
+globalmap/hotcold.py    QuestDB -> Parquet compaction, routed reads
+globalmap/recorder.py   background loop: record, scan, compact, back up
+globalmap/analysis.py   detectors: interesting, passes, corridors,
+                        dead sectors, receiver stats
+globalmap/feedhealth.py feed health + /api/stats
+globalmap/views.py      snapshot, search, detail payloads
+globalmap/trail.py      selected-trail backfill + GPX/KML/CSV export
+globalmap/photos.py     Planespotters thumbnail cache
+globalmap/wikipedia.py  Wikipedia image fallback
+globalmap/enrichment.py parsers for external lookups
+globalmap/httpapi/      HTTP API: core.py (Handler, route tables) +
+                        static/live/history/exports/settings/lookups
+globalmap/storage/      storage layers, one module each: questdb (hot),
+                        cold (Parquet/DuckDB), postgres (PostGIS),
+                        router, geofence, common
+globalmap/index.html    map page markup; loads Leaflet (CDN) and js/
+globalmap/js/           the map's code, one file per section, loaded
+                        in order by index.html (plain scripts, no
+                        build step): core/ (helpers, map, settings,
+                        state), render/ (canvas, appearance, icons,
+                        layout, animation, follow), layers/,
+                        panels/, ui/, logic/ (pure, tested under
+                        node), data/poll.js, main.js (init, last)
+globalmap/style.css     all map styling (linked from index.html)
+globalmap/assets/iconpack/  bundled per-type SVG icon pack
+globalmap/Dockerfile    python:3.11-slim + pinned duckdb/psycopg,
+                        multi-arch
+docs/storage-architecture-plan.md
+                        storage design + decisions
+scripts/check-host.sh   read-only host sanity check
+scripts/setup-ubuntu.sh Ubuntu host prep (DVB blacklist, udev rule)
+scripts/install-icon-pack.sh  expand a family icon pack to typecodes
+scripts/generate-family-icons.py  regenerate the 36 exact icons
+tests/                  unit tests (python3 -m unittest discover tests)
+tests/e2e/smoke.js      browser smoke test (see Tests)
+tests/js/logic.test.js  node tests of globalmap/js/logic/ (see Tests)
+data/                   globe_history + collectd volumes,
+                        data/globalmap (SQLite history, photos/
+                        cache, icons/ overrides; uid 65534),
+                        data/cold (Parquet archive; uid 65534),
+                        data/questdb + data/postgres (storage
+                        services' volumes)
+```
+
+The merger can also run without Docker for testing:
+`LOCAL_AIRCRAFT_URL= ADSBFI_SNAPSHOT_URL= python3 globalmap/app.py`
+starts it with no position sources (the plane-alert-db fetch and
+`/data/...` caches/history still run unless disabled, e.g.
+`PLANE_ALERT_ENABLE=false HISTORY_ENABLE=false`); point the URLs
+at real endpoints to merge live data.
+
+## Tests
+
+GitHub runs everything below on every pull request and every push to
+`main` (`.github/workflows/tests.yml`): the Python and Node tests in
+one job, the browser smoke test in another; the PR page shows the
+result before you merge. There, tests that need Node, Playwright or
+Leaflet fail instead of skipping (`FLIGHTMAP_REQUIRE_ALL=1`).
+
+```sh
+python3 -m unittest discover tests      # or: python3 -m pytest tests
+```
+
+Tests are one file per module: `tests/test_<module>.py` covers
+`globalmap/<module>.py` (or the `historydb/`, `httpapi/`, `storage/`
+package); `test_frontend.py` holds the frontend source checks and
+`test_docs.py` the README/.env.example/compose consistency checks.
+
+Most tests are unit/text checks and need only Python 3.11+ (two
+storage tests skip without `duckdb`). `tests/test_e2e_smoke.py`
+starts the real `globalmap/app.py` against a synthetic local feed
+(aircraft + airports) and drives the map in headless Chromium:
+drawing, clicks/drag, follow and search-follow, cluster badges,
+airports, trails vs METAR, playback and image export (~35 s). It
+needs Node 18+ with Playwright, and skips otherwise:
+
+```sh
+cd tests/e2e && npm install playwright && npx playwright install chromium
+```
+
+The frontend's pure logic (`globalmap/js/logic/`: staleness,
+clustering, declutter, trail colours, detail-panel maths, class
+filters) is tested directly with Node's built-in runner; the files
+are the ones the browser loads (`tests/test_js_logic.py` runs this as
+part of the suite, and skips without Node 18+):
+
+```sh
+node --test tests/js/logic.test.js
+```
+
+The smoke test sends nothing off the machine except Leaflet from unpkg (basemap
+tiles are blocked, detail-panel lookups stubbed). Offline, point
+`LEAFLET_DIR` at a local `leaflet/dist` folder.
