@@ -1317,6 +1317,11 @@ Leaflet fail instead of skipping (`FLIGHTMAP_REQUIRE_ALL=1`).
 python3 -m unittest discover tests      # or: python3 -m pytest tests
 ```
 
+Tests are one file per module: `tests/test_<module>.py` covers
+`globalmap/<module>.py` (or the `historydb/`, `httpapi/`, `storage/`
+package); `test_frontend.py` holds the frontend source checks and
+`test_docs.py` the README/.env.example/compose consistency checks.
+
 Most tests are unit/text checks and need only Python 3.11+ (two
 storage tests skip without `duckdb`). `tests/test_e2e_smoke.py`
 starts the real `globalmap/app.py` against a synthetic local feed

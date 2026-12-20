@@ -1,22 +1,37 @@
+"""Tests for globalmap/trail.py."""
 import json
+import os
+import pathlib
 import sys
+import tempfile
 import threading
 import time
 import unittest
-from frontend_source import read_frontend  # noqa: E402
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
+from frontend_source import read_frontend
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).parent.parent / "globalmap"))
-import app  # noqa: E402
-import httpapi  # noqa: E402
-import trail  # noqa: E402
-import historydb  # noqa: E402
-import config  # noqa: E402
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "globalmap"))
 import airspace  # noqa: E402
+import alerts  # noqa: E402
+import analysis  # noqa: E402
+import app  # noqa: E402
+import config  # noqa: E402
+import feedhealth  # noqa: E402
+import geofences  # noqa: E402
+import historydb  # noqa: E402
+import hotcold  # noqa: E402
+import httpapi  # noqa: E402
+import planealert  # noqa: E402
+import stores  # noqa: E402
+import trail  # noqa: E402
+import watchlists  # noqa: E402
+
 
 PAYLOAD = {
     "icao": "abc123", "r": "N123", "t": "B738",
@@ -30,6 +45,77 @@ PAYLOAD = {
         [120, 40.4, -73.6, None, None, None, 2, None, None],
     ],
 }
+
+
+def _home(name):
+    """Module that owns a name a test swaps out and restores."""
+    for mod in (config, alerts, watchlists, planealert, historydb, stores, geofences,
+                hotcold, analysis, feedhealth, trail):
+        if hasattr(mod, name):
+            return mod
+    return app
+
+
+BASE = 1700000000.0
+
+
+def rec(hex_id="abc123", ts=BASE, lat=40.5, lon=-74.0, source="local",
+        **kw):
+    out = {"hex": hex_id, "lat": lat, "lon": lon, "_pos_time": ts,
+           "_source": source, "flight": "TEST1", "t": "B738",
+           "squawk": "1200", "dbFlags": 0, "alt_baro": 10000,
+           "gs": 250}
+    out.update(kw)
+    return out
+
+
+class Isolation(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self._saved = {k: getattr(_home(k), k) for k in (
+            "ALERT_TUNING_FILE", "_alert_tuning",
+            "_alert_tuning_error", "INTERESTING_TUNING_FILE",
+            "_interesting_tuning", "_interesting_tuning_error",
+            "RECEIVER_LAT", "RECEIVER_LON", "ALERT_WEBHOOK_URL",
+            "pg_store", "history", "INTERESTING_WEBHOOK",
+            "COVERAGE_DEAD_SECTOR_ALERT_ENABLE",
+            "_coverage_alert_last", "TRAIL_BACKFILL_ENABLE")}
+        config.ALERT_TUNING_FILE = os.path.join(
+            self.tmp.name, "alert-tuning.json")
+        config.INTERESTING_TUNING_FILE = os.path.join(
+            self.tmp.name, "interesting-tuning.json")
+        alerts._alert_tuning = None
+        analysis._interesting_tuning = None
+        config.RECEIVER_LAT, config.RECEIVER_LON = 40.0, -74.0
+        config.ALERT_WEBHOOK_URL = ""
+        stores.pg_store = None
+        config.INTERESTING_WEBHOOK = False
+        config.COVERAGE_DEAD_SECTOR_ALERT_ENABLE = False
+        analysis._coverage_alert_last = 0.0
+        airspace.aircraft.clear()
+        airspace.trails.clear()
+        analysis._prev_squawk.clear()
+        analysis._interesting_last.clear()
+        alerts._event_alert_last.clear()
+        alerts.recent_alerts.clear()
+        self.hist = historydb.History(os.path.join(self.tmp.name, "h.db"))
+        self.assertTrue(self.hist.enabled)
+        historydb.history = self.hist
+
+    def tearDown(self):
+        for k, v in self._saved.items():
+            setattr(_home(k), k, v)
+        airspace.aircraft.clear()
+        airspace.trails.clear()
+        analysis._interesting_last.clear()
+        alerts.recent_alerts.clear()
+        self.tmp.cleanup()
+
+    def insert(self, ts, hex_id, lat, lon=-74.0, source="local",
+               typ="B738"):
+        self.hist._last.pop(hex_id, None)
+        self.hist.record([rec(hex_id, ts, lat, lon, source, t=typ)],
+                         now=ts)
 
 
 class ParseTraceTest(unittest.TestCase):
@@ -319,6 +405,82 @@ class FrontendTrailTest(unittest.TestCase):
         self.assertIn("selectedTrailSeq++;", html)
         self.assertIn("while (lon - prevLon > 180) lon -= 360;",
                       html)
+
+
+class TrailExportTest(Isolation):
+    def setUp(self):
+        super().setUp()
+        config.TRAIL_BACKFILL_ENABLE = False
+        # Own history points (with alt/gs) + in-memory point.
+        self.hist.record(
+            [rec("abc123", BASE - 600, 40.0, alt_baro=5000, gs=200)],
+            now=BASE - 600)
+        airspace.trails["abc123"] = [[40.2, -74.0, BASE - 60]]
+
+    def test_csv_source_column_and_filename(self):
+        filename, ctype, body = trail.trail_export(
+            "abc123", "csv", now=BASE)
+        self.assertTrue(filename.startswith("trail-abc123-"))
+        self.assertTrue(filename.endswith(".csv"))
+        self.assertIn("text/csv", ctype)
+        lines = body.strip().splitlines()
+        self.assertEqual(
+            lines[0],
+            "ts_iso,ts_epoch,lat,lon,alt_ft,gs_kt,source")
+        self.assertGreaterEqual(len(lines), 2)
+        self.assertIn(",own", lines[1])
+
+    def test_gpx_kml_wellformed_with_source_segments(self):
+        # Inject a mixed own/adsblol merge via the cache-free path:
+        # monkeypatch trail_backfill to a known point set.
+        points = [
+            {"ts": BASE - 900, "lat": 40.0, "lon": -74.0,
+             "alt": 10000, "gs": 250, "src": "adsblol"},
+            {"ts": BASE - 600, "lat": 40.1, "lon": -74.0,
+             "alt": 9000, "gs": 240, "src": "adsblol"},
+            {"ts": BASE - 300, "lat": 40.2, "lon": -74.0,
+             "alt": 8000, "gs": 230, "src": "own"},
+            {"ts": BASE - 60, "lat": 40.3, "lon": -74.0,
+             "alt": None, "gs": None, "src": "own"}]
+        old = trail.trail_backfill
+        trail.trail_backfill = lambda hex_id, now=None: {
+            "hex": hex_id, "points": points}
+        try:
+            _fn, _ct, gpx = trail.trail_export("abc123", "gpx",
+                                             now=BASE)
+            root = ET.fromstring(gpx)
+            ns = {"g": "http://www.topografix.com/GPX/1/1"}
+            segs = root.findall(".//g:trkseg", ns)
+            self.assertEqual(len(segs), 2)  # adsblol run + own run
+            self.assertIn("adsb.lol backfill", gpx)
+            self.assertIn("<ele>3048.0</ele>", gpx)  # 10000 ft in m
+            _fn, _ct, kml = trail.trail_export("abc123", "kml",
+                                             now=BASE)
+            ET.fromstring(kml)
+            self.assertEqual(kml.count("<Placemark>"), 2)
+            self.assertIn("<value>adsblol</value>", kml)
+            self.assertIn("<value>own</value>", kml)
+            _fn, _ct, csv_body = trail.trail_export("abc123", "csv",
+                                                  now=BASE)
+            self.assertIn(",adsblol", csv_body)
+            self.assertIn(",own", csv_body)
+        finally:
+            trail.trail_backfill = old
+
+    def test_bad_format_and_empty_trail(self):
+        with self.assertRaises(ValueError):
+            trail.trail_export("abc123", "json", now=BASE)
+        filename, _ct, body = trail.trail_export(
+            "ffffff", "gpx", now=BASE)
+        ET.fromstring(body)  # valid empty file, not an error
+        self.assertIn("ffffff", filename)
+
+
+class BackendAuditTest(unittest.TestCase):
+
+    def test_xml_escape_strips_control(self):
+        self.assertNotIn("\x01", trail._xml_escape("a\x01<b>"))
+        self.assertIn("&lt;", trail._xml_escape("a\x01<b>"))
 
 
 if __name__ == "__main__":
