@@ -1264,7 +1264,9 @@ globalmap/wikipedia.py  Wikipedia image fallback
 globalmap/enrichment.py parsers for external lookups
 globalmap/httpapi/      HTTP API: core.py (Handler, route tables) +
                         static/live/history/exports/settings/lookups
-globalmap/storage.py    QuestDB/Parquet-DuckDB/PostGIS storage layers
+globalmap/storage/      storage layers, one module each: questdb (hot),
+                        cold (Parquet/DuckDB), postgres (PostGIS),
+                        router, geofence, common
 globalmap/index.html    map page markup; loads Leaflet (CDN) and js/
 globalmap/js/           the map's code, one file per section, loaded
                         in order by index.html (plain scripts, no

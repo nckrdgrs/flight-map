@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------- storage layers
-# QuestDB hot / PostGIS reference+events / Parquet cold (storage.py).
+# QuestDB hot / PostGIS reference+events / Parquet cold (storage/).
 # All optional and graceful: SQLite history keeps working regardless.
 storage_cfg = None
 quest_writer = None
@@ -39,7 +39,7 @@ def init_storage():
     """Create storage layer objects from env; never raises."""
     global storage_cfg, quest_writer, pg_store, geofence_tracker
     if _storage is None:
-        logger.warning("storage.py unavailable; SQLite-only history")
+        logger.warning("storage package unavailable; SQLite-only history")
         return
     try:
         storage_cfg = _storage.StorageConfig.from_env()
