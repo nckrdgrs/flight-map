@@ -248,12 +248,11 @@ class LiveRoutes:
             self.send_json({"stations": [], "error": "METAR disabled"})
             return
         bbox = common.parse_bbox(qs) or [-90, -180, 90, 180]
-        # aviationweather bbox = minLat,minLon,maxLat,maxLon; cap span
-        # to stay rate-limit friendly on a world view.
+        # aviationweather bbox = minLat,minLon,maxLat,maxLon (rounded
+        # and split at the date line by enrichment.fetch_metar).
         south = max(-90, bbox[0]); north = min(90, bbox[2])
         west = max(-180, bbox[1]); east = min(180, bbox[3])
         key = "metar:%.1f,%.1f,%.1f,%.1f" % (south, west, north, east)
-        url = ("https://aviationweather.gov/api/data/metar"
-               "?bbox=%s,%s,%s,%s&format=json" % (south, west, north, east))
-        result = net.cached(key, 300, lambda: enrichment.parse_metar(net.fetch_json(url)))
+        result = net.cached(key, 300, lambda: enrichment.fetch_metar(
+            south, west, north, east))
         self.send_json(result)

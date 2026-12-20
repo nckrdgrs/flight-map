@@ -1,6 +1,9 @@
 """Parsers for external lookups: photos, routes, aircraft info,
-METAR, Airframes, receiver stats rate."""
+METAR (also fetched here), Airframes, receiver stats rate."""
+import json
+
 import merge
+import net
 
 
 # ---------------------------------------------------------------- enrichment
@@ -69,6 +72,39 @@ def parse_metar(payload):
             "wdir": m.get("wdir"), "wspd": m.get("wspd"),
             "visib": m.get("visib"), "altim": m.get("altim"),
         })
+    return {"stations": stations}
+
+
+# aviationweather.gov rejects coordinates with more than ~6 decimal
+# places (HTTP 400) -- the longitude normalisation in parse_bbox
+# produces float noise like -78.99878000000001 -- and answers a box
+# whose west edge is east of its east edge (a view across the date
+# line) with an empty 204. So: 4 decimals (~11 m), and a date-line
+# view becomes two boxes.
+METAR_URL = ("https://aviationweather.gov/api/data/metar"
+             "?bbox=%.4f,%.4f,%.4f,%.4f&format=json")
+
+
+def metar_boxes(south, west, north, east):
+    """aviationweather bboxes (south, west, north, east) for a view;
+    two when it crosses the date line (west > east)."""
+    if west <= east:
+        return [(south, west, north, east)]
+    return [(south, west, north, 180.0), (south, -180.0, north, east)]
+
+
+def fetch_metar(south, west, north, east):
+    """Stations in a view as {"stations": [...]}. An empty answer
+    (204, e.g. open ocean) is no stations, not an error."""
+    stations, seen = [], set()
+    for box in metar_boxes(south, west, north, east):
+        text = net.fetch_text(METAR_URL % box)
+        payload = json.loads(text) if text.strip() else []
+        for st in parse_metar(payload)["stations"]:
+            if st["icao"] in seen:
+                continue  # a station on the 180 deg seam is in both boxes
+            seen.add(st["icao"])
+            stations.append(st)
     return {"stations": stations}
 
 
