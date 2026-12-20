@@ -22,6 +22,7 @@ import app  # noqa: E402
 import httpapi  # noqa: E402
 import enrichment  # noqa: E402
 import stores  # noqa: E402
+import geofences  # noqa: E402
 import analysis  # noqa: E402
 import views  # noqa: E402
 import alerts  # noqa: E402
@@ -37,7 +38,7 @@ import storage  # noqa: E402
 
 def _home(name):
     """Module that owns a name a test swaps out and restores."""
-    for mod in (config, alerts, watchlists, planealert, historydb, stores,
+    for mod in (config, alerts, watchlists, planealert, historydb, stores, geofences,
                 hotcold, analysis, feedhealth, trail):
         if hasattr(mod, name):
             return mod
@@ -410,37 +411,37 @@ class GeofencePolishTest(TuningIsolation):
         super().setUp()
         self.pg = FakeFencePG()
         stores.pg_store = self.pg
-        stores._fences_cache = []
-        stores.geofence_tracker = None
+        geofences._fences_cache = []
+        geofences.geofence_tracker = None
 
     def test_duplicate_and_rename(self):
-        fence, status, error = stores.duplicate_geofence(7)
+        fence, status, error = geofences.duplicate_geofence(7)
         self.assertEqual((status, error), (200, None))
         self.assertEqual(fence["name"], "home copy")
         copy = self.pg.fences[fence["id"]]
         self.assertEqual(copy["geojson"], SQUARE)
         self.assertEqual(copy["alert_rules"]["classes"], ["military"])
         self.assertTrue(copy["enabled"])
-        fence, status, error = stores.rename_geofence(7, "  overhead  ")
+        fence, status, error = geofences.rename_geofence(7, "  overhead  ")
         self.assertEqual((status, error), (200, None))
         self.assertEqual(self.pg.fences[7]["name"], "overhead")
         self.assertEqual(self.pg.fences[7]["geojson"], SQUARE)
-        self.assertEqual(stores.rename_geofence(7, "  ")[1], 400)
-        self.assertEqual(stores.duplicate_geofence(999)[1], 404)
+        self.assertEqual(geofences.rename_geofence(7, "  ")[1], 400)
+        self.assertEqual(geofences.duplicate_geofence(999)[1], 404)
         stores.pg_store = None
-        self.assertEqual(stores.duplicate_geofence(7)[1], 503)
+        self.assertEqual(geofences.duplicate_geofence(7)[1], 503)
 
     def test_counts_attached_and_unavailable(self):
-        public = stores._fences_public(self.pg.list_geofences())
+        public = geofences._fences_public(self.pg.list_geofences())
         self.assertEqual(public[0]["counts"],
                          {"entry": 3, "exit": 2, "last_ts": BASE})
         self.pg._error = "boom"
-        public = stores._fences_public(self.pg.list_geofences())
+        public = geofences._fences_public(self.pg.list_geofences())
         self.assertIsNone(public[0]["counts"])  # unavailable, not 0
 
     def test_test_webhook_explicit_and_labelled(self):
         # no webhook: nothing sent, says so
-        payload, status = stores.test_geofence_webhook(7, now=BASE)
+        payload, status = geofences.test_geofence_webhook(7, now=BASE)
         self.assertEqual(status, 200)
         self.assertFalse(payload["ok"])
         self.assertFalse(payload["webhook_configured"])
@@ -456,7 +457,7 @@ class GeofencePolishTest(TuningIsolation):
         alerts.save_alert_tuning(
             {"rules": {"geofence": {"enabled": False}}}, now=BASE)
         try:
-            payload, status = stores.test_geofence_webhook(7, now=BASE)
+            payload, status = geofences.test_geofence_webhook(7, now=BASE)
         finally:
             alerts.send_webhook = old_send
         self.assertTrue(payload["ok"])
@@ -467,7 +468,7 @@ class GeofencePolishTest(TuningIsolation):
                       sent[0]["message"])
         self.assertEqual(self.pg.events[0][0], "geofence_test")
         self.assertEqual(self.pg.events[0][1]["geofence_id"], 7)
-        self.assertEqual(stores.test_geofence_webhook(999)[1], 404)
+        self.assertEqual(geofences.test_geofence_webhook(999)[1], 404)
 
     def test_tracker_class_set_semantics(self):
         tracker = storage.GeofenceTracker([

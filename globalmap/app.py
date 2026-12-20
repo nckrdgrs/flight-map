@@ -42,6 +42,7 @@ import historydb
 import airports
 import photos
 import stores
+import geofences  # registers its storage hooks
 import analysis
 import recorder
 import httpapi

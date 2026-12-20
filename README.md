@@ -1252,7 +1252,8 @@ globalmap/historydb/    SQLite history: core.py (History) plus
                         sightings/coverage/rhythm/reports mixins
 globalmap/airports.py   OurAirports layer: parse, cache, bbox queries
 globalmap/stores.py     storage layers: setup, status, writes,
-                        geofences, event alerts
+                        event alerts; hooks for geofences.py
+globalmap/geofences.py  geofence list, edits, live entry/exit scan
 globalmap/hotcold.py    QuestDB -> Parquet compaction, routed reads
 globalmap/recorder.py   background loop: record, scan, compact, back up
 globalmap/analysis.py   detectors: interesting, passes, corridors,

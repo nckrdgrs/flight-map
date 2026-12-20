@@ -15,6 +15,7 @@ ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "globalmap"))
 import app  # noqa: E402
 import stores  # noqa: E402
+import geofences  # noqa: E402
 import hotcold  # noqa: E402
 import feedhealth  # noqa: E402
 import analysis  # noqa: E402
@@ -31,7 +32,7 @@ import storage  # noqa: E402
 
 def _home(name):
     """Module that owns a name a test swaps out and restores."""
-    for mod in (config, alerts, watchlists, planealert, historydb, stores,
+    for mod in (config, alerts, watchlists, planealert, historydb, stores, geofences,
                 hotcold, analysis, feedhealth, trail):
         if hasattr(mod, name):
             return mod

@@ -10,6 +10,7 @@ import config
 import airspace
 import historydb
 import stores
+import geofences
 import hotcold
 import feedhealth
 import analysis
@@ -37,7 +38,7 @@ def recorder():
             status = dict(airspace.source_status)
         try:
             stores._storage_enqueue(recs)
-            stores._geofence_scan(recs, time.time())
+            geofences._geofence_scan(recs, time.time())
         except Exception as exc:
             logger.warning("storage stage failed: %s" % exc)
         # NOTE: no early continue when SQLite history is disabled:

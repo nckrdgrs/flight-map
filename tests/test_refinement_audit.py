@@ -14,6 +14,7 @@ import app  # noqa: E402
 import httpapi  # noqa: E402
 import enrichment  # noqa: E402
 import stores  # noqa: E402
+import geofences  # noqa: E402
 import hotcold  # noqa: E402
 import feedhealth  # noqa: E402
 import analysis  # noqa: E402
@@ -285,21 +286,21 @@ class BackendAuditTest(unittest.TestCase):
                  "alert_rules": {"classes": [],
                                  "flags": ["watchlist"],
                                  "alert": True}}
-        old = (stores.geofence_tracker, stores._fences_cache,
+        old = (geofences.geofence_tracker, geofences._fences_cache,
                watchlists._watchlists, stores.pg_store)
         try:
-            stores.geofence_tracker = storage.GeofenceTracker([fence])
-            stores._fences_cache = [fence]
+            geofences.geofence_tracker = storage.GeofenceTracker([fence])
+            geofences._fences_cache = [fence]
             watchlists._watchlists = watchlists._default_watchlist_state({"N123UA"})
             stores.pg_store = None
             alerts.recent_alerts.clear()
-            stores._geofence_scan(
+            geofences._geofence_scan(
                 [{"hex": "def456", "lat": 40, "lon": -74,
                   "_pos_time": NOW, "flight": "UAL2",
                   "r": "N123UA", "t": "B738"}], NOW)
             self.assertTrue(list(alerts.recent_alerts))
         finally:
-            (stores.geofence_tracker, stores._fences_cache,
+            (geofences.geofence_tracker, geofences._fences_cache,
              watchlists._watchlists, stores.pg_store) = old
 
 
