@@ -1,5 +1,20 @@
 "use strict";
 
+/* Category filter state; the rules (classPasses, the "only" plans)
+   are pure, in logic/class-filter.js. */
+let classOff = new Set();       // hidden primary/flag classes
+let paOff = new Set();          // hidden Plane-Alert category names
+let onlyFlags = new Set();      // flags an aircraft MUST carry
+let paCategories = {};          // category -> count, from /api/plane-alert
+function onlyClass(id) {
+  ({onlyFlags, classOff, paOff} = onlyClassState(id));
+  syncClassFilterUI(); applyFilters(); saveState();
+}
+function onlyPaCategory(cat, cats) {
+  ({onlyFlags, classOff, paOff} = onlyPaCategoryState(cat, cats));
+  syncClassFilterUI(); applyFilters(); saveState();
+}
+
 /* source filter checkboxes */
 const sourceBoxes = Object.create(null);
 for (const s of SOURCES) {
@@ -154,7 +169,7 @@ function textVal(id) {
   return el ? String(el.value || "").trim().toUpperCase() : "";
 }
 function passes(ac) {
-  if (!classPasses(ac)) return false;
+  if (!classPasses(ac, classOff, paOff, onlyFlags)) return false;
   if ($("fWatchlist").checked && !matchesWatchlistFilter(ac)) return false;
   if ($("fInteresting").checked &&
       !interestingHexes.has(String(ac.hex || "").toLowerCase())) return false;

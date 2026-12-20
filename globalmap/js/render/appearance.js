@@ -1,8 +1,6 @@
 "use strict";
 
 /* ---------- aircraft appearance ---------- */
-function isMilitary(ac) { return !!(ac.dbFlags & 1); }
-function isEmergency(ac) { return EMERGENCY.has(String(ac.squawk || "")); }
 function altOf(ac) {
   if (ac.alt_baro === "ground") return 0;
   return (typeof ac.alt_baro === "number") ? ac.alt_baro : null;

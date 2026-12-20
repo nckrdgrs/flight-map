@@ -1,8 +1,8 @@
 "use strict";
 
-/* detail-depth-logic:start -- pure detail-panel depth logic
-   (refinement bundle 3, item 9); the regression test extracts
-   this block and runs it under node. No DOM, no Leaflet. */
+/* Pure detail-panel depth logic (refinement bundle 3, item 9);
+   tested directly under node (tests/js/logic.test.js).
+   No DOM, no Leaflet. */
 function detailNum(v) {
   return (typeof v === "number" && isFinite(v)) ? v : null;
 }
@@ -89,4 +89,10 @@ function nearestIndexByTs(points, ts) {
   }
   return best;
 }
-/* detail-depth-logic:end */
+
+/* Node (tests/js/logic.test.js) loads this file directly; in the
+   browser `module` is undefined and this does nothing. */
+if (typeof module === "object" && module && module.exports)
+  module.exports = {
+    detailNum, detailHaversineNm, airportCoords, trailDistanceNm,
+    routeProgress, nearestIndexByTs};

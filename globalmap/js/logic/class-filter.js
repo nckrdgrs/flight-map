@@ -8,9 +8,9 @@
    helicopter needs both Helicopter and Military on). "only" buttons
    isolate one class (flag classes via onlyFlags, see below).
    State is stored as the OFF sets plus onlyFlags, so new
-   Plane-Alert categories default to shown. */
-/* class-filter-logic:start -- pure filter semantics; the
-   regression test extracts this block and runs it under node. */
+   Plane-Alert categories default to shown; it lives in
+   panels/filters.js, and these pure rules take it as arguments
+   (tested directly under node: tests/js/logic.test.js). */
 const AIRCRAFT_CLASSES = [
   ["passenger", "Passenger"], ["cargo", "Cargo"],
   ["civilian", "Civilian / GA"], ["helicopter", "Helicopter"],
@@ -37,11 +37,7 @@ const CLASS_IDS = AIRCRAFT_CLASSES.map(c => c[0]);
 const FLAG_CLASS_IDS = ["military", "emergency", "plane-alert"];
 const PRIMARY_CLASS_IDS = CLASS_IDS.filter(
   id => id !== "emergency" && id !== "plane-alert");
-let classOff = new Set();       // hidden primary/flag classes
-let paOff = new Set();          // hidden Plane-Alert category names
-let onlyFlags = new Set();      // flags an aircraft MUST carry
-let paCategories = {};          // category -> count, from /api/plane-alert
-function classPasses(ac) {
+function classPasses(ac, classOff, paOff, onlyFlags) {
   if (onlyFlags.has("military") && !isMilitary(ac)) return false;
   if (onlyFlags.has("emergency") && !isEmergency(ac)) return false;
   if (onlyFlags.has("plane-alert") && !ac.pa) return false;
@@ -52,23 +48,25 @@ function classPasses(ac) {
                 paOff.has(ac.pa.category))) return false;
   return true;
 }
-function onlyClass(id) {
-  if (FLAG_CLASS_IDS.includes(id)) {
-    onlyFlags = new Set([id]);
-    classOff = new Set(); paOff = new Set();
-  } else {
-    onlyFlags = new Set();
-    /* Flags stay on: "only Passenger" includes Plane-Alert and
-       emergency airliners; military-primary stays off. */
-    classOff = new Set(PRIMARY_CLASS_IDS.filter(x => x !== id));
-    paOff = new Set();
-  }
-  syncClassFilterUI(); applyFilters(); saveState();
+/* The filter state an "only <class>" button sets. */
+function onlyClassState(id) {
+  if (FLAG_CLASS_IDS.includes(id))
+    return {onlyFlags: new Set([id]), classOff: new Set(), paOff: new Set()};
+  /* Flags stay on: "only Passenger" includes Plane-Alert and
+     emergency airliners; military-primary stays off. */
+  return {onlyFlags: new Set(),
+          classOff: new Set(PRIMARY_CLASS_IDS.filter(x => x !== id)),
+          paOff: new Set()};
 }
-function onlyPaCategory(cat, cats) {
-  onlyFlags = new Set(["plane-alert"]);
-  classOff = new Set();
-  paOff = new Set(cats.filter(c => c !== cat));
-  syncClassFilterUI(); applyFilters(); saveState();
+/* The filter state an "only <Plane-Alert category>" button sets. */
+function onlyPaCategoryState(cat, cats) {
+  return {onlyFlags: new Set(["plane-alert"]), classOff: new Set(),
+          paOff: new Set(cats.filter(c => c !== cat))};
 }
-/* class-filter-logic:end */
+
+/* Node (tests/js/logic.test.js) loads this file directly; in the
+   browser `module` is undefined and this does nothing. */
+if (typeof module === "object" && module && module.exports)
+  module.exports = {
+    AIRCRAFT_CLASSES, CLASS_IDS, FLAG_CLASS_IDS, PRIMARY_CLASS_IDS,
+    classPasses, onlyClassState, onlyPaCategoryState};

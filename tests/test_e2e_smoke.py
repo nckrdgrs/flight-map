@@ -33,6 +33,14 @@ SMOKE_JS = ROOT / "tests" / "e2e" / "smoke.js"
 RECEIVER = (40.7, -74.0)
 
 
+# CI sets FLIGHTMAP_REQUIRE_ALL=1: a missing tool must fail the run
+# there, not skip quietly (locally, skipping is the friendly default).
+def _skip(reason):
+    if os.environ.get("FLIGHTMAP_REQUIRE_ALL") == "1":
+        raise AssertionError("required test could not run: " + reason)
+    raise unittest.SkipTest(reason)
+
+
 def _free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -125,11 +133,11 @@ class E2ESmokeTest(unittest.TestCase):
     def setUpClass(cls):
         node = shutil.which("node")
         if not node:
-            raise unittest.SkipTest("node not available")
+            _skip("node not available")
         probe = subprocess.run([node, "-e", "require('playwright')"],
                                capture_output=True, cwd=str(SMOKE_JS.parent))
         if probe.returncode:
-            raise unittest.SkipTest("playwright (node) not installed")
+            _skip("playwright (node) not installed")
         cls.node = node
         cls.tmp = tempfile.TemporaryDirectory()
         d = cls.tmp.name
@@ -201,7 +209,7 @@ class E2ESmokeTest(unittest.TestCase):
                              capture_output=True, text=True, timeout=240)
         out = run.stdout + run.stderr
         if run.returncode == 3:
-            self.skipTest(out.strip().splitlines()[-1])
+            _skip(out.strip().splitlines()[-1])
         failures = [l for l in out.splitlines() if l.startswith("FAIL")]
         self.assertEqual(run.returncode, 0,
                          "\n".join(failures) + "\n\nfull output:\n" +
