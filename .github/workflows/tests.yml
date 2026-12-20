@@ -1,0 +1,59 @@
+# Runs the test suites on GitHub's machines for every pull request
+# and every push to main; the PR page shows the result before merge.
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A newer push to the same branch/PR cancels the older run.
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Tests that need Node/Playwright/Leaflet fail here instead of
+  # skipping (locally they skip when a tool is missing).
+  FLIGHTMAP_REQUIRE_ALL: "1"
+
+jobs:
+  unit:
+    name: Python + Node logic tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"      # same as the Docker image
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # Same pinned storage libraries as globalmap/Dockerfile, so the
+      # DuckDB/psycopg tests run instead of skipping.
+      - run: pip install pytest duckdb==2.0.1 "psycopg[binary]==3.3.10"
+      - run: python -m pytest -q tests --deselect tests/test_e2e_smoke.py::E2ESmokeTest
+
+  browser:
+    name: Browser smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pip install pytest
+      - name: Install Playwright + Chromium
+        working-directory: tests/e2e
+        run: |
+          npm install --no-save --no-package-lock playwright
+          npx playwright install --with-deps chromium
+      - run: python -m pytest -q tests/test_e2e_smoke.py

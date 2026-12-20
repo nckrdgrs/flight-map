@@ -1298,6 +1298,12 @@ at real endpoints to merge live data.
 
 ## Tests
 
+GitHub runs everything below on every pull request and every push to
+`main` (`.github/workflows/tests.yml`): the Python and Node tests in
+one job, the browser smoke test in another; the PR page shows the
+result before you merge. There, tests that need Node, Playwright or
+Leaflet fail instead of skipping (`FLIGHTMAP_REQUIRE_ALL=1`).
+
 ```sh
 python3 -m unittest discover tests      # or: python3 -m pytest tests
 ```
