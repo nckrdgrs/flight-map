@@ -98,5 +98,46 @@ class CorruptTuningLogTest(unittest.TestCase):
         self.assertIn("defaults apply", logs.output[0])
 
 
+class SettingsDumpTest(unittest.TestCase):
+    """The startup dump lists every setting and never a secret."""
+
+    def dump(self, dsn, problems=()):
+        env = {"POSTGRES_DSN": dsn}
+        with mock.patch.object(config, "FIA_KEY", "fake-key-123"), \
+                mock.patch.object(config, "ALERT_WEBHOOK_URL",
+                                  "https://hooks.example/abc/SECRETPATH"), \
+                mock.patch.object(config, "EXTRA_RECEIVERS", [
+                    {"name": "roof", "url": "http://u:rpw456@h/a.json",
+                     "lat": None, "lon": None}]), \
+                mock.patch.object(config, "_PROBLEMS", list(problems)), \
+                mock.patch.dict(os.environ, env), \
+                self.assertLogs("config", "INFO") as logs:
+            config.log_settings()
+        return logs
+
+    def test_secrets_masked(self):
+        logs = self.dump("postgresql://u:pw123@h/db")
+        text = "\n".join(logs.output)
+        for secret in ("fake-key-123", "SECRETPATH", "pw123", "rpw456"):
+            self.assertNotIn(secret, text)
+        self.assertIn("FIA_KEY = set (12 chars)", text)
+        self.assertTrue(any("  LOCAL_POLL_S = " in line
+                            for line in logs.output))
+        self.assertIn("settings in use (LOG_LEVEL=", logs.output[0])
+
+    def test_keyword_dsn_masked(self):
+        logs = self.dump("host=h user=u password=pw123 dbname=db")
+        text = "\n".join(logs.output)
+        self.assertNotIn("pw123", text)
+        if "storage settings:" in text:   # storage package importable
+            self.assertIn("password=***", text)
+
+    def test_problems_logged_last_at_warning(self):
+        logs = self.dump("", problems=["LOG_LEVEL='WARN' is bad"])
+        self.assertEqual(logs.records[-1].levelname, "WARNING")
+        self.assertEqual(logs.records[-1].getMessage(),
+                         "LOG_LEVEL='WARN' is bad")
+
+
 if __name__ == "__main__":
     unittest.main()

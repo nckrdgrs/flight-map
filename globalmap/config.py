@@ -1,34 +1,54 @@
 """All settings, read once from the environment (see .env.example)."""
+import dataclasses
 import logging
 import math
 import os
 import re
 import sys
+import types
+
+# Bad .env values the helpers below replaced with a default. Logging
+# is not set up while config is imported, so log_settings() reports
+# them at startup.
+_PROBLEMS = []
 
 
 def _env_bool(name, default=False):
     v = os.environ.get(name)
     if v is None or v == "":
         return default
-    return v.strip().lower() in ("1", "true", "yes", "on")
+    v = v.strip().lower()
+    if v not in ("1", "true", "yes", "on", "0", "false", "no", "off"):
+        _PROBLEMS.append("%s=%r is not true/false; using false"
+                         % (name, os.environ.get(name)))
+    return v in ("1", "true", "yes", "on")
 
 
 def _env_float(name, default):
+    raw = os.environ.get(name, "")
     try:
-        value = float(os.environ.get(name, "") or default)
+        value = float(raw or default)
     except ValueError:
-        return float(default)
+        value = math.nan
     # nan/inf in .env would silently disable expiry, polling, TTLs, ...
-    return value if math.isfinite(value) else float(default)
+    if math.isfinite(value):
+        return value
+    _PROBLEMS.append("%s=%r is not a finite number; using %s"
+                     % (name, raw, default))
+    return float(default)
 
 
 PORT = int(os.environ.get("GLOBALMAP_PORT", "8081"))
 
 
 def _log_level(value):
-    value = (value or "").strip().upper()
-    return value if value in ("DEBUG", "INFO", "WARNING", "ERROR") \
-        else "INFO"
+    level = (value or "").strip().upper()
+    if level in ("DEBUG", "INFO", "WARNING", "ERROR"):
+        return level
+    if level:
+        _PROBLEMS.append("LOG_LEVEL=%r is not DEBUG/INFO/WARNING/ERROR;"
+                         " using INFO" % value)
+    return "INFO"
 
 
 # Log verbosity: DEBUG (adds every HTTP request and swallowed
@@ -36,13 +56,6 @@ def _log_level(value):
 # WARNING (problems only) or ERROR.
 LOG_LEVEL = _log_level(os.environ.get("LOG_LEVEL"))
 
-
-def setup_logging():
-    """One stdout handler on the root logger, at LOG_LEVEL."""
-    logging.basicConfig(
-        level=LOG_LEVEL, stream=sys.stdout, force=True,
-        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S")
 LOCAL_URL = os.environ.get("LOCAL_AIRCRAFT_URL",
                            "http://ultrafeeder/data/aircraft.json")
 LOCAL_POLL_S = _env_float("LOCAL_POLL_S", 2)
@@ -64,14 +77,21 @@ USER_AGENT = "flight-map-merger/2.0 (personal feeder map; +https://github.com/)"
 
 
 def _receiver():
+    raw_lat = os.environ.get("READSB_LAT", "")
+    raw_lon = os.environ.get("READSB_LON", "")
     try:
-        lat = float(os.environ.get("READSB_LAT", "") or "nan")
-        lon = float(os.environ.get("READSB_LON", "") or "nan")
+        lat = float(raw_lat or "nan")
+        lon = float(raw_lon or "nan")
     except ValueError:
-        return None, None
+        lat = lon = math.nan
     if not math.isfinite(lat) or not math.isfinite(lon) \
             or abs(lat) > 90 or abs(lon) > 180 \
             or (lat == 0.0 and lon == 0.0):
+        if raw_lat or raw_lon:
+            _PROBLEMS.append(
+                "READSB_LAT=%r READSB_LON=%r is not a valid receiver "
+                "position; receiver-centred sources are off"
+                % (raw_lat, raw_lon))
         return None, None
     return lat, lon
 
@@ -166,11 +186,19 @@ AIRFRAMES_BASE = os.environ.get("AIRFRAMES_API_BASE",
 def _extra_receivers():
     out = []
     seen_names = set()
-    for entry in os.environ.get("EXTRA_RECEIVERS", "").split(";"):
+    # Problems name the entry by position and name only: its URL
+    # may carry credentials.
+    entries = os.environ.get("EXTRA_RECEIVERS", "").split(";")
+    for n, entry in enumerate(entries, 1):
         parts = [x.strip() for x in entry.split("|")]
         if len(parts) < 2 or not parts[0] or not parts[1]:
+            if entry.strip():
+                _PROBLEMS.append(
+                    "EXTRA_RECEIVERS entry %d skipped: expected "
+                    "name|url[|lat|lon]" % n)
             continue
         lat = lon = None
+        name = re.sub(r"[^A-Za-z0-9_-]", "-", parts[0])[:32]
         if len(parts) >= 4:
             try:
                 lat, lon = float(parts[2]), float(parts[3])
@@ -180,11 +208,18 @@ def _extra_receivers():
                     lat = lon = None
             except ValueError:
                 lat = lon = None
-        name = re.sub(r"[^A-Za-z0-9_-]", "-", parts[0])[:32]
+            if lat is None:
+                _PROBLEMS.append(
+                    "EXTRA_RECEIVERS entry %d (%s): lat/lon %r|%r is not "
+                    "a valid position; no rings/coverage for it"
+                    % (n, name, parts[2], parts[3]))
         # A name colliding with a builtin source (or another extra)
         # makes two pollers fight over source_status/coverage.
         if name in ("local", "adsbhub", "flyitaly", "adsblol",
                         "airplanes", "adsbfi") or name in seen_names:
+            _PROBLEMS.append(
+                "EXTRA_RECEIVERS entry %d skipped: name %r is already "
+                "used by another source" % (n, name))
             continue
         seen_names.add(name)
         out.append({"name": name, "url": parts[1], "lat": lat, "lon": lon})
@@ -287,3 +322,45 @@ WIKIPEDIA_IMAGE_TTL_DAYS = _env_float("WIKIPEDIA_IMAGE_TTL_DAYS", 30)
 # How long merge carries forward a volatile field (altitude, speed,
 # track, vertical rate, squawk) a newer record omits; see merge.py.
 VOLATILE_CARRY_S = _env_float("VOLATILE_CARRY_S", 60)
+
+
+# ---- logging (after every setting, so log_settings sees them all)
+def setup_logging():
+    """One stdout handler on the root logger, at LOG_LEVEL."""
+    logging.basicConfig(
+        level=LOG_LEVEL, stream=sys.stdout, force=True,
+        format="%(asctime)s %(levelname)-7s [%(threadName)s] "
+               "%(name)s: %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S")
+
+
+def log_settings():
+    """Log every setting in use (secrets masked), the storage
+    settings, then each bad .env value from _PROBLEMS. Compose
+    passes only some names, so this shows what .env really set."""
+    import logutil  # here, not at the top: config must load first
+    log = logging.getLogger("config")
+    log.info("settings in use (LOG_LEVEL=%s):", LOG_LEVEL)
+    for name, value in list(vars(sys.modules[__name__]).items()):
+        if not name.isupper() or name.startswith("_") \
+                or isinstance(value, types.ModuleType) or callable(value):
+            continue
+        if isinstance(value, (set, frozenset)):
+            value = sorted(value)
+        if name == "EXTRA_RECEIVERS":
+            value = [dict(r, url=logutil.mask_url(r["url"])) for r in value]
+        log.info("  %s = %s", name, logutil.mask_value(name, value))
+    try:
+        import storage
+    except Exception:  # optional package, as in stores.py
+        storage = None
+    if storage is not None:
+        log.info("storage settings:")
+        fields = dataclasses.asdict(storage.StorageConfig.from_env())
+        for name, value in fields.items():
+            if name == "postgres_dsn":
+                # Keyword-form DSNs (password=...) are not URLs.
+                value = storage.postgres._scrub(value, value)
+            log.info("  %s = %s", name, logutil.mask_value(name, value))
+    for problem in _PROBLEMS:
+        log.warning("%s", problem)

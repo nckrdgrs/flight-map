@@ -78,32 +78,36 @@ merge.on_expire.append(_expire_alert_state)
 
 
 def main():
+    config.log_settings()
     historydb.history = historydb.History(config.HISTORY_DB, config.HISTORY_ENABLE)
     photos.photo_cache = photos.make_photo_cache()
     planealert.plane_alert = planealert.PlaneAlertDB(enabled=config.PLANE_ALERT_ENABLE)
     airports.airports_db = airports.AirportDB(enabled=config.AIRPORTS_ENABLE)
     stores.init_storage()
-    threads = [threading.Thread(target=recorder.recorder, daemon=True)]
+    threads = [threading.Thread(target=recorder.recorder, name="recorder",
+                                daemon=True)]
     if config.PLANE_ALERT_ENABLE:
         threads.append(threading.Thread(target=planealert.plane_alert_refresher,
+                                        name="plane-alert-refresh",
                                         daemon=True))
     if config.AIRPORTS_ENABLE:
         threads.append(threading.Thread(target=airports.airports_refresher,
+                                        name="airports-refresh",
                                         daemon=True))
     if config.LOCAL_URL:
         threads.append(threading.Thread(
             target=feeds.poller, args=("local", config.LOCAL_URL, config.LOCAL_POLL_S),
-            daemon=True))
+            name="poll-local", daemon=True))
     if config.ADSBFI_URL:
         threads.append(threading.Thread(
             target=feeds.poller, args=("adsbfi", config.ADSBFI_URL, config.ADSBFI_POLL_S),
-            daemon=True))
+            name="poll-adsbfi", daemon=True))
     fia_url = feeds.fia_request_url()
     if config.FIA_KEY and fia_url:
         threads.append(threading.Thread(
             target=feeds.poller,
             args=("flyitaly", fia_url, config.FIA_POLL_S, {"X-Api-Key": config.FIA_KEY}),
-            daemon=True))
+            name="poll-flyitaly", daemon=True))
     elif config.FIA_KEY:
         with airspace.lock:
             airspace.source_status["flyitaly"] = {
@@ -114,12 +118,13 @@ def main():
     else:
         logger.warning("FIA_API_KEY not set; FlyItalyADSB source disabled")
     if config.ADSBHUB_ENABLE:
-        threads.append(threading.Thread(target=feeds.adsbhub_stream, daemon=True))
+        threads.append(threading.Thread(target=feeds.adsbhub_stream,
+                                        name="adsbhub", daemon=True))
     for rcv in config.EXTRA_RECEIVERS:
         threads.append(threading.Thread(
             target=feeds.poller,
             args=(rcv["name"], rcv["url"], config.EXTRA_RECEIVER_POLL_S),
-            daemon=True))
+            name="poll-%s" % rcv["name"], daemon=True))
     for enabled, name, base, interval, headers in (
             (config.ADSB_LOL_ENABLE, "adsblol", "https://api.adsb.lol",
              config.ADSB_LOL_POLL_S,
@@ -139,7 +144,8 @@ def main():
                                     config.RECEIVER_LON,
                                     config.VIEWPORT_RADIUS_NM)
         threads.append(threading.Thread(
-            target=feeds.poller, args=(name, url, interval, headers), daemon=True))
+            target=feeds.poller, args=(name, url, interval, headers),
+            name="poll-%s" % name, daemon=True))
     for t in threads:
         t.start()
     import signal as _signal

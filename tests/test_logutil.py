@@ -67,6 +67,8 @@ class MaskTest(unittest.TestCase):
             logutil.mask_value("postgres_dsn", "postgres://u:pw@h/db"),
             "postgres://u:***@h/db")
         self.assertEqual(logutil.mask_value("LOCAL_POLL_S", 1.0), 1.0)
+        # A switch named like a secret shows its value.
+        self.assertIs(logutil.mask_value("INTERESTING_WEBHOOK", True), True)
 
 
 if __name__ == "__main__":

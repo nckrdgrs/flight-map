@@ -477,5 +477,5 @@ def evaluate_alerts(rec, now=None):
         fired.append(alert)
         if config.ALERT_WEBHOOK_URL:
             threading.Thread(target=send_webhook, args=(alert,),
-                             daemon=True).start()
+                             name="webhook", daemon=True).start()
     return fired

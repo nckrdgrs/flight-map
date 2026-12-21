@@ -61,7 +61,10 @@ def mask_url(url):
 def mask_value(name, value):
     """A setting's value safe to log: secrets by name show only
     whether they are set, URLs lose their credentials, anything
-    else is returned unchanged."""
+    else is returned unchanged. A bool is never a secret (an on/off
+    switch such as INTERESTING_WEBHOOK only names one)."""
+    if isinstance(value, bool):
+        return value
     if _SECRET_NAME.search(name or ""):
         text = "" if value is None else str(value)
         return "set (%d chars)" % len(text) if text else "(empty)"
