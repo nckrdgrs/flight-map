@@ -1,6 +1,6 @@
 "use strict";
-/* global CanvasPoint, aircraftLook, applyFilters, drawPrediction,
-   ensureSourceBox, entries, followHex, getJSON, iconKeyFor, map,
+/* global CanvasPoint, applyFilters, drawPrediction,
+   ensureSourceBox, entries, followHex, getJSON, map,
    openAircraftDetail, pendingSelectedHex:writable,
    pendingSelectedUntil, playback, refreshDetailLive, setStatus,
    syncFollowUI */
@@ -53,12 +53,11 @@ async function refreshAircraft() {
       e.baseLat = ac.lat; e.baseLon = ac.lon;
       e.baseTime = now - (typeof ac.age_s === "number" ? ac.age_s * 1000 : 0);
       e.receivedAt = now;
-      const opts = {labelHidden: !!e.labelHidden};
-      const k = iconKeyFor(ac, opts);
-      if (k !== e.iconKey) {
-        e.iconKey = k; e.look = aircraftLook(ac, opts);
-      }
-      // No snap here: animate() eases the marker to the new position.
+      /* No look here: applyFilters -> refreshMarkerLayout ->
+         refreshIcons, below, sets it in the same pass (it was
+         computed twice per aircraft per poll).
+         No snap either: animate() eases the marker to the new
+         position. */
     }
     for (const hex of entries.keys()) {
       if (!seen.has(hex)) entries.delete(hex);

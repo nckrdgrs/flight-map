@@ -315,13 +315,32 @@ function expect(cond, msg) { if (!cond) throw new Error(msg); }
     expect(live.pb === 0 && live.live > 0, "after exit: " + JSON.stringify(live));
   });
 
+  await check("nearest list from the one filter pass matches a full sort", async () => {
+    const r = await page.evaluate(() => {
+      $("nearestSection").open = true;
+      refreshAircraft();   // not awaited: compare after it lands
+      return new Promise(res => setTimeout(() => {
+        const want = [...entries.values()].filter(e => e.passes)
+          .map(e => ({ac: e.ac, nm: haversineNm(receiver.lat, receiver.lon,
+                                                 e.ac.lat, e.ac.lon)}))
+          .sort((a, b) => a.nm - b.nm).slice(0, 10)
+          .map(x => labelFor(x.ac) + " — " + x.nm.toFixed(1) + " nm");
+        const got = [...$("nearestList").querySelectorAll("li")]
+          .map(li => li.textContent.split(" · ")[0]);
+        res({want, got});
+      }, 1500));
+    });
+    expect(r.got.length === 10 && JSON.stringify(r.got) === JSON.stringify(r.want),
+           JSON.stringify(r));
+  });
+
   await check("one filter click runs one applyFilters; typing is debounced", async () => {
     const n = await page.evaluate(async () => {
       /* applyFilters is private to filters.js; it calls the shared
          updateNearest once per run, which a global wrapper can see. */
       const real = updateNearest;
       let calls = 0;
-      window.updateNearest = () => { calls++; real(); };
+      window.updateNearest = (...args) => { calls++; real(...args); };
       try {
         const box = $("fWatchlist");
         box.click(); box.click();            // on, off: two runs

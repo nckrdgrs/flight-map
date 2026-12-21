@@ -301,10 +301,21 @@ the full suite plus the browser smoke test before each merge.
 
 ### Phase 7: measured performance (`perf/webui-poll-path`)
 
-- [ ] O1: single pass over the aircraft per poll.
-- [ ] O2: measure, then trim the `/api/aircraft` fields.
-- [ ] C9: split `fillDetail` and the other long functions as they are touched.
+- [x] O1: single pass over the aircraft per poll.
+- [x] O2: measure, then trim the `/api/aircraft` fields.
+- [x] C9: split `fillDetail` and the other long functions as they are touched.
 - Done when: the 12k-aircraft benchmark shows lower main-thread time per poll and fewer bytes per poll than before; record both numbers in the PR.
+- Result: there was no benchmark in the repo, so `tests/bench_poll.py` (with `tests/e2e/bench-poll.js`) is one now: the real app fed 12,000 synthetic aircraft with a 50-entry watchlist, a world view in headless Chromium, medians of 15 polls. Per poll, before → after (two runs before, four after):
+
+  | | Before | After |
+  |---|---|---|
+  | Main thread (parse + poll path) | 58.0–59.2 ms | 31.0–33.5 ms |
+  | of which JSON parse | 6.7–6.9 ms | 6.4–6.7 ms |
+  | Bytes on the wire (gzip) | 540 KB | 498 KB (−8%) |
+  | Bytes decoded | 3.50 MB, 292 per aircraft | 2.75 MB, 229 per aircraft (−21%) |
+  | Server, one world response | 99–102 ms | 105–113 ms |
+
+  A CPU profile showed where the 51 ms of poll-path work went, and the changes follow it. `applyFilters` makes one pass: pass/fail, class counts, the shown count, the Nearest rows (an insert into a top 10, only while the list is shown) and the Plane-Alert rows, which `updateNearest(rows)` and `updatePlaneAlertList(listed)` take (called alone, they still collect their own). `filterSpec()` reads the ~20 filter controls once per run; `passes(ac, f)` reads none (it moved to `panels/filter-match.js` to keep `filters.js` under 400 lines). `markerFlags()` reads the Layers toggles once per `refreshIcons` and playback render, and the key is derived from the look (`lookKey`), so the look is built once per aircraft instead of twice (the poll loop no longer builds one). `isWatchlisted` checks the merged watchlist sets instead of building the full star state three times per aircraft. On the server, `/api/aircraft` uses `snapshot(compact=True)`: no `alt_geom` (the map never reads it), no zero `dbFlags`, no null `source`/`age_s`; the exports keep every field. All JSON responses drop the spaces after `,` and `:`. Rounding lat/lon to 5 decimals was tried and dropped: 3% fewer gzip bytes for 5 ms of server time. The server's build time is up a few ms (the in-place trim); the spread between runs is about as large. C9: `fillDetail` is now 20 lines calling one function per section, in `panels/detail-sections.js` (route stays in `detail.js`, which owns its state). None of the other long functions in C9 was touched. `tests/test_poll_path.py` guards all of this, and the smoke test checks the one-pass Nearest list against a full sort.
 
 ## Decisions (answered 2026-12-21)
 

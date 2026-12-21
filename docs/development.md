@@ -72,6 +72,7 @@ scripts/install-icon-pack.sh  expand a family icon pack to typecodes
 scripts/generate-family-icons.py  regenerate the 36 exact icons
 tests/                  unit tests (python3 -m unittest discover tests)
 tests/e2e/smoke.js      browser smoke test (see Tests)
+tests/bench_poll.py     aircraft-poll benchmark (see Tests)
 tests/js/logic.test.js  node tests of globalmap/js/logic/ (see Tests)
 data/                   globe_history + collectd volumes,
                         data/globalmap (SQLite history, photos/
@@ -143,3 +144,16 @@ npx eslint globalmap/js
 The smoke test sends nothing off the machine: Leaflet comes from the
 app itself, basemap tiles are blocked and detail-panel lookups are
 stubbed.
+
+The aircraft-poll benchmark is not part of the suite. It starts the
+app against 12,000 synthetic aircraft (the smoke test's feed, with a
+50-entry watchlist), opens the map at a world view and prints the
+median per poll: JSON parse and poll-path time on the main thread,
+bytes on the wire (gzip) and decoded, and the server's time to build
+one response (`tests/e2e/bench-poll.js` does the browser part; the
+count and runs are variables at the top of each file). It needs the
+same Node and Playwright as the smoke test:
+
+```sh
+python3 tests/bench_poll.py
+```

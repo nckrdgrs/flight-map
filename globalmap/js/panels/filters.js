@@ -1,12 +1,12 @@
 "use strict";
-/* global $, AIRCRAFT_CLASSES, CLASS_IDS, FLAG_CLASS_IDS, altOf,
-   classPasses, drawPrediction, entries, getJSON, haversineNm,
-   interestingHexes:writable, interestingLoadedAt:writable, isEmergency,
-   isMilitary, map, matchesWatchlistFilter, onlyClassState,
-   onlyPaCategoryState, playback, rareHexes:writable,
-   rareLoadedAt:writable, receiver, refreshIcons, refreshMarkerLayout,
-   renderPlayback, saveState, savedWatchlistFilter:writable,
-   scheduleMarkerLayout, updateNearest, updatePlaneAlertList */
+/* global $, AIRCRAFT_CLASSES, CLASS_IDS, FLAG_CLASS_IDS, drawPrediction,
+   entries, filterSpec, getJSON, haversineNm, interestingHexes:writable,
+   interestingLoadedAt:writable, isEmergency, isMilitary, map,
+   nearestShown, onlyClassState, onlyPaCategoryState, passes, playback,
+   pushNearest, rareHexes:writable, rareLoadedAt:writable, receiver,
+   refreshIcons, refreshMarkerLayout, renderPlayback, saveState,
+   savedWatchlistFilter:writable, scheduleMarkerLayout, updateNearest,
+   updatePlaneAlertList */
 /* exported classOff, paOff, onlyFlags, paCategories */
 
 let classOff = new Set();       // hidden primary/flag classes
@@ -148,88 +148,23 @@ function applyClassState(state) {
   }
   syncClassFilterUI();
 }
-function updateClassCounts() {
-  const counts = {};
-  for (const e of entries.values()) {
-    const ac = e.ac;
-    counts[ac.cls || "unknown"] = (counts[ac.cls || "unknown"] || 0) + 1;
-    if (isMilitary(ac) && ac.cls !== "military")
-      counts.military = (counts.military || 0) + 1;
-    if (isEmergency(ac)) counts.emergency = (counts.emergency || 0) + 1;
-    if (ac.pa) counts["plane-alert"] = (counts["plane-alert"] || 0) + 1;
-  }
+/* Per-class counts of the loaded aircraft (passing or not), added
+   up in applyFilters' one pass. */
+function countClasses(counts, ac) {
+  const cls = ac.cls || "unknown";
+  counts[cls] = (counts[cls] || 0) + 1;
+  if (isMilitary(ac) && cls !== "military")
+    counts.military = (counts.military || 0) + 1;
+  if (isEmergency(ac)) counts.emergency = (counts.emergency || 0) + 1;
+  if (ac.pa) counts["plane-alert"] = (counts["plane-alert"] || 0) + 1;
+}
+function updateClassCounts(counts) {
   for (const id of CLASS_IDS)
     if (classCounts[id])
       classCounts[id].textContent = counts[id] ? "(" + counts[id] + ")" : "";
 }
 
-/* ---------- filters ---------- */
-function textVal(id) {
-  const el = $(id);
-  return el ? String(el.value || "").trim().toUpperCase() : "";
-}
-function passes(ac) {
-  if (!classPasses(ac, classOff, paOff, onlyFlags)) return false;
-  if ($("fWatchlist").checked && !matchesWatchlistFilter(ac)) return false;
-  if ($("fInteresting").checked &&
-      !interestingHexes.has(String(ac.hex || "").toLowerCase())) return false;
-  if ($("fRare").checked &&
-      !rareHexes.has(String(ac.hex || "").toLowerCase())) return false;
-  const types = textVal("fType").split(",").map(x => x.trim()).filter(Boolean);
-  if (types.length && !types.includes(String(ac.t || "").toUpperCase()))
-    return false;
-  const callsign = textVal("fCallsign");
-  if (callsign) {
-    const hay = [ac.flight, ac.pa && ac.pa.operator]
-      .map(x => String(x || "").toUpperCase()).join(" ");
-    if (!hay.includes(callsign)) return false;
-  }
-  const reg = textVal("fReg");
-  if (reg && !String(ac.r || "").toUpperCase().includes(reg)) return false;
-  const hex = textVal("fHex").replace(/^~/, "");
-  if (hex && !String(ac.hex || "").toUpperCase().replace(/^~/, "").includes(hex))
-    return false;
-  const squawk = textVal("fSquawk");
-  if (squawk && String(ac.squawk || "") !== squawk) return false;
-  const emitter = $("fEmitter").value;
-  if (emitter && !String(ac.category || "").toUpperCase().startsWith(emitter))
-    return false;
-  const g = $("fGround").value;
-  if (g === "ground" && ac.alt_baro !== "ground") return false;
-  if (g === "air" && ac.alt_baro === "ground") return false;
-  const min = parseFloat($("fAltMin").value), max = parseFloat($("fAltMax").value);
-  if (!isNaN(min) || !isNaN(max)) {
-    const alt = altOf(ac);
-    if (alt === null) return false;
-    if (!isNaN(min) && alt < min) return false;
-    if (!isNaN(max) && alt > max) return false;
-  }
-  const gsMin = parseFloat($("fGsMin").value), gsMax = parseFloat($("fGsMax").value);
-  if (!isNaN(gsMin) || !isNaN(gsMax)) {
-    if (typeof ac.gs !== "number") return false;
-    if (!isNaN(gsMin) && ac.gs < gsMin) return false;
-    if (!isNaN(gsMax) && ac.gs > gsMax) return false;
-  }
-  const vert = $("fVertical").value;
-  if (vert !== "all") {
-    if (typeof ac.baro_rate !== "number") return false;
-    if (vert === "climbing" && ac.baro_rate <= 300) return false;
-    if (vert === "descending" && ac.baro_rate >= -300) return false;
-    if (vert === "level" && Math.abs(ac.baro_rate) > 300) return false;
-  }
-  const distMax = parseFloat($("fDistMax").value);
-  if (!isNaN(distMax)) {
-    if (!receiver || typeof ac.lat !== "number") return false;
-    if (haversineNm(receiver.lat, receiver.lon, ac.lat, ac.lon) > distMax)
-      return false;
-  }
-  const ageMax = parseFloat($("fAgeMax").value);
-  if (!isNaN(ageMax) &&
-      (typeof ac.age_s !== "number" || ac.age_s > ageMax)) return false;
-  const box = sourceBoxes[ac.source];
-  if (box && !box.checked) return false;   // unknown sources always pass
-  return true;
-}
+/* ---------- filters (the rules: panels/filter-match.js) ---------- */
 const FILTER_DEFAULTS = {fWatchlist: false,
   fInteresting: false, fRare: false, fType: "", fCallsign: "",
   fReg: "", fHex: "", fSquawk: "", fEmitter: "", fGround: "all",
@@ -322,18 +257,32 @@ async function refreshMarkerSets(force) {
     (wantInteresting && wantRare ? " · " : "") +
     (wantRare ? rareHexes.size + " rare/first-seen (recent log)" : "");
 }
+/* One pass over the aircraft: pass/fail, class counts, the shown
+   count, the nearest rows (only while that list is shown) and the
+   Plane-Alert rows. The lists used to loop over every aircraft
+   again each, four extra passes per poll. */
 function applyFilters() {
+  const f = filterSpec(), counts = {}, near = [], paRows = [];
+  const wantNear = nearestShown();
+  let shown = 0;
   for (const e of entries.values()) {
-    e.passes = passes(e.ac) && !playback.active;
-    if (!e.passes) e.visible = false;
+    const ac = e.ac;
+    countClasses(counts, ac);
+    e.passes = !playback.active && passes(ac, f);
+    if (!e.passes) { e.visible = false; continue; }
+    shown++;
+    if (ac.pa) paRows.push(ac);
+    if (wantNear)
+      pushNearest(near, {ac: ac, nm: haversineNm(receiver.lat, receiver.lon,
+                                                 ac.lat, ac.lon)});
   }
   /* Clustering/declutter decide which passing markers are drawn;
-     counts below use e.passes so clustered aircraft still count. */
+     counts use e.passes so clustered aircraft still count. */
   refreshMarkerLayout();
-  updateNearest();
-  updatePlaneAlertList();
-  updateClassCounts();
-  updateFilterBadge([...entries.values()].filter(e => e.passes).length);
+  updateNearest(wantNear ? near : undefined);
+  updatePlaneAlertList(paRows);
+  updateClassCounts(counts);
+  updateFilterBadge(shown);
 }
 /* Checkboxes and selects: "change" only (a checkbox also fires
    "input", which ran the full pass twice per click). Text and

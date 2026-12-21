@@ -51,12 +51,12 @@ class _Feed:
     """Deterministic moving aircraft (readsb aircraft.json shape)
     plus an OurAirports-shaped CSV, served on one local port."""
 
-    def __init__(self):
+    def __init__(self, count=3000):
         rnd = random.Random(7)
         types = ["B738", "A320", "A321", "B77W", "E75L", "C172",
                  "B789", "A359", "CRJ9", "PC12"]
         self.ac = []
-        for i in range(3000):
+        for i in range(count):
             if i < 1000:     # around the receiver: ~150 in a zoom-9 view
                 lat = RECEIVER[0] + rnd.uniform(-3.0, 3.0)
                 lon = RECEIVER[1] + rnd.uniform(-4.0, 4.0)
@@ -68,6 +68,14 @@ class _Feed:
                 "alt_baro": rnd.choice([3000, 12000, 35000]),
                 "flight": "TST%d" % i, "t": rnd.choice(types),
                 "r": "N%dT" % i, "category": "A3", "squawk": "1200"})
+        # The rest of a readsb row, from a second generator so the
+        # positions above stay as they were.
+        extra = random.Random(8)
+        for a in self.ac:
+            a.update(alt_geom=a["alt_baro"] + extra.choice([-75, 25, 150]),
+                     baro_rate=extra.choice([0, 0, 0, 64, -64, 1408,
+                                             -1216]),
+                     dbFlags=0)
         self.last = time.time()
         out = io.StringIO()
         w = csv.writer(out)
@@ -99,8 +107,12 @@ class _Feed:
             a["lat"] += d * math.cos(math.radians(a["track"]))
             a["lon"] += d * math.sin(math.radians(a["track"])) / max(
                 0.1, math.cos(math.radians(a["lat"])))
+        # readsb's precision: 6 decimals for positions, 1-2 for
+        # speed and track.
         return json.dumps({"now": now, "aircraft": [
-            dict(a, seen_pos=0.5) for a in self.ac]}).encode()
+            dict(a, lat=round(a["lat"], 6), lon=round(a["lon"], 6),
+                 track=round(a["track"], 2), gs=round(a["gs"], 1),
+                 seen_pos=0.5) for a in self.ac]}).encode()
 
     def serve(self, port):
         feed = self
@@ -128,6 +140,35 @@ class _Feed:
                          daemon=True).start()
 
 
+def app_env(d, feed, app_port):
+    """Environment for app.py on `app_port`, fed only by the local
+    synthetic feed at `feed`, with its files under `d` and every
+    outside source and store off."""
+    env = dict(os.environ)
+    env.update({
+        "GLOBALMAP_PORT": str(app_port),
+        "LOCAL_AIRCRAFT_URL": feed + "/aircraft.json",
+        "LOCAL_POLL_S": "2", "ADSBFI_SNAPSHOT_URL": "",
+        "READSB_LAT": str(RECEIVER[0]), "READSB_LON": str(RECEIVER[1]),
+        "AIRPORTS_ENABLE": "true", "AIRPORTS_URL": feed + "/airports.csv",
+        "HISTORY_ENABLE": "false", "QUESTDB_ENABLE": "false",
+        "POSTGRES_ENABLE": "false", "COLD_ENABLE": "false",
+        "PLANE_ALERT_ENABLE": "false", "METAR_ENABLE": "false",
+        "PHOTO_CACHE_ENABLE": "false", "WIKIPEDIA_IMAGE_ENABLE": "false",
+        "INTERESTING_ENABLE": "false", "TRAIL_BACKFILL_ENABLE": "false",
+        "HISTORY_BACKUP_ENABLE": "false", "HISTORY_COMPACT_ENABLE": "false",
+        "FIA_API_KEY": "", "ALERT_WEBHOOK_URL": "",
+        "HISTORY_DB": d + "/h.db", "AIRPORTS_CACHE_FILE": d + "/a.json",
+        "PHOTO_CACHE_DIR": d + "/p", "CUSTOM_ICONS_DIR": d + "/i",
+        "INTERESTING_TUNING_FILE": d + "/it.json",
+        "WATCHLIST_FILE": d + "/w.json",
+        "ALERT_TUNING_FILE": d + "/at.json",
+        "HISTORY_BACKUP_DIR": d + "/b",
+        "PLANE_ALERT_CACHE_DIR": d + "/pa",
+        "WIKIPEDIA_IMAGE_CACHE_DIR": d + "/wi"})
+    return env
+
+
 class E2ESmokeTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -145,28 +186,7 @@ class E2ESmokeTest(unittest.TestCase):
         cls.feed = _Feed()
         cls.feed.serve(feed_port)
         feed = "http://127.0.0.1:%d" % feed_port
-        env = dict(os.environ)
-        env.update({
-            "GLOBALMAP_PORT": str(app_port),
-            "LOCAL_AIRCRAFT_URL": feed + "/aircraft.json",
-            "LOCAL_POLL_S": "2", "ADSBFI_SNAPSHOT_URL": "",
-            "READSB_LAT": str(RECEIVER[0]), "READSB_LON": str(RECEIVER[1]),
-            "AIRPORTS_ENABLE": "true", "AIRPORTS_URL": feed + "/airports.csv",
-            "HISTORY_ENABLE": "false", "QUESTDB_ENABLE": "false",
-            "POSTGRES_ENABLE": "false", "COLD_ENABLE": "false",
-            "PLANE_ALERT_ENABLE": "false", "METAR_ENABLE": "false",
-            "PHOTO_CACHE_ENABLE": "false", "WIKIPEDIA_IMAGE_ENABLE": "false",
-            "INTERESTING_ENABLE": "false", "TRAIL_BACKFILL_ENABLE": "false",
-            "HISTORY_BACKUP_ENABLE": "false", "HISTORY_COMPACT_ENABLE": "false",
-            "FIA_API_KEY": "", "ALERT_WEBHOOK_URL": "",
-            "HISTORY_DB": d + "/h.db", "AIRPORTS_CACHE_FILE": d + "/a.json",
-            "PHOTO_CACHE_DIR": d + "/p", "CUSTOM_ICONS_DIR": d + "/i",
-            "INTERESTING_TUNING_FILE": d + "/it.json",
-            "WATCHLIST_FILE": d + "/w.json",
-            "ALERT_TUNING_FILE": d + "/at.json",
-            "HISTORY_BACKUP_DIR": d + "/b",
-            "PLANE_ALERT_CACHE_DIR": d + "/pa",
-            "WIKIPEDIA_IMAGE_CACHE_DIR": d + "/wi"})
+        env = app_env(d, feed, app_port)
         cls.log = open(os.path.join(d, "app.log"), "w")
         cls.app = subprocess.Popen(
             [sys.executable, "-u", "app.py"], cwd=str(ROOT / "globalmap"),

@@ -132,14 +132,34 @@ async function doSearch() {
   }
 }
 
-function updateNearest() {
+/* The Nearest list: the 10 passing aircraft closest to the
+   receiver. applyFilters collects them in its pass (pushNearest)
+   while the list is shown; other callers let it collect its own. */
+const NEAREST_N = 10;
+function nearestShown() {
+  return !!receiver && sectionOpen("nearestSection");
+}
+/* Keep `top` the NEAREST_N smallest-nm rows, sorted: an insert
+   instead of sorting every aircraft. */
+function pushNearest(top, row) {
+  if (top.length === NEAREST_N && row.nm >= top[NEAREST_N - 1].nm) return;
+  let i = Math.min(top.length, NEAREST_N - 1);
+  top[i] = row;
+  while (i > 0 && top[i - 1].nm > row.nm) {
+    top[i] = top[i - 1]; top[i - 1] = row; i--;
+  }
+}
+function updateNearest(rows) {
   const ul = $("nearestList");
   if (!sectionOpen("nearestSection")) return;
   if (!receiver) { ul.innerHTML = '<li class="muted">receiver position unknown</li>'; return; }
-  const rows = [...entries.values()]
-    .filter(e => e.passes)
-    .map(e => ({ac: e.ac, nm: haversineNm(receiver.lat, receiver.lon, e.ac.lat, e.ac.lon)}))
-    .sort((a, b) => a.nm - b.nm).slice(0, 10);
+  if (!rows) {
+    rows = [];
+    for (const e of entries.values())
+      if (e.passes)
+        pushNearest(rows, {ac: e.ac, nm: haversineNm(receiver.lat, receiver.lon,
+                                                     e.ac.lat, e.ac.lon)});
+  }
   const top = ul.scrollTop;
   ul.innerHTML = rows.length ? "" : '<li class="muted">none in view</li>';
   for (const r of rows) {
@@ -160,6 +180,6 @@ function setupSearch() {
 }
 
 Object.assign(globalThis, {
-  findAndFollow, updateNearest, setupSearch,
+  findAndFollow, nearestShown, pushNearest, updateNearest, setupSearch,
 });
 })();

@@ -1,10 +1,11 @@
 "use strict";
-/* global $, EMERGENCY, ageText, clearSelectedTrail, closeMobileSheets,
+/* global $, ageText, clearSelectedTrail, closeMobileSheets,
    detailProfile:writable, ensureWatchState, entries, esc, featureOn,
-   fillProfile, fmtDateTime, fmtNum, fmtTime, followHex, formatAge,
-   getJSON, haversineNm, isEmergency, isMilitary, labelFor, liveAgeS,
-   paintStar, pendingSelectedHex:writable, receiver, routeProgress,
-   safeUrl, searchGoto, searchSeq:writable, selectedHex,
+   fillAirframesSect, fillHistorySects, fillInfoSect, fillPhotoSect,
+   fillPlaneAlertSect, fillProfile, fmtNum, fmtTime, followHex,
+   formatAge, getJSON, haversineNm, isEmergency, isMilitary, labelFor,
+   liveAgeS, paintStar, pendingSelectedHex:writable, receiver,
+   routeProgress, searchGoto, searchSeq:writable, selectedHex,
    selectedTrailPoints, setFollow, showSelectedTrail, staleBucket,
    syncFollowUI, syncRightDock, toggleStar */
 /* exported detailHex */
@@ -70,46 +71,18 @@ async function fillDetail(ac, root) {
   const sect = name => (sections[name] && sections[name].isConnected &&
                         detailHex === ac.hex)
     ? sections[name] : null;
-  const hex = encodeURIComponent(ac.hex);
+  /* Each section fills or removes itself; the awaits keep the
+     order the requests always went out in. */
+  fillPlaneAlertSect(ac, sect);
+  const info = await fillInfoSect(ac, sect);
+  await fillRouteSect(ac, sect);
+  fillHistorySects(ac, sect);   // fire-and-forget: a slow history DB
+                                // never delays the photo chain
+  await fillPhotoSect(ac, sect, info);
+  await fillAirframesSect(ac, sect);
+}
+async function fillRouteSect(ac, sect) {
   const flight = String(ac.flight || "").trim();
-
-  /* Plane-Alert listing (already in snapshot payload; no fetch) */
-  if (ac.pa && sect("planealert")) {
-    const pa = ac.pa, link = safeUrl(pa.link);
-    const bits = [];
-    if (pa.operator) bits.push(esc(pa.operator));
-    if (pa.type) bits.push(esc(pa.type) +
-      (pa.icao_type ? " (" + esc(pa.icao_type) + ")" : ""));
-    if (pa.registration && pa.registration !== ac.r)
-      bits.push("reg " + esc(pa.registration));
-    sect("planealert").innerHTML =
-      '<span class="pa-text">★ Plane-Alert: ' +
-      esc(pa.category || "listed") + "</span>" +
-      (Array.isArray(pa.tags) && pa.tags.length
-        ? "<br>" + pa.tags.map(esc).join(" · ") : "") +
-      (bits.length ? "<br>" + bits.join(" · ") : "") +
-      (link ? '<br><a href="' + esc(link) +
-        '" target="_blank" rel="noopener">more info</a>' : "") +
-      '<br><span class="muted">SDR-Enthusiasts plane-alert-db (ODbL)</span>';
-  }
-
-  /* aircraft-info: operator / type fallback (also feeds the
-     Wikipedia query below -- the snapshot itself carries only a
-     typecode, so without this non-Plane-Alert aircraft searched
-     Wikipedia by bare typecode) */
-  let infoOperator = "", infoType = "";
-  try {
-    const info = await getJSON("/api/aircraft-info/" + hex);
-    infoOperator = info.operator || "";
-    infoType = info.type || "";
-    const bits = [];
-    if (info.operator) bits.push("operator " + esc(info.operator));
-    if (info.type && info.type !== ac.t) bits.push("type " + esc(info.type));
-    if (info.registration && info.registration !== ac.r) bits.push("reg " + esc(info.registration));
-    if (bits.length && sect("info")) sect("info").innerHTML = bits.join(" · ");
-    else if (sect("info")) sect("info").remove();
-  } catch (e) { if (sect("info")) sect("info").remove(); }
-
   /* route + progress/ETA (item 9): only when adsbdb knows the
      route; progress/ETA only when the destination airport has
      coordinates. Labelled best-effort either way. */
@@ -123,154 +96,6 @@ async function fillDetail(ac, root) {
       }
     } catch (e) { if (sect("route")) sect("route").remove(); }
   } else if (sect("route")) sect("route").remove();
-
-  /* squawk history + sightings summary (item 9), fire-and-forget
-     so a slow history DB never delays the photo chain */
-  (async () => {
-    try {
-      const d = await getJSON("/api/detail/" + hex);
-      if (sect("sightings")) {
-        const sg = d && d.sightings;
-        if (sg && (sg.first_ts || sg.last_ts)) {
-          const bits = [];
-          if (sg.first_ts) bits.push("first seen " + fmtDateTime(sg.first_ts));
-          if (sg.last_ts) bits.push("last seen " + fmtDateTime(sg.last_ts));
-          if (typeof sg.sightings === "number")
-            bits.push(sg.sightings.toLocaleString() + " visit" +
-                      (sg.sightings === 1 ? "" : "s"));
-          if (typeof sg.days === "number" && sg.days > 0)
-            bits.push("on " + sg.days + " day" + (sg.days === 1 ? "" : "s"));
-          sect("sightings").innerHTML = "<b>Sightings</b><br>" +
-            esc(bits.join(" · ")) +
-            (sg.source ? '<br><span class="muted">source: ' +
-              esc(sg.source) + "</span>" : "");
-        } else sect("sightings").remove();
-      }
-      if (sect("squawk")) {
-        const changes = (d && Array.isArray(d.squawk_history))
-          ? d.squawk_history : [];
-        if (!changes.length) {
-          sect("squawk").innerHTML = "<b>Squawk history</b><br>" +
-            '<span class="muted">none recorded in own history</span>';
-        } else {
-          const shown = changes.slice(-12);
-          sect("squawk").innerHTML = "<b>Squawk history</b> " +
-            '<span class="muted">(own history)</span>' +
-            '<ul class="squawk-history">' + shown.map(c =>
-              "<li>" + esc(fmtDateTime(c.ts)) + " — " +
-              (EMERGENCY.has(String(c.squawk))
-                ? '<span class="emerg-text">' + esc(c.squawk) + "</span>"
-                : esc(c.squawk)) + "</li>").join("") + "</ul>" +
-            ((d.squawk_truncated || changes.length > shown.length)
-              ? '<span class="muted">earlier changes not shown</span>'
-              : "");
-        }
-      }
-    } catch (e) {
-      if (sect("sightings")) sect("sightings").remove();
-      if (sect("squawk")) sect("squawk").remove();
-    }
-  })();
-
-  /* Image fallback chain: Planespotters (cached) -> plane-alert
-     plane_images -> Wikipedia type/operator lead image. */
-  const showPlaneAlertImage = () => {
-    if (!(ac.pa && safeUrl(ac.pa.image) && sect("photo"))) return false;
-    sect("photo").innerHTML =
-      '<img src="' + esc(safeUrl(ac.pa.image)) +
-      '" alt="aircraft photo" loading="lazy">' +
-      '<br><span class="muted">Image via plane-alert-db ' +
-      "(experimental links; credit at source)</span>";
-    /* Experimental links rot: a dead image must advance the
-       fallback chain to Wikipedia, not sit broken in the panel. */
-    const img = sect("photo").querySelector("img");
-    if (img) img.addEventListener("error", async () => {
-      if (!sect("photo")) return;
-      sect("photo").innerHTML = "";
-      if (!(await showWikipediaImage()) && sect("photo"))
-        sect("photo").remove();
-    }, {once: true});
-    return true;
-  };
-  const showWikipediaImage = async () => {
-    if (!featureOn("wikipedia_image") || !sect("photo"))
-      return false;
-    try {
-      const q = new URLSearchParams({
-        registration: ac.r || "",
-        type_name: (ac.pa && ac.pa.type) || infoType || "",
-        type_code: ac.t || (ac.pa && ac.pa.icao_type) || "",
-        operator: (ac.pa && ac.pa.operator) || infoOperator || ""});
-      const data = await getJSON("/api/wikipedia-image?" + q.toString());
-      const img = safeUrl(data.image), article = safeUrl(data.article);
-      const file = safeUrl(data.file);
-      if (!img || !sect("photo")) return false;
-      sect("photo").innerHTML =
-        (article ? '<a href="' + esc(article) +
-          '" target="_blank" rel="noopener">' : "") +
-        '<img src="' + esc(img) +
-        '" alt="aircraft type image from Wikipedia" loading="lazy">' +
-        (article ? "</a>" : "") +
-        '<br><span class="muted">Type/operator image from Wikipedia' +
-        (data.title ? " (“" + esc(data.title) + "”)" : "") +
-        " — not this airframe" +
-        (file ? ' · <a href="' + esc(file) +
-          '" target="_blank" rel="noopener">image credit/licence</a>' : "") +
-        "</span>";
-      const wimg = sect("photo").querySelector("img");
-      if (wimg) wimg.addEventListener("error", () => {
-        if (sect("photo")) sect("photo").remove();
-      }, {once: true});
-      return true;
-    } catch (e) { return false; }
-  };
-  let shownImage = false;
-  if (featureOn("photo")) {
-    try {
-      const data = await getJSON("/api/photo/" + hex);
-      const ph = (data.photos || [])[0];
-      const thumb = ph && safeUrl(ph.thumbnail), link = ph && safeUrl(ph.link);
-      if (ph && thumb && sect("photo")) {
-        sect("photo").innerHTML =
-          (link ? '<a href="' + esc(link) + '" target="_blank" rel="noopener">' : "") +
-          '<img src="' + esc(thumb) + '" alt="aircraft photo">' + (link ? "</a>" : "") +
-          '<br><span class="muted">Photo: ' + esc(ph.photographer || "unknown") +
-          " / Planespotters</span>";
-        const pimg = sect("photo").querySelector("img");
-        if (pimg) pimg.addEventListener("error", async () => {
-          if (!sect("photo")) return;
-          sect("photo").innerHTML = "";
-          if (!showPlaneAlertImage() &&
-              !(await showWikipediaImage()) && sect("photo"))
-            sect("photo").remove();
-        }, {once: true});
-        shownImage = true;
-      }
-    } catch (e) { /* fall through to plane-alert / Wikipedia */ }
-  }
-  if (!shownImage) shownImage = showPlaneAlertImage();
-  if (!shownImage) shownImage = await showWikipediaImage();
-  if (!shownImage && sect("photo")) sect("photo").remove();
-
-  /* airframes messages */
-  if (featureOn("airframes")) {
-    try {
-      const url = "/api/airframes/" + hex + (flight ? "?callsign=" + encodeURIComponent(flight) : "");
-      const data = await getJSON(url);
-      const msgs = data.messages || [];
-      if (sect("airframes")) {
-        if (msgs.length) {
-          sect("airframes").innerHTML = "<b>Datalink (Airframes)</b>" +
-            '<div class="msgs">' + msgs.slice(0, 10).map(m =>
-              esc(fmtTime(m.ts)) + " " + esc(m.type || "") + " " + esc(m.text || "")
-            ).join("<br>") + "</div>";
-        } else {
-          sect("airframes").innerHTML = '<span class="muted">No datalink messages' +
-            (data.error ? " (" + esc(data.error) + ")" : "") + "</span>";
-        }
-      }
-    } catch (e) { if (sect("airframes")) sect("airframes").remove(); }
-  } else if (sect("airframes")) sect("airframes").remove();
 }
 function predictionText(ac) {
   if (typeof ac.gs !== "number" || typeof ac.track !== "number" ||

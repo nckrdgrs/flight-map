@@ -255,7 +255,9 @@ async function refreshIconCoverage() {
     mutedNote(ul, "unavailable — " + e.message);
   } finally { iconCoverageInFlight = false; }
 }
-function updatePlaneAlertList() {
+/* `listed`: the passing Plane-Alert aircraft, collected by
+   applyFilters in its pass; other callers leave it out. */
+function updatePlaneAlertList(listed) {
   const ul = $("planeAlertList");
   // Rebuilt on every aircraft poll via applyFilters: skip the
   // DOM churn (and click/scroll disruption) while its
@@ -263,11 +265,14 @@ function updatePlaneAlertList() {
   // refreshAnalysis.
   if (!ul || !sectionOpen("analysisSection") ||
       !sectionOpen("analysisPlaneAlert")) return;
-  const rows = [...entries.values()]
-    .filter(e => e.passes && e.ac.pa)
-    .map(e => ({ac: e.ac,
+  if (!listed) {
+    listed = [];
+    for (const e of entries.values()) if (e.passes && e.ac.pa) listed.push(e.ac);
+  }
+  const rows = listed
+    .map(ac => ({ac: ac,
                 nm: receiver ? haversineNm(receiver.lat, receiver.lon,
-                                           e.ac.lat, e.ac.lon) : null}))
+                                           ac.lat, ac.lon) : null}))
     .sort((a, b) => (a.nm == null ? 1e9 : a.nm) -
                     (b.nm == null ? 1e9 : b.nm));
   const top = ul.scrollTop;
