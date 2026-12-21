@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>AutoGyro MT-03 (MT) top-down silhouette</title>
+  <g fill="currentColor" stroke="none">
+    <path d="M252.0,229.3 L36.0,215.3 L30.0,223.3 L260.0,235.3 Z"/>
+    <path d="M260.0,229.3 L476.0,215.3 L482.0,223.3 L252.0,235.3 Z"/>
+    <path d="M256.0,122.4 L272.0,175.9 L265.6,362.9 L281.6,389.6 L230.4,389.6 L246.4,362.9 L240.0,175.9 Z"/>
+    <path d="M213.3,261.3 L298.7,261.3 L298.7,268.3 L213.3,268.3 Z"/>
+  </g>
+</svg>

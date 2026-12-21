@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>AutoGyro Cavalon (CLON) top-down silhouette</title>
+  <g fill="currentColor" stroke="none">
+    <path d="M252.0,231.4 L36.0,217.4 L30.0,225.4 L260.0,237.4 Z"/>
+    <path d="M260.0,231.4 L476.0,217.4 L482.0,225.4 L252.0,237.4 Z"/>
+    <path d="M256.0,132.9 L272.0,182.1 L265.6,354.5 L281.6,379.1 L230.4,379.1 L246.4,354.5 L240.0,182.1 Z"/>
+    <path d="M216.6,260.9 L295.4,260.9 L295.4,267.9 L216.6,267.9 Z"/>
+  </g>
+</svg>

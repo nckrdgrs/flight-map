@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>McCulloch (MM22) top-down silhouette</title>
+  <g fill="currentColor" stroke="none">
+    <path d="M252.0,232.7 L36.0,218.7 L30.0,226.7 L260.0,238.7 Z"/>
+    <path d="M260.0,232.7 L476.0,218.7 L482.0,226.7 L252.0,238.7 Z"/>
+    <path d="M256.0,139.5 L272.0,186.1 L265.6,349.2 L281.6,372.5 L230.4,372.5 L246.4,349.2 L240.0,186.1 Z"/>
+    <path d="M218.7,260.7 L293.3,260.7 L293.3,267.7 L218.7,267.7 Z"/>
+  </g>
+</svg>
