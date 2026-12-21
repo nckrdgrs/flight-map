@@ -83,9 +83,9 @@ async function saveFence() {
   $("gfSave").disabled = true;
   try {
     if (fenceEditorId === null)
-      await apiJSON("POST", "/api/geofences", body);
+      await api("POST", "/api/geofences", body);
     else
-      await apiJSON("PUT",
+      await api("PUT",
         "/api/geofences/" + encodeURIComponent(fenceEditorId), body);
     closeFenceEditor();
     await refreshGeofences();
@@ -104,7 +104,7 @@ async function deleteFence() {
   fenceBusy = true;
   $("gfDelete").disabled = true;
   try {
-    await apiJSON("DELETE",
+    await api("DELETE",
       "/api/geofences/" + encodeURIComponent(fenceEditorId));
     closeFenceEditor();
     await refreshGeofences();

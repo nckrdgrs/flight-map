@@ -44,10 +44,6 @@ const AIRPORT_COLORS = {large_airport: "#90caf9", medium_airport: "#a5d6a7",
   small_airport: "#ce93d8", heliport: "#ffcc80", seaplane_base: "#ffcc80"};
 const AIRPORT_OPACITY = 0.4;
 const airportSvg = {};   // "airport" | "heliport" -> svg text
-for (const name of ["airport", "heliport"])
-  fetch("/" + name + ".svg").then(r => r.ok ? r.text() : null)
-    .then(t => { if (t) { airportSvg[name] = t; airportCanvas.redraw(); } })
-    .catch(() => {});
 let airportItems = [];
 function drawAirportCanvas(ctx, b, dpr) {
   const proj = makeProjector();
@@ -125,20 +121,27 @@ async function refreshAirports() {
     airportCanvas.redraw();
   } catch (e) { /* keep old layer on error */ }
 }
-$("lAirports").addEventListener("change", () => {
-  if ($("lAirports").checked) refreshAirports();
-  else { airportsSeq++; clearAirports(); }
-});
-for (const id of AIRPORT_TYPE_BOXES)
-  $(id).addEventListener("change", () => {
+/* Airport icons, the airport layer toggle and type boxes. */
+function setupAirports() {
+  for (const name of ["airport", "heliport"])
+    api("GET", "/" + name + ".svg", undefined, {text: true})
+      .then(t => { if (t) { airportSvg[name] = t; airportCanvas.redraw(); } })
+      .catch(() => {});
+  $("lAirports").addEventListener("change", () => {
     if ($("lAirports").checked) refreshAirports();
     else { airportsSeq++; clearAirports(); }
   });
-$("airportTypesAll").addEventListener("click", () => {
-  for (const id of AIRPORT_TYPE_BOXES) $(id).checked = true;
-  saveState(); refreshAirports();
-});
-$("airportTypesNone").addEventListener("click", () => {
-  for (const id of AIRPORT_TYPE_BOXES) $(id).checked = false;
-  saveState(); refreshAirports();
-});
+  for (const id of AIRPORT_TYPE_BOXES)
+    $(id).addEventListener("change", () => {
+      if ($("lAirports").checked) refreshAirports();
+      else { airportsSeq++; clearAirports(); }
+    });
+  $("airportTypesAll").addEventListener("click", () => {
+    for (const id of AIRPORT_TYPE_BOXES) $(id).checked = true;
+    saveState(); refreshAirports();
+  });
+  $("airportTypesNone").addEventListener("click", () => {
+    for (const id of AIRPORT_TYPE_BOXES) $(id).checked = false;
+    saveState(); refreshAirports();
+  });
+}

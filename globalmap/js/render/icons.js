@@ -1,8 +1,5 @@
 "use strict";
 
-
-
-
 /* Custom icons by aircraft type: builtin SVGs in globalmap/icons/,
    user overrides in data/globalmap/icons/ (served at /icons/<name>.svg).
    Silhouettes use fill="currentColor"; the marker wrapper sets CSS
@@ -75,8 +72,7 @@ function scheduleIconRefresh() {
 function ensureIcon(name) {
   if (iconSvgCache.has(name) || iconPending.has(name)) return;
   iconPending.add(name);
-  fetch("/icons/" + encodeURIComponent(name) + ".svg")
-    .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.text(); })
+  api("GET", "/icons/" + encodeURIComponent(name) + ".svg", undefined, {text: true})
     .then(text => {
       iconSvgCache.set(name, sanitizeSvg(text));
       scheduleIconRefresh();
@@ -266,8 +262,3 @@ function refreshIcons() {
   }
   aircraftCanvas.redraw();
 }
-/* Age buckets cross thresholds between polls (and if the merger
-   goes unreachable no poll lands at all): re-check icons on a
-   slow tick so desaturation stays honest. Key comparison makes
-   this a no-op for unchanged markers. */
-pollEvery(() => { if (!playback.active) refreshIcons(); }, 15000);

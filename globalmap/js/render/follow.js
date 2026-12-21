@@ -163,59 +163,7 @@ function exitFollow() {
   scheduleUrlUpdate();
   scheduleMarkerLayout(true);
 }
-$("stopFollow").addEventListener("click", () => setFollow(null));
-/* Manual pan/zoom exits follow, with the follow bar + detail
-   button clearing immediately (syncFollowUI). movestart covers
-   drag and keyboard pan; zoomstart covers wheel/pinch/buttons/
-   double-click/box zoom. Our own moves are inside the
-   programmatic window and ignored.
-   Follow's own centering (animate() panBy) fires movestart too and
-   is not a manual move: without the followCenteringMove check,
-   follow ended the first time the aircraft drifted 2 px off
-   centre. */
-map.on("dragstart", exitFollow);
-map.on("movestart", () => {
-  if (followHex && !followCenteringMove &&
-      Date.now() > followProgrammaticUntil) exitFollow();
-});
-map.on("zoomstart", () => {
-  if (followHex && !followCenteringMove &&
-      Date.now() > followProgrammaticUntil) exitFollow();
-});
-/* A resize-extended window (syncRightDock / window resize) has no
-   programmaticMove listener to close it: the resize's own
-   moveend/zoomend ends it, so the next manual zoom/pan exits
-   follow instead of waiting out the extension. Programmatic
-   moves set suppressMove and close their own window above;
-   follow centering is suppressed too and must not close it. */
-map.on("zoomend", () => {
-  if (!suppressMove) followProgrammaticUntil = 0;
-});
-map.on("moveend", () => {
-  if (!suppressMove) followProgrammaticUntil = 0;
-});
 let wasMobileSheet = window.innerWidth <= 700;
-window.addEventListener("resize", () => {
-  /* A resize recentres the map; that is not a manual pan. */
-  followProgrammaticUntil = Date.now() + 350;
-  const nowMobile = window.innerWidth <= 700;
-  if (nowMobile && !wasMobileSheet) {
-    /* Rotating/resizing into phone width: desktop panels that
-       coexisted would stack as bottom sheets; keep one. */
-    const keep = $("detailPanel").classList.contains("open")
-      ? "detail"
-      : $("filtersPanel").classList.contains("open") ? "filters"
-      : $("layersPanel").classList.contains("open") ? "layers"
-      : !$("panel").classList.contains("collapsed") ? "panel"
-      : "info";
-    closeMobileSheets(keep);
-  }
-  wasMobileSheet = nowMobile;
-});
-$("lFollowFrameTrail").addEventListener("change", () => {
-  if (followHex && followFrameOn()) frameFollowTrail();
-  else { followFramePending = false; followFrameExtent = null; }
-});
 
 /* Live data age for an entry: server age at poll time plus the
    time since that poll landed, so the detail panel keeps ageing
@@ -232,4 +180,59 @@ function ageText(ageS) {
   if (staleBucket(ageS) >= 2)
     txt += " — position extrapolated, low confidence";
   return txt;
+}
+/* Follow mode: stop button, manual-move exit, resize handling. */
+function setupFollow() {
+  $("stopFollow").addEventListener("click", () => setFollow(null));
+  /* Manual pan/zoom exits follow, with the follow bar + detail
+     button clearing immediately (syncFollowUI). movestart covers
+     drag and keyboard pan; zoomstart covers wheel/pinch/buttons/
+     double-click/box zoom. Our own moves are inside the
+     programmatic window and ignored.
+     Follow's own centering (animate() panBy) fires movestart too and
+     is not a manual move: without the followCenteringMove check,
+     follow ended the first time the aircraft drifted 2 px off
+     centre. */
+  map.on("dragstart", exitFollow);
+  map.on("movestart", () => {
+    if (followHex && !followCenteringMove &&
+        Date.now() > followProgrammaticUntil) exitFollow();
+  });
+  map.on("zoomstart", () => {
+    if (followHex && !followCenteringMove &&
+        Date.now() > followProgrammaticUntil) exitFollow();
+  });
+  /* A resize-extended window (syncRightDock / window resize) has no
+     programmaticMove listener to close it: the resize's own
+     moveend/zoomend ends it, so the next manual zoom/pan exits
+     follow instead of waiting out the extension. Programmatic
+     moves set suppressMove and close their own window above;
+     follow centering is suppressed too and must not close it. */
+  map.on("zoomend", () => {
+    if (!suppressMove) followProgrammaticUntil = 0;
+  });
+  map.on("moveend", () => {
+    if (!suppressMove) followProgrammaticUntil = 0;
+  });
+  window.addEventListener("resize", () => {
+    /* A resize recentres the map; that is not a manual pan. */
+    followProgrammaticUntil = Date.now() + 350;
+    const nowMobile = window.innerWidth <= 700;
+    if (nowMobile && !wasMobileSheet) {
+      /* Rotating/resizing into phone width: desktop panels that
+         coexisted would stack as bottom sheets; keep one. */
+      const keep = $("detailPanel").classList.contains("open")
+        ? "detail"
+        : $("filtersPanel").classList.contains("open") ? "filters"
+        : $("layersPanel").classList.contains("open") ? "layers"
+        : !$("panel").classList.contains("collapsed") ? "panel"
+        : "info";
+      closeMobileSheets(keep);
+    }
+    wasMobileSheet = nowMobile;
+  });
+  $("lFollowFrameTrail").addEventListener("change", () => {
+    if (followHex && followFrameOn()) frameFollowTrail();
+    else { followFramePending = false; followFrameExtent = null; }
+  });
 }

@@ -12,8 +12,6 @@
    persisted as settings.wheelZoomPx). */
 const map = L.map("map", {zoomControl: false, zoomSnap: 0.25,
   zoomDelta: 0.5, wheelPxPerZoomLevel: 120}).setView([30, 0], 3);
-L.control.zoom({position: "bottomleft"}).addTo(map);
-L.control.scale({position: "bottomleft"}).addTo(map);
 const FLIGHT_ATTRIBUTION =
   "Flight data: local receiver, adsb.fi, " +
   "FlyItalyADSB (flyitalyadsb.com), CC BY-SA 4.0 · " +
@@ -57,4 +55,9 @@ function setBasemap(name) {
   baseLayer = L.tileLayer(url, def.options).addTo(map);
   baseLayer.bringToBack();
 }
-setBasemap("osm");
+/* Map controls and the default basemap. */
+function setupMap() {
+  L.control.zoom({position: "bottomleft"}).addTo(map);
+  L.control.scale({position: "bottomleft"}).addTo(map);
+  setBasemap("osm");
+}

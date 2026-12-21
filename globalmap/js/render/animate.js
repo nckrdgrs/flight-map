@@ -131,4 +131,3 @@ function animate(ts) {
     }
   }
 }
-requestAnimationFrame(animate);

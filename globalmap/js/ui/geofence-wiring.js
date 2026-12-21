@@ -73,12 +73,4 @@ function wireGeofenceEvents() {
   if (stSect) stSect.addEventListener("toggle", () => {
     if (stSect.open) refreshStorage();
   });
-  /* auto-refresh the log only while it is actually on screen */
-  pollEvery(() => {
-    if (sectionOpen("eventsSection") &&
-        !$("infoPanel").classList.contains("collapsed") &&
-        featureOn("events"))
-      refreshEvents();
-  }, 15000);
-  pollEvery(() => { if (featureOn("storage")) refreshStorage(); }, 60000);
 }

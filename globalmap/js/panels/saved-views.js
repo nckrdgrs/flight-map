@@ -50,8 +50,7 @@ function applyStateObject(state, opts) {
       ? state.controls : {};
     if (typeof controls.fWatchlistList === "string") {
       savedWatchlistFilter = controls.fWatchlistList;
-      if (typeof renderWatchlistFilterOptions === "function")
-        renderWatchlistFilterOptions();
+      renderWatchlistFilterOptions();
     }
     for (const id of CONTROL_IDS) {
       if (!(id in controls)) continue;

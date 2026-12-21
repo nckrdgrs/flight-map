@@ -278,8 +278,8 @@ console.log("ok");
         self.assertIn("ok", out.stdout)
 
     def test_watchapi_seq_claimed_at_issue(self):
-        self.assertIn("const seq = ++watchlistSeq;\n  const r ="
-                      " await fetch", HTML)
+        self.assertIn("const seq = ++watchlistSeq;\n  const data ="
+                      " await api(method, url, body);", HTML)
 
 
 class AuditFixesTest(unittest.TestCase):
@@ -501,16 +501,16 @@ assert(!suppressMove && followProgrammaticUntil === 0,
         # of drift.
         for ev in ("movestart", "zoomstart"):
             self.assertIn('map.on("%s", () => {\n'
-                          '  if (followHex && !followCenteringMove &&\n'
-                          '      Date.now() > followProgrammaticUntil) '
+                          '    if (followHex && !followCenteringMove &&\n'
+                          '        Date.now() > followProgrammaticUntil) '
                           'exitFollow();' % ev, HTML, ev)
 
     def test_resize_window_closes_on_moveend(self):  # 19
         self.assertIn('map.on("moveend", () => {\n'
-                      '  if (!suppressMove) followProgrammaticUntil = 0;',
+                      '    if (!suppressMove) followProgrammaticUntil = 0;',
                       HTML)
         self.assertIn('map.on("zoomend", () => {\n'
-                      '  if (!suppressMove) followProgrammaticUntil = 0;',
+                      '    if (!suppressMove) followProgrammaticUntil = 0;',
                       HTML)
 
 
@@ -942,7 +942,7 @@ assert(run(45, 0, 90, 480, 8).marks.length === 3, "labels >=280px");
         # animate() redraws throttled so the apex follows the
         # extrapolated marker between 5 s polls.
         self.assertIn('playback.active = $("pbToggle").checked;\n'
-                      '  drawPrediction();', HTML)
+                      '    drawPrediction();', HTML)
         self.assertIn("now - lastPredictionDraw >= 500", HTML)
         self.assertIn("lastPredictionPos", HTML)
 

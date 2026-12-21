@@ -340,35 +340,9 @@ function restoreState() {
     suppressMove = false;
   }
 }
-
-/* Airports get their own pane below Leaflet's overlay pane (400,
-   trails/vectors) and marker pane (600, aircraft/labels), so
-   airport/heliport icons always render under aircraft. Tooltip
-   (650) and popup (700) panes stay above, and marker icons keep
-   pointer events, so hover/click still work. */
-map.createPane("airports");
-map.getPane("airports").style.zIndex = 350;
-/* Canvas line layers (all-aircraft trails, corridors, the selected
-   trail's coloured segments) share a pane that ignores the mouse:
-   a Leaflet canvas takes every mouse event over the whole map, so
-   stacked canvases blocked each other (trails on top of METAR
-   killed METAR hover/click, depending on which was enabled first).
-   Corridor tooltips go through installCanvasHits; the selected
-   trail keeps its invisible SVG hover line (SVG always stacks above
-   canvas). Below the overlay pane (400: geofences, cone), as SVG
-   sat above canvas before. */
-map.createPane("trails");
-map.getPane("trails").style.zIndex = 390;
-map.getPane("trails").style.pointerEvents = "none";
 const corridorRenderer = L.canvas({pane: "trails", padding: 0.3});
 const trailRenderer = L.canvas({pane: "trails", padding: 0.3});
 const selectedTrailRenderer = L.canvas({pane: "trails", padding: 0.3});
-/* Aircraft canvas between the overlays (400) and the DOM markers
-   still in the marker pane (600: receiver, geofence vertices, cone
-   time labels): in the marker pane itself, Leaflet's per-marker
-   z-index (= screen y) let markers near the top sink under it. */
-map.createPane("aircraft");
-map.getPane("aircraft").style.zIndex = 550;
 const terminatorLayer = L.layerGroup().addTo(map);
 const ringLayer = L.layerGroup().addTo(map);
 const trailLayer = L.layerGroup().addTo(map);
@@ -379,3 +353,31 @@ const predictionLayer = L.layerGroup().addTo(map);
 const geofenceLayer = L.layerGroup().addTo(map);
 const drawLayer = L.layerGroup().addTo(map);
 const eventLayer = L.layerGroup().addTo(map);
+/* Map panes (stacking order of the canvas and overlay layers). */
+function setupPanes() {
+  /* Airports get their own pane below Leaflet's overlay pane (400,
+     trails/vectors) and marker pane (600, aircraft/labels), so
+     airport/heliport icons always render under aircraft. Tooltip
+     (650) and popup (700) panes stay above, and marker icons keep
+     pointer events, so hover/click still work. */
+  map.createPane("airports");
+  map.getPane("airports").style.zIndex = 350;
+  /* Canvas line layers (all-aircraft trails, corridors, the selected
+     trail's coloured segments) share a pane that ignores the mouse:
+     a Leaflet canvas takes every mouse event over the whole map, so
+     stacked canvases blocked each other (trails on top of METAR
+     killed METAR hover/click, depending on which was enabled first).
+     Corridor tooltips go through installCanvasHits; the selected
+     trail keeps its invisible SVG hover line (SVG always stacks above
+     canvas). Below the overlay pane (400: geofences, cone), as SVG
+     sat above canvas before. */
+  map.createPane("trails");
+  map.getPane("trails").style.zIndex = 390;
+  map.getPane("trails").style.pointerEvents = "none";
+  /* Aircraft canvas between the overlays (400) and the DOM markers
+     still in the marker pane (600: receiver, geofence vertices, cone
+     time labels): in the marker pane itself, Leaflet's per-marker
+     z-index (= screen y) let markers near the top sink under it. */
+  map.createPane("aircraft");
+  map.getPane("aircraft").style.zIndex = 550;
+}

@@ -135,19 +135,6 @@ function updateDetailProfileFromTrail(points) {
        if current. A history-sourced profile stays as fallback. */
     setProfilePoints([], "trail");
 }
-document.addEventListener("flightmap:trail-scrub", ev => {
-  /* Map trail hover -> profile cursor. Our own profile-driven
-     scrub already set the cursor; re-setting by timestamp is
-     idempotent and keeps slider/readout honest. */
-  const dp = detailProfile;
-  if (!dp || profileSyncing || !dp.canvas.isConnected) return;
-  const d = ev && ev.detail;
-  if (!d || (d.hex && d.hex !== dp.hex)) return;
-  if (d.index < 0 || !d.point) { setProfileCursor(-1, "map"); return; }
-  const idx = (dp.source === "trail")
-    ? d.index : nearestIndexByTs(dp.points, d.point.ts);
-  setProfileCursor(idx, "map");
-});
 async function fillProfile(ac, root) {
   const sect = root.querySelector('[data-sect="profile"]');
   if (!sect) return;
@@ -204,4 +191,20 @@ async function fillProfile(ac, root) {
   if (detailProfile !== dp || !canvas.isConnected) return;
   if (dp.source === "trail" && dp.points.length >= 2) return;
   setProfilePoints(points, "history");
+}
+/* Map trail hover moves the profile cursor. */
+function setupProfile() {
+  document.addEventListener("flightmap:trail-scrub", ev => {
+    /* Map trail hover -> profile cursor. Our own profile-driven
+       scrub already set the cursor; re-setting by timestamp is
+       idempotent and keeps slider/readout honest. */
+    const dp = detailProfile;
+    if (!dp || profileSyncing || !dp.canvas.isConnected) return;
+    const d = ev && ev.detail;
+    if (!d || (d.hex && d.hex !== dp.hex)) return;
+    if (d.index < 0 || !d.point) { setProfileCursor(-1, "map"); return; }
+    const idx = (dp.source === "trail")
+      ? d.index : nearestIndexByTs(dp.points, d.point.ts);
+    setProfileCursor(idx, "map");
+  });
 }

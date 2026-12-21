@@ -557,7 +557,7 @@ class FrontendTests(unittest.TestCase):
         self.assertIn("OurAirports (public domain)", html)
         # canvas-drawn airport/heliport glyphs from the served SVGs
         self.assertIn('for (const name of ["airport", "heliport"])', html)
-        self.assertIn('fetch("/" + name + ".svg")', html)
+        self.assertIn('api("GET", "/" + name + ".svg", undefined, {text: true})', html)
         self.assertIn('ap.type === "heliport" ? "heliport" : "airport"',
                       html)
 

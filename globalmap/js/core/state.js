@@ -14,5 +14,5 @@ let iconManifest = null;             // /api/icons: types/prefixes/custom
 const iconSvgCache = new Map();      // icon name -> svg text (or null)
 const iconPending = new Set();       // names being fetched
 let suppressMove = false;
-let playback = {active: false, playing: false, from: 0, to: 0, byHex: new Map(), timer: null, bucketWidth: null, sampled: false};
+let playback = {active: false, playing: false, from: 0, to: 0, byHex: new Map(), bucketWidth: null, sampled: false};
 let interestingHexes = new Set(), rareHexes = new Set();

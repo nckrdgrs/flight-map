@@ -17,17 +17,6 @@ function onlyPaCategory(cat, cats) {
 
 /* source filter checkboxes */
 const sourceBoxes = Object.create(null);
-for (const s of SOURCES) {
-  const lab = document.createElement("label");
-  lab.className = "inline";
-  const cb = document.createElement("input");
-  cb.type = "checkbox"; cb.checked = true; cb.dataset.source = s;
-  lab.appendChild(cb);
-  lab.appendChild(document.createTextNode(" " + s));
-  $("sourceFilters").appendChild(lab);
-  sourceBoxes[s] = cb;
-  cb.addEventListener("change", applyFilters);
-}
 
 /* Null-prototype: category/source names come from upstream or
    share links, and a "__proto__"/"constructor" key must be a
@@ -339,63 +328,76 @@ function applyFilters() {
    "input", which ran the full pass twice per click). Text and
    number fields: "input", debounced, so typing runs it once. */
 let filterTypingTimer = null;
-Object.keys(FILTER_DEFAULTS).forEach(id => {
-  const el = $(id);
-  if (el.type === "checkbox" || el.tagName === "SELECT") {
-    el.addEventListener("change", () => {
-      applyFilters();
-      if (id === "fInteresting" || id === "fRare") refreshMarkerSets(true);
-    });
-  } else {
-    el.addEventListener("input", () => {
-      clearTimeout(filterTypingTimer);
-      filterTypingTimer = setTimeout(applyFilters, 200);
-    });
+/* Filter menu: source and class boxes, filter controls, marker-option toggles. */
+function setupFilters() {
+  for (const s of SOURCES) {
+    const lab = document.createElement("label");
+    lab.className = "inline";
+    const cb = document.createElement("input");
+    cb.type = "checkbox"; cb.checked = true; cb.dataset.source = s;
+    lab.appendChild(cb);
+    lab.appendChild(document.createTextNode(" " + s));
+    $("sourceFilters").appendChild(lab);
+    sourceBoxes[s] = cb;
+    cb.addEventListener("change", applyFilters);
   }
-});
-$("clearFilters").addEventListener("click", clearFilters);
-buildClassFilters();
-$("classAll").addEventListener("click", () => {
-  classOff = new Set(); paOff = new Set(); onlyFlags = new Set();
-  syncClassFilterUI(); applyFilters(); saveState();
-});
-$("classNone").addEventListener("click", () => {
-  onlyFlags = new Set();
-  classOff = new Set(CLASS_IDS);
-  paOff = new Set(Object.keys(paCategories));
-  syncClassFilterUI(); applyFilters(); saveState();
-});
-$("paCatAll").addEventListener("click", () => {
-  paOff = new Set(); onlyFlags = new Set();
-  syncClassFilterUI(); applyFilters(); saveState();
-});
-$("paCatNone").addEventListener("click", () => {
-  onlyFlags = new Set();
-  paOff = new Set(Object.keys(paCategories));
-  syncClassFilterUI(); applyFilters(); saveState();
-});
-$("paCatsDetails").addEventListener("toggle", saveState);
-["lLabels", "lLabelMode", "lLabelZoom", "lColorMode",
- "lPlaneAlertBadges", "lWatchlistRing"].forEach(id =>
-  $(id).addEventListener("change", () => {
+  Object.keys(FILTER_DEFAULTS).forEach(id => {
+    const el = $(id);
+    if (el.type === "checkbox" || el.tagName === "SELECT") {
+      el.addEventListener("change", () => {
+        applyFilters();
+        if (id === "fInteresting" || id === "fRare") refreshMarkerSets(true);
+      });
+    } else {
+      el.addEventListener("input", () => {
+        clearTimeout(filterTypingTimer);
+        filterTypingTimer = setTimeout(applyFilters, 200);
+      });
+    }
+  });
+  $("clearFilters").addEventListener("click", clearFilters);
+  buildClassFilters();
+  $("classAll").addEventListener("click", () => {
+    classOff = new Set(); paOff = new Set(); onlyFlags = new Set();
+    syncClassFilterUI(); applyFilters(); saveState();
+  });
+  $("classNone").addEventListener("click", () => {
+    onlyFlags = new Set();
+    classOff = new Set(CLASS_IDS);
+    paOff = new Set(Object.keys(paCategories));
+    syncClassFilterUI(); applyFilters(); saveState();
+  });
+  $("paCatAll").addEventListener("click", () => {
+    paOff = new Set(); onlyFlags = new Set();
+    syncClassFilterUI(); applyFilters(); saveState();
+  });
+  $("paCatNone").addEventListener("click", () => {
+    onlyFlags = new Set();
+    paOff = new Set(Object.keys(paCategories));
+    syncClassFilterUI(); applyFilters(); saveState();
+  });
+  $("paCatsDetails").addEventListener("toggle", saveState);
+  ["lLabels", "lLabelMode", "lLabelZoom", "lColorMode",
+   "lPlaneAlertBadges", "lWatchlistRing"].forEach(id =>
+    $(id).addEventListener("change", () => {
+      refreshIcons(); if (playback.active) renderPlayback();
+    }));
+  ["lInterestingMarkers", "lRareMarkers"].forEach(id =>
+    $(id).addEventListener("change", () => {
+      refreshIcons(); refreshMarkerSets(true);
+    }));
+  ["lStaleFade"].forEach(id => $(id).addEventListener("change", () => {
     refreshIcons(); if (playback.active) renderPlayback();
   }));
-["lInterestingMarkers", "lRareMarkers"].forEach(id =>
-  $(id).addEventListener("change", () => {
-    refreshIcons(); refreshMarkerSets(true);
-  }));
-pollEvery(() => refreshMarkerSets(false), 60000);
-["lStaleFade"].forEach(id => $(id).addEventListener("change", () => {
-  refreshIcons(); if (playback.active) renderPlayback();
-}));
-["lLabelDeclutter", "lCluster"].forEach(id =>
-  $(id).addEventListener("change", () => {
+  ["lLabelDeclutter", "lCluster"].forEach(id =>
+    $(id).addEventListener("change", () => {
+      refreshMarkerLayout();
+      if (playback.active) renderPlayback();
+    }));
+  map.on("zoomend", () => {
     refreshMarkerLayout();
+    drawPrediction();   // cone-time text visibility is zoom-dependent
     if (playback.active) renderPlayback();
-  }));
-map.on("zoomend", () => {
-  refreshMarkerLayout();
-  drawPrediction();   // cone-time text visibility is zoom-dependent
-  if (playback.active) renderPlayback();
-});
-map.on("moveend", () => scheduleMarkerLayout());
+  });
+  map.on("moveend", () => scheduleMarkerLayout());
+}

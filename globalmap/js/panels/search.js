@@ -72,8 +72,7 @@ function gotoSearchHitInner(ac) {
   if (typeof ac.lat === "number" && typeof ac.lon === "number")
     map.setView([ac.lat, ac.lon], Math.max(map.getZoom(), 10));
   setFollow(ac.hex);
-  if (typeof setPendingSelected === "function")
-    setPendingSelected(ac.hex);
+  setPendingSelected(ac.hex);
   openAircraftDetail(ac);
 }
 async function doSearch() {
@@ -126,8 +125,6 @@ async function doSearch() {
     }
   }
 }
-$("searchBtn").addEventListener("click", doSearch);
-$("searchBox").addEventListener("keydown", ev => { if (ev.key === "Enter") doSearch(); });
 
 function updateNearest() {
   const ul = $("nearestList");
@@ -149,4 +146,9 @@ function updateNearest() {
     ul.appendChild(li);
   }
   if (top) ul.scrollTop = top;
+}
+/* Search box and button. */
+function setupSearch() {
+  $("searchBtn").addEventListener("click", doSearch);
+  $("searchBox").addEventListener("keydown", ev => { if (ev.key === "Enter") doSearch(); });
 }
