@@ -252,12 +252,12 @@ the full suite plus the browser smoke test before each merge.
 
 ### Phase 1: fixes (`fix/webui-polling-and-caching`)
 
-- [ ] F1: pause all polling while `document.hidden`; refresh once when the tab becomes visible.
-- [ ] F2: chain the aircraft poll (next one starts when the current finishes); abort the in-flight request on map move.
-- [ ] F3: bind checkboxes and selects to `change` only; debounce text/number filters (about 200 ms).
-- [ ] F4: remove the duplicate 5 s `refreshDetailLive` interval.
-- [ ] F5: ETag + 304 for `/js/*` and `/style.css`; `protocol_version = "HTTP/1.1"`. Add a backend test for the 304.
-- [ ] F7: `aria-label` on the 7 unlabelled inputs.
+- [x] F1: pause all polling while `document.hidden`; refresh once when the tab becomes visible.
+- [x] F2: chain the aircraft poll (next one starts when the current finishes); abort the in-flight request on map move.
+- [x] F3: bind checkboxes and selects to `change` only; debounce text/number filters (about 200 ms).
+- [x] F4: remove the duplicate 5 s `refreshDetailLive` interval.
+- [x] F5: ETag + 304 for `/js/*` and `/style.css`; `protocol_version = "HTTP/1.1"`. Add a backend test for the 304.
+- [x] F7: `aria-label` on the 7 unlabelled inputs.
 - Done when: a hidden tab makes no requests (smoke test), a reload transfers 0 script bytes (304s), and one checkbox click runs one `applyFilters`.
 
 ### Phase 2: self-host Leaflet (`chore/vendor-leaflet`)

@@ -215,7 +215,7 @@ class E2ESmokeTest(unittest.TestCase):
                          "\n".join(failures) + "\n\nfull output:\n" +
                          out[-4000:])
         self.assertGreaterEqual(
-            sum(l.startswith("PASS") for l in out.splitlines()), 11, out)
+            sum(l.startswith("PASS") for l in out.splitlines()), 13, out)
 
 
 if __name__ == "__main__":

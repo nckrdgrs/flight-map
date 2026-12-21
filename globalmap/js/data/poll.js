@@ -7,14 +7,24 @@ function bboxParam() {
           Math.min(90, b.getNorth()), b.getEast()]
     .map(v => v.toFixed(5)).join(",");
 }
-let aircraftSeq = 0;
+/* Chained, not setInterval: the next poll is scheduled 5 s after
+   this one finishes, so a slow world-wide response never stacks
+   requests. A new call (map move, tab shown, playback exit) aborts
+   the one in flight. The chain stops while the tab is hidden or
+   playback runs; showing the tab or leaving playback restarts it. */
+const AIRCRAFT_POLL_MS = 5000;
+let aircraftSeq = 0, aircraftCtl = null, aircraftTimer = null;
 async function refreshAircraft() {
-  if (playback.active) return;
+  clearTimeout(aircraftTimer); aircraftTimer = null;
+  if (aircraftCtl) { aircraftCtl.abort(); aircraftCtl = null; }
   const seq = ++aircraftSeq;
+  if (playback.active || document.hidden) return;
+  const ctl = aircraftCtl = new AbortController();
   try {
     /* 20000 = the server's cap: with the canvas renderer the whole
        world (~10-15k aircraft) fits, so nothing is dropped. */
-    const data = await getJSON("/api/aircraft?bbox=" + bboxParam() + "&limit=20000");
+    const data = await getJSON("/api/aircraft?bbox=" + bboxParam() + "&limit=20000",
+                               ctl.signal);
     if (seq !== aircraftSeq) return;  // stale bbox response
     const seen = new Set();
     const now = Date.now();
@@ -64,5 +74,13 @@ async function refreshAircraft() {
   } catch (err) {
     if (seq === aircraftSeq)
       setStatus("merger unreachable: " + err.message);
+  } finally {
+    if (seq === aircraftSeq) {
+      aircraftCtl = null;
+      aircraftTimer = setTimeout(refreshAircraft, AIRCRAFT_POLL_MS);
+    }
   }
 }
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refreshAircraft();
+});

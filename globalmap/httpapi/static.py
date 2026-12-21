@@ -1,5 +1,6 @@
 """Index page, stylesheet and icons (bundled/custom aircraft
 SVGs, the airport/heliport glyphs, the /api/icons manifest)."""
+import hashlib
 import logging
 import re
 import urllib.error
@@ -87,34 +88,52 @@ class StaticRoutes:
     (handlers take (self, path, qs) for GET/DELETE and
     (self, path, body) for POST/PUT; see Handler.dispatch)."""
 
+    def send_revalidated(self, body, content_type):
+        """Send a script or the stylesheet with no-cache plus an
+        ETag (content hash), answering 304 Not Modified when the
+        browser's copy matches. no-cache: index.html is served
+        uncached, so a rebuild's new HTML must never pair with stale
+        scripts or CSS; the ETag makes that revalidation free when
+        nothing changed. Weak (W/) because send_body may gzip: the
+        two encodings carry the same content."""
+        etag = 'W/"%s"' % hashlib.sha256(body).hexdigest()[:32]
+        headers = {"Cache-Control": "no-cache", "ETag": etag}
+        sent = [t.strip() for t in
+                (self.headers.get("If-None-Match") or "").split(",")]
+        if etag in sent or "*" in sent:
+            try:
+                self.send_response(304)
+                self.send_header("Vary", "Accept-Encoding")
+                for key, value in headers.items():
+                    self.send_header(key, value)
+                self.end_headers()
+            except (BrokenPipeError, ConnectionResetError,
+                    ConnectionAbortedError):
+                self.close_connection = True
+            return
+        self.send_body(body, content_type, 200, headers)
+
     def get_index(self, path, qs):
         # GET / or /index.html
         self.send_body(INDEX.read_bytes(), "text/html; charset=utf-8")
 
     def get_style_css(self, path, qs):
         # GET /style.css
-        # no-cache: index.html is served uncached, so a
-        # rebuild's new HTML must not pair with up to an
-        # hour of stale CSS from the same URL.
-        self.send_body(STYLE.read_bytes(),
-                       "text/css; charset=utf-8", 200,
-                       {"Cache-Control": "no-cache"})
+        self.send_revalidated(STYLE.read_bytes(), "text/css; charset=utf-8")
 
     def get_script(self, path, qs):
         # GET /js/<dirs>/<name>.js
         # Strict name pattern, then the resolved file must sit inside
-        # js/ (no ../ escapes). no-cache for the same reason as the
-        # stylesheet: a rebuild's index.html must never pair with
-        # stale scripts.
+        # js/ (no ../ escapes). Revalidated on every load (see
+        # send_revalidated).
         target = (JS_DIR / path[len("/js/"):]).resolve() \
             if _SCRIPT_PATH_RE.match(path) else None
         if target is None or JS_DIR.resolve() not in target.parents \
                 or not target.is_file():
             self.send_body("not found", "text/plain", 404)
             return
-        self.send_body(target.read_bytes(),
-                       "application/javascript; charset=utf-8", 200,
-                       {"Cache-Control": "no-cache"})
+        self.send_revalidated(target.read_bytes(),
+                              "application/javascript; charset=utf-8")
 
     def get_runway_icon(self, path, qs):
         # GET /airport.svg or /heliport.svg

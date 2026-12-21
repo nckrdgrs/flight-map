@@ -70,9 +70,9 @@ function wireNewSections() {
   });
   renderSavedViews();
   /* 60 s refresh, only while the section is open (cheap otherwise) */
-  setInterval(() => { if (sectionOpen("receiverSection")) refreshReceiverSection(); }, 60000);
-  setInterval(() => { if (sectionOpen("analysisSection")) refreshAnalysis(); }, 60000);
-  setInterval(() => { if ($("lCorridors").checked) refreshCorridors(); }, 300000);
+  pollEvery(() => { if (sectionOpen("receiverSection")) refreshReceiverSection(); }, 60000);
+  pollEvery(() => { if (sectionOpen("analysisSection")) refreshAnalysis(); }, 60000);
+  pollEvery(() => { if ($("lCorridors").checked) refreshCorridors(); }, 300000);
 }
 function applyReceiversFromConfig(cfg) {
   receiversList = [];

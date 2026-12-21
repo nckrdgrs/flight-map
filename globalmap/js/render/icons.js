@@ -270,4 +270,4 @@ function refreshIcons() {
    goes unreachable no poll lands at all): re-check icons on a
    slow tick so desaturation stays honest. Key comparison makes
    this a no-op for unchanged markers. */
-setInterval(() => { if (!playback.active) refreshIcons(); }, 15000);
+pollEvery(() => { if (!playback.active) refreshIcons(); }, 15000);

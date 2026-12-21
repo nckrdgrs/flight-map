@@ -183,12 +183,11 @@ async function init() {
   refreshGeofences();
   if (sectionOpen("eventsSection") || !featureOn("events")) refreshEvents();
   refreshStorage();
-  refreshStats();  setInterval(refreshStats, 10000);
-  refreshFeedHealth();  setInterval(refreshFeedHealth, 60000);
-  refreshAlerts(); setInterval(refreshAlerts, 15000);
+  refreshStats();  pollEvery(refreshStats, 10000);
+  refreshFeedHealth();  pollEvery(refreshFeedHealth, 60000);
+  refreshAlerts(); pollEvery(refreshAlerts, 15000);
   refreshAlertTuning();
-  setInterval(refreshAircraft, 5000);
-  refreshAircraft();
+  refreshAircraft();   // chains itself every 5 s (data/poll.js)
 }
 setupRearrange();
 wireNewSections();

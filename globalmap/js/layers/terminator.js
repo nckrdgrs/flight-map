@@ -34,4 +34,4 @@ function drawTerminator() {
   }).addTo(terminatorLayer);
 }
 $("lTerminator").addEventListener("change", drawTerminator);
-setInterval(drawTerminator, 5 * 60 * 1000);
+pollEvery(drawTerminator, 5 * 60 * 1000);

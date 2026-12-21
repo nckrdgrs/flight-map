@@ -335,12 +335,23 @@ function applyFilters() {
   updateClassCounts();
   updateFilterBadge([...entries.values()].filter(e => e.passes).length);
 }
+/* Checkboxes and selects: "change" only (a checkbox also fires
+   "input", which ran the full pass twice per click). Text and
+   number fields: "input", debounced, so typing runs it once. */
+let filterTypingTimer = null;
 Object.keys(FILTER_DEFAULTS).forEach(id => {
-  $(id).addEventListener("change", () => {
-    applyFilters();
-    if (id === "fInteresting" || id === "fRare") refreshMarkerSets(true);
-  });
-  $(id).addEventListener("input", applyFilters);
+  const el = $(id);
+  if (el.type === "checkbox" || el.tagName === "SELECT") {
+    el.addEventListener("change", () => {
+      applyFilters();
+      if (id === "fInteresting" || id === "fRare") refreshMarkerSets(true);
+    });
+  } else {
+    el.addEventListener("input", () => {
+      clearTimeout(filterTypingTimer);
+      filterTypingTimer = setTimeout(applyFilters, 200);
+    });
+  }
 });
 $("clearFilters").addEventListener("click", clearFilters);
 buildClassFilters();
@@ -373,7 +384,7 @@ $("paCatsDetails").addEventListener("toggle", saveState);
   $(id).addEventListener("change", () => {
     refreshIcons(); refreshMarkerSets(true);
   }));
-setInterval(() => refreshMarkerSets(false), 60000);
+pollEvery(() => refreshMarkerSets(false), 60000);
 ["lStaleFade"].forEach(id => $(id).addEventListener("change", () => {
   refreshIcons(); if (playback.active) renderPlayback();
 }));
