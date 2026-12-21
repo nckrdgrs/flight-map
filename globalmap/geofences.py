@@ -241,6 +241,8 @@ def _geofence_scan(recs, now):
     fences_by_id = {f.get("id"): f for f in _fences_cache}
     pos_by_hex = {x["hex"]: x for x in positions}
     for ev in geofence_tracker.update(positions, now=now):
+        logger.debug("geofence %s %s %s", ev.get("geofence_name"),
+                     ev.get("kind"), ev.get("hex"))
         persisted = False
         if stores.pg_store is not None:
             persisted = stores.pg_store.insert_event_dict(ev) is not None

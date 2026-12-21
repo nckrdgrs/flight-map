@@ -90,6 +90,16 @@ Default: `INFO`
 
 Global map log verbosity: DEBUG, INFO (default), WARNING or ERROR. DEBUG logs every HTTP request plus tracebacks for API errors.
 
+### `LOG_LEVELS`
+
+Default: (empty)
+
+Per-logger overrides on top of `LOG_LEVEL`: a comma-separated list of `logger=LEVEL` pairs, each level one of DEBUG, INFO, WARNING or ERROR (any case). Empty means no overrides. A bad entry is skipped and reported as a WARNING at startup.
+
+Overrides work both ways: `LOG_LEVEL=INFO` with `LOG_LEVELS=feeds=DEBUG` shows DEBUG for `feeds` only, and `LOG_LEVEL=DEBUG` with `LOG_LEVELS=httpapi.core=INFO,net=INFO` follows the program at DEBUG without a line for every HTTP request served or fetched (writes from the UI still log at INFO).
+
+A logger name is the module's name inside `globalmap/`, and a parent name covers its children (`storage=WARNING` quiets `storage.questdb`, `storage.postgres` and `storage.router`). Useful names: `feeds` (polls), `recorder` (the 5 s cycle and its stages), `net` (outbound requests), `httpapi.core` (requests served), `alerts` and `stores` (alert decisions), `analysis` (detectors), `geofences`, `trail`, `photos`, `hotcold` (cold compaction), `storage`, `config` (the startup settings dump) and `thread` (threads that died).
+
 ### `TAR1090_MAP`
 
 Default: `8080`

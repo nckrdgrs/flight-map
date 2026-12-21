@@ -15,6 +15,13 @@ import net
 logger = logging.getLogger(__name__)
 
 
+def _utc(ts):
+    """Epoch seconds -> 'YYYY-MM-DD HH:MM UTC' for log lines."""
+    if not ts:
+        return "never"
+    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(ts))
+
+
 # ---------------------------------------------------------------- airports
 # OurAirports (ourairports.com/data): all data released to the
 # public domain, nightly CSV dump mirrored on GitHub Pages. We keep
@@ -155,7 +162,12 @@ class AirportDB:
         self.updated_at = None
         self.error = None if enabled else "disabled"
         if enabled:
-            self.load_cache()
+            if self.load_cache():
+                logger.info("airports cache: %d entries (updated %s)",
+                            len(self.entries), _utc(self.updated_at))
+            else:
+                logger.info("airports cache: none usable (%s)",
+                            self.error or "no cache file")
 
     @staticmethod
     def _group(entries):
@@ -657,5 +669,6 @@ def airports_refresher():
                         time.sleep(3600)  # retry hourly, stale serves
                         continue
         except Exception as exc:
-            logger.warning("airports refresh failed: %s" % exc)
+            logger.warning("airports refresh failed: %s", exc,
+                           exc_info=logger.isEnabledFor(logging.DEBUG))
         time.sleep(300)

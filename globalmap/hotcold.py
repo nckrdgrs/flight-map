@@ -728,7 +728,8 @@ def _compact_hot_guarded(now):
         else:
             logger.debug("cold compaction: nothing due")
     except Exception as exc:
-        logger.warning("cold compaction failed: %s" % exc)
+        logger.warning("cold compaction failed: %s", exc,
+                       exc_info=logger.isEnabledFor(logging.DEBUG))
 
 
 class _SkipStage(Exception):

@@ -157,6 +157,7 @@ class PhotoCache:
         if not self.enabled:
             result = self._meta_fetcher(hex_id)
             result["cached"] = False
+            logger.debug("photo %s: cache off, fetched", hex_id)
             return result
         with self._lock:
             meta = self._read_meta(hex_id)
@@ -164,9 +165,11 @@ class PhotoCache:
                          < self.ttl_s)
             if fresh:
                 if meta.get("no_photo"):
+                    logger.debug("photo %s: no photo (cached)", hex_id)
                     return {"photos": [], "credit": "Planespotters.net",
                             "cached": True}
                 if self._has_image(hex_id, meta):
+                    logger.debug("photo %s: fresh hit", hex_id)
                     return self._result(hex_id, meta, local=True)
                 # Meta fresh but image missing (earlier download failed):
                 # retry the download, else fall back to the remote URL.
@@ -174,12 +177,15 @@ class PhotoCache:
                     self._store_image(hex_id, meta)
                     self._write_meta(hex_id, meta)
                     self._prune(keep=hex_id)
+                    logger.debug("photo %s: downloaded new image (retry)",
+                                 hex_id)
                     return self._result(hex_id, meta, local=True)
                 except Exception as exc:
                     logutil.log_throttled(
                         logger, "photo-image-retry",
                         "photo %s: image retry failed, serving remote "
                         "URL: %s: %s", hex_id, type(exc).__name__, exc)
+                    logger.debug("photo %s: remote only", hex_id)
                     return self._result(hex_id, meta, local=False)
             # Stale or absent: revalidate against Planespotters.
             try:
@@ -190,6 +196,7 @@ class PhotoCache:
                         logger, "photo-meta",
                         "photo %s: metadata fetch failed, serving stale "
                         "image: %s: %s", hex_id, type(exc).__name__, exc)
+                    logger.debug("photo %s: stale image", hex_id)
                     return self._result(hex_id, meta, local=True)  # stale ok
                 raise
             photos = result.get("photos") or []
@@ -201,6 +208,7 @@ class PhotoCache:
                         pass
                 self._write_meta(hex_id, {"hex": hex_id, "no_photo": True,
                                           "fetched_at": now})
+                logger.debug("photo %s: no photo", hex_id)
                 return {"photos": [], "credit": "Planespotters.net",
                         "cached": True}
             photo = photos[0]
@@ -218,6 +226,7 @@ class PhotoCache:
                 new_meta["source_url"] == meta.get("source_url")))
             if same_photo and self._has_image(hex_id, new_meta):
                 self._write_meta(hex_id, new_meta)  # refresh TTL only
+                logger.debug("photo %s: revalidated same photo", hex_id)
                 return self._result(hex_id, new_meta, local=True)
             try:
                 self._store_image(hex_id, new_meta)
@@ -228,9 +237,11 @@ class PhotoCache:
                     "URL: %s: %s", hex_id, type(exc).__name__, exc)
                 new_meta["ext"] = None
                 self._write_meta(hex_id, new_meta)
+                logger.debug("photo %s: remote only", hex_id)
                 return self._result(hex_id, new_meta, local=False)
             self._write_meta(hex_id, new_meta)
             self._prune(keep=hex_id)
+            logger.debug("photo %s: downloaded new image", hex_id)
             return self._result(hex_id, new_meta, local=True)
 
     def image_file(self, hex_id):

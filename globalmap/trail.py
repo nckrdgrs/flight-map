@@ -121,6 +121,7 @@ def _adsblol_trace_points(hex_id, frm, to, now=None):
         with _trail_cache_lock:
             hit = _trail_cache.get(hex_id)
             if hit and hit[0] > now:
+                logger.debug("trail %s: cache hit", hex_id)
                 # Re-filter to this request's window: cached points
                 # were filtered to the fetching request's window,
                 # which slides forward while the entry lives.
@@ -148,6 +149,8 @@ def _adsblol_trace_points(hex_id, frm, to, now=None):
                       if v[0] <= now]:
                 del _trail_cache[k]
             _trail_cache[hex_id] = (now + ttl, list(points), error)
+            logger.debug("trail %s: fetched %d points%s", hex_id,
+                         len(points), " (%s)" % error if error else "")
             # Bound entries and total cached points; evict oldest
             # first, never the entry just stored.
             total = sum(len(v[1]) for v in _trail_cache.values())

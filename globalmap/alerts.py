@@ -188,9 +188,12 @@ def _alert_tuning_state():
                         _alert_tuning = validate_alert_tuning(
                             json.load(fh))
                     _alert_tuning_error = ""
+                    logger.info("alert tuning: loaded %s",
+                                config.ALERT_TUNING_FILE)
                 except FileNotFoundError:
                     _alert_tuning = _default_tuning()
                     _alert_tuning_error = ""
+                    logger.info("alert tuning: no file, defaults")
                 except Exception as exc:
                     # Corrupt tuning must not silence or spam
                     # alerts unpredictably: env defaults apply
@@ -462,11 +465,15 @@ def evaluate_alerts(rec, now=None):
     fired = []
     for rule, message in alert_rules_for(rec):
         if alert_muted(rec["hex"], rule, now=now):
+            logger.debug("alert %s/%s muted", rec["hex"], rule)
             continue
         key = (rec["hex"], rule)
+        cooldown = alert_cooldown_s(rule)
         with airspace.lock:
-            if key in _alert_last and now - _alert_last[key] \
-                    < alert_cooldown_s(rule):
+            if key in _alert_last and now - _alert_last[key] < cooldown:
+                logger.debug("alert %s/%s in cooldown (%.0fs left)",
+                             rec["hex"], rule,
+                             cooldown - (now - _alert_last[key]))
                 continue
             _alert_last[key] = now
             alert = {"ts": now, "hex": rec["hex"],
@@ -474,6 +481,7 @@ def evaluate_alerts(rec, now=None):
                      "message": message,
                      "lat": rec.get("lat"), "lon": rec.get("lon")}
             recent_alerts.appendleft(alert)
+        logger.info("alert fired %s/%s: %s", rec["hex"], rule, message)
         fired.append(alert)
         if config.ALERT_WEBHOOK_URL:
             threading.Thread(target=send_webhook, args=(alert,),

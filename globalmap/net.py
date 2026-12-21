@@ -1,6 +1,7 @@
 """Outbound HTTP (bounded, gzip-aware) and a small TTL cache
 with in-flight de-duplication."""
 import json
+import logging
 import threading
 import time
 import urllib.error
@@ -9,7 +10,9 @@ import urllib.request
 import zlib
 
 import config
+import logutil
 
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------- fetch
 def _gunzip_bounded(raw, max_bytes):
@@ -22,34 +25,43 @@ def _gunzip_bounded(raw, max_bytes):
     return out
 
 
-def fetch_json(url, headers=None, timeout=20,
-               max_bytes=64 * 1024 * 1024):
+def _get(url, headers, timeout, max_bytes, gzip_magic):
+    """GET url -> raw bytes (gunzipped), with one DEBUG line per
+    request. The URL is masked; headers (API keys) are never logged."""
+    started = time.time()
     req = urllib.request.Request(url, headers={
         "User-Agent": config.USER_AGENT,
         "Accept-Encoding": "gzip",
         **(headers or {}),
     })
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read(max_bytes + 1)
-        if len(raw) > max_bytes:
-            raise ValueError("response too large")
-        if resp.headers.get("Content-Encoding") == "gzip" \
-                or raw[:2] == b"\x1f\x8b":
-            # adsb.lol trace responses are gzip JSON; do not rely
-            # solely on the header being present.
-            raw = _gunzip_bounded(raw, max_bytes)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read(max_bytes + 1)
+            if len(raw) > max_bytes:
+                raise ValueError("response too large")
+            if resp.headers.get("Content-Encoding") == "gzip" \
+                    or (gzip_magic and raw[:2] == b"\x1f\x8b"):
+                raw = _gunzip_bounded(raw, max_bytes)
+            status = resp.status
+    except Exception as exc:
+        logger.debug("GET %s failed: %s: %s", logutil.mask_url(url),
+                     type(exc).__name__, exc)
+        raise
+    logger.debug("GET %s -> %s, %d bytes, %.0f ms", logutil.mask_url(url),
+                 status, len(raw), (time.time() - started) * 1000)
+    return raw
+
+
+def fetch_json(url, headers=None, timeout=20,
+               max_bytes=64 * 1024 * 1024):
+    # adsb.lol trace responses are gzip JSON; do not rely solely on
+    # the header being present (gzip_magic).
+    raw = _get(url, headers, timeout, max_bytes, gzip_magic=True)
     return json.loads(raw.decode("utf-8"))
 
 
 def fetch_text(url, timeout=30, max_bytes=16 * 1024 * 1024):
-    req = urllib.request.Request(url, headers={
-        "User-Agent": config.USER_AGENT, "Accept-Encoding": "gzip"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read(max_bytes + 1)
-        if len(raw) > max_bytes:
-            raise ValueError("response too large")
-        if resp.headers.get("Content-Encoding") == "gzip":
-            raw = _gunzip_bounded(raw, max_bytes)
+    raw = _get(url, None, timeout, max_bytes, gzip_magic=False)
     return raw.decode("utf-8-sig", "replace")
 
 

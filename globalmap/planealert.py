@@ -120,7 +120,12 @@ class PlaneAlertDB:
         self.images = 0
         self.pia = 0
         if enabled:
-            self.load_cache()
+            if self.load_cache():
+                logger.info("plane-alert-db cache: %d entries",
+                            len(self.entries))
+            else:
+                logger.info("plane-alert-db cache: none usable (%s)",
+                            self.error or "no cache file")
 
     def _paths(self):
         return {k: os.path.join(self.cache_dir, f) for k, f in self.FILES}
@@ -349,5 +354,6 @@ def plane_alert_refresher():
                         time.sleep(3600)  # retry hourly, stale cache serves
                         continue
         except Exception as exc:
-            logger.warning("plane-alert-db refresh failed: %s" % exc)
+            logger.warning("plane-alert-db refresh failed: %s", exc,
+                           exc_info=logger.isEnabledFor(logging.DEBUG))
         time.sleep(300)
