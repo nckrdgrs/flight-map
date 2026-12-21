@@ -60,9 +60,12 @@ class Handler(StaticRoutes,
 
     def log_message(self, fmt, *args):
         # Reads at DEBUG (the map polls several endpoints a second);
-        # writes from the UI (POST/PUT/DELETE) at INFO.
-        level = logging.DEBUG if self.command in ("GET", "HEAD") \
-            else logging.INFO
+        # writes from the UI (POST/PUT/DELETE) at INFO. command is
+        # unset when an idle connection times out before its request
+        # line ("Request timed out"); that stays at DEBUG.
+        command = getattr(self, "command", None)
+        level = logging.INFO if command in ("POST", "PUT", "DELETE") \
+            else logging.DEBUG
         if logger.isEnabledFor(level):
             logger.log(level, "%s %s", self.address_string(), fmt % args)
 

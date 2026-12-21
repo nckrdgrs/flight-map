@@ -98,6 +98,16 @@ class RequestLineLevelTest(unittest.TestCase):
         self.assertTrue(out[0].startswith("INFO:"))
         self.assertIn('10.0.0.5 "POST /api/x" 200', out[0])
 
+    def test_timeout_before_request_line(self):
+        # An idle (preconnect) socket times out before parse_request
+        # sets command; the stdlib then calls log_error. That must
+        # log at DEBUG, not raise into Server.handle_error.
+        h = object.__new__(httpapi.Handler)
+        h.client_address = ("10.0.0.5", 1234)
+        with self.assertLogs("httpapi.core", "DEBUG") as logs:
+            h.log_error("Request timed out: %r", TimeoutError("timed out"))
+        self.assertTrue(logs.output[0].startswith("DEBUG:"))
+
 
 class ThreadExcepthookTest(unittest.TestCase):
     """An uncaught thread exception is logged by logger "thread"."""
