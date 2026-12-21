@@ -5,11 +5,11 @@ Covers what the text-level tests cannot: the map actually draws,
 clicks/hover/drag, follow and search-follow, cluster badges,
 airports, trails vs METAR, playback and image export.
 
-Skipped (not failed) when Node, the playwright package, a browser,
-or Leaflet (unpkg) is unavailable. For offline runs, point
-LEAFLET_DIR at a local leaflet/dist folder. Nothing leaves the
-machine: the feed is local, basemap tiles are blocked and the
-detail panel's enrichment endpoints are stubbed in the browser."""
+Skipped (not failed) when Node, the playwright package or a browser
+is unavailable. Nothing leaves the machine: Leaflet is served by the
+app (globalmap/assets/leaflet/), the feed is local, basemap tiles
+are blocked and the detail panel's enrichment endpoints are stubbed
+in the browser."""
 import csv
 import io
 import json

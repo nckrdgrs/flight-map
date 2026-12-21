@@ -43,7 +43,7 @@ globalmap/httpapi/      HTTP API: core.py (Handler, route tables) +
 globalmap/storage/      storage layers, one module each: questdb (hot),
                         cold (Parquet/DuckDB), postgres (PostGIS),
                         router, geofence, common
-globalmap/index.html    map page markup; loads Leaflet (CDN) and js/
+globalmap/index.html    map page markup; loads Leaflet and js/
 globalmap/js/           the map's code, one file per section, loaded
                         in order by index.html (plain scripts, no
                         build step): core/ (helpers, map, settings,
@@ -53,6 +53,7 @@ globalmap/js/           the map's code, one file per section, loaded
                         node), data/poll.js, main.js (init, last)
 globalmap/style.css     all map styling (linked from index.html)
 globalmap/assets/iconpack/  bundled per-type SVG icon pack
+globalmap/assets/leaflet/   vendored Leaflet 1.9.4, served at /leaflet/
 globalmap/Dockerfile    python:3.11-slim + pinned duckdb/psycopg,
                         multi-arch
 docs/storage-architecture-plan.md
@@ -119,6 +120,6 @@ part of the suite, and skips without Node 18+):
 node --test tests/js/logic.test.js
 ```
 
-The smoke test sends nothing off the machine except Leaflet from unpkg (basemap
-tiles are blocked, detail-panel lookups stubbed). Offline, point
-`LEAFLET_DIR` at a local `leaflet/dist` folder.
+The smoke test sends nothing off the machine: Leaflet comes from the
+app itself, basemap tiles are blocked and detail-panel lookups are
+stubbed.

@@ -262,8 +262,8 @@ the full suite plus the browser smoke test before each merge.
 
 ### Phase 2: self-host Leaflet (`chore/vendor-leaflet`)
 
-- [ ] F6: add Leaflet 1.9.4 (JS, CSS, images) under `globalmap/assets/leaflet/`, serve it, copy it in the `Dockerfile`, and keep the SRI hashes.
-- [ ] Point the smoke test at the vendored copy (remove the unpkg dependency from CI).
+- [x] F6: add Leaflet 1.9.4 (JS, CSS, images) under `globalmap/assets/leaflet/`, serve it, copy it in the `Dockerfile`, and keep the SRI hashes.
+- [x] Point the smoke test at the vendored copy (remove the unpkg dependency from CI).
 - Done when: the map loads with no internet access.
 
 ### Phase 3: shared plumbing (`refactor/webui-api-and-scheduler`)

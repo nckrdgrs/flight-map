@@ -1,7 +1,10 @@
 """index.html loads the map's code from js/ (classic scripts, in
 order). Guards: every tag has a file and every file a tag, each file
 is strict, no inline script is left, the server serves /js/ safely,
-and the image ships js/."""
+and the image ships js/. Leaflet is vendored: loaded from /leaflet/,
+matching its SRI hashes, served, and shipped in the image."""
+import base64
+import hashlib
 import http.client
 import pathlib
 import re
@@ -39,6 +42,39 @@ class ScriptFilesTest(unittest.TestCase):
 
     def test_image_ships_js(self):
         self.assertIn("COPY --chmod=0644 js/ ./js/", (GM / "Dockerfile").read_text())
+
+
+LEAFLET = GM / "assets" / "leaflet"
+LEAFLET_TAGS = re.findall(r'(?:href|src)="(leaflet/[^"]+)"\s+integrity="([^"]+)"', INDEX)
+
+
+class LeafletVendoredTest(unittest.TestCase):
+    def test_no_cdn(self):
+        self.assertNotIn("unpkg.com", INDEX)
+        self.assertNotRegex(INDEX, r'(?:href|src)="(?:https?:)?//')
+
+    def test_loaded_files_match_sri(self):
+        self.assertEqual(sorted(t for t, _ in LEAFLET_TAGS),
+                         ["leaflet/leaflet.css", "leaflet/leaflet.js"])
+        for rel, sri in LEAFLET_TAGS:
+            algo, want = sri.split("-", 1)
+            self.assertEqual(algo, "sha256", rel)
+            got = base64.b64encode(hashlib.sha256(
+                (LEAFLET / rel[len("leaflet/"):]).read_bytes()).digest()).decode()
+            self.assertEqual(got, want, rel + " differs from its SRI hash")
+
+    def test_css_images_exist(self):
+        css = (LEAFLET / "leaflet.css").read_text()
+        urls = set(re.findall(r"url\((images/[^)]+)\)", css))
+        # marker-icon-2x/shadow are picked by Leaflet's JS from the
+        # same folder as marker-icon.png.
+        urls |= {"images/marker-icon-2x.png", "images/marker-shadow.png"}
+        for rel in sorted(urls):
+            self.assertTrue((LEAFLET / rel).is_file(), rel)
+
+    def test_image_ships_leaflet(self):
+        self.assertIn("COPY --chmod=0644 assets/leaflet/ ./assets/leaflet/",
+                      (GM / "Dockerfile").read_text())
 
 
 class ScriptRouteTest(unittest.TestCase):
@@ -98,6 +134,25 @@ class ScriptRouteTest(unittest.TestCase):
                 self.assertEqual(r.read(), full, path)
         finally:
             conn.close()
+
+    def test_serves_leaflet(self):
+        files = ["leaflet.js", "leaflet.css"] + sorted(
+            "images/" + p.name for p in (LEAFLET / "images").glob("*.png"))
+        types = {"js": "application/javascript; charset=utf-8",
+                 "css": "text/css; charset=utf-8", "png": "image/png"}
+        for rel in files:
+            status, headers, body = self.get("/leaflet/" + rel)
+            self.assertEqual(status, 200, rel)
+            self.assertEqual(headers["Content-Type"], types[rel.rsplit(".", 1)[1]], rel)
+            self.assertTrue(headers["ETag"].startswith('W/"'), rel)
+            self.assertEqual(body, (LEAFLET / rel).read_bytes(), rel)
+
+    def test_leaflet_rejects_anything_else(self):
+        for path in ("/leaflet/", "/leaflet/README.md", "/leaflet/LICENSE",
+                     "/leaflet/../app.py", "/leaflet/%2e%2e/index.html",
+                     "/leaflet/images/../leaflet.js", "/leaflet/leaflet.js.map",
+                     "/leaflet/images/nope.png", "/leaflet/Leaflet.js"):
+            self.assertEqual(self.get(path)[0], 404, path)
 
     def test_unread_body_closes_connection(self):
         # A refused cross-site POST leaves its body unread: the server

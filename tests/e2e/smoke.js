@@ -4,14 +4,12 @@
 
    Each check prints "PASS name" or "FAIL name: detail"; the exit
    code is 1 if any check failed, 3 if the environment cannot run
-   the test at all (no browser, Leaflet unreachable), else 0.
-
-   Optional env: LEAFLET_DIR = a local leaflet/dist folder served
-   instead of unpkg (for offline / sandboxed runs). */
+   the test at all (no browser), else 0. Leaflet is served by the
+   app itself (globalmap/assets/leaflet/), so nothing is fetched
+   from outside. */
 const { chromium } = require("playwright");
 
 const BASE = process.env.BASE_URL;
-const LEAFLET_DIR = process.env.LEAFLET_DIR || "";
 /* Detail-panel enrichment endpoints make the server call outside
    APIs (photos, routes, ...): stub them so the synthetic hexes
    never leave this machine. */
@@ -44,12 +42,6 @@ function expect(cond, msg) { if (!cond) throw new Error(msg); }
         return route.fulfill({status: 200, contentType: "application/json", body: "{}"});
       return route.continue();
     }
-    if (url.includes("unpkg.com/leaflet@")) {
-      if (!LEAFLET_DIR) return route.continue();
-      const file = url.split("/dist/")[1];
-      return route.fulfill({path: LEAFLET_DIR + "/" + file,
-        contentType: file.endsWith(".js") ? "application/javascript" : "text/css"});
-    }
     return route.abort();   // basemap tiles etc.: not needed, keep it offline
   });
 
@@ -57,8 +49,9 @@ function expect(cond, msg) { if (!cond) throw new Error(msg); }
   try {
     await page.waitForFunction(() => typeof L !== "undefined", null, {timeout: 15000});
   } catch (err) {
-    console.log("ENV Leaflet did not load (set LEAFLET_DIR for offline runs)");
-    await browser.close(); process.exit(3);
+    /* Vendored and same-origin: not loading is a real failure. */
+    console.log("FAIL leaflet loads from /leaflet/: " + err.message);
+    await browser.close(); process.exit(1);
   }
 
   /* --- helpers (run in the page) --- */
