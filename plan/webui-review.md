@@ -276,11 +276,12 @@ the full suite plus the browser smoke test before each merge.
 
 ### Phase 4: split and de-duplicate (`refactor/webui-detail-and-state`)
 
-- [ ] C1: split `panels/detail-watchlists.js` into watchlists / detail / selected trail.
-- [ ] C6: one settings schema used by saved state, saved views and share URLs.
-- [ ] C7: sources and feature defaults from `/api/config`.
-- [ ] T1: move the affected text checks to Node or smoke tests.
+- [x] C1: split `panels/detail-watchlists.js` into watchlists / detail / selected trail.
+- [x] C6: one settings schema used by saved state, saved views and share URLs.
+- [x] C7: sources and feature defaults from `/api/config`.
+- [x] T1: move the affected text checks to Node or smoke tests.
 - Done when: adding a setting is a one-line schema entry, and no JS file is over 400 lines.
+- Result: `detail-watchlists.js` is gone. Its parts are in `panels/watchlists.js` (data, API, the Watchlists section), `panels/watchlist-star.js` (the detail-panel star, split off so neither file passes 400 lines), `panels/detail.js` (open/close, live refresh, route progress) and `layers/selected-trail.js`. The feed-health code moved out of `panels/receiver.js` into `panels/feed-health.js` for the same limit; the largest file is now 399 lines. `core/state-schema.js` holds the schema: `STATE_CONTROLS` (one `[id, share-link key]` row per control) and `STATE_SETTINGS` (basemap, icon size, wheel zoom, category filters, airport types, sources, view). `collectState`, `loadState`, `stateToUrl` and `stateFromUrl` serve all three users, and the saved-state and link formats are unchanged, so old saved states, views and links still load. The value rules are in `logic/state-values.js` and run under Node. `/api/config` now sends `sources`; the UI builds its source boxes from it, and `featureOn()` replaces the hard-coded feature defaults. Fixed in passing: a panel resize's `moveend` saved a just-opened share link as the recipient's own state. `tests/test_frontend_state.py` guards all of this and runs the schema under Node, and the smoke test checks a share link in a fresh browser.
 
 ### Phase 5: scope and lint (`refactor/webui-scope`)
 

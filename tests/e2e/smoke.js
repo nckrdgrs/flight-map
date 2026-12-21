@@ -366,6 +366,51 @@ function expect(cond, msg) { if (!cond) throw new Error(msg); }
     expect(/\.png$/.test(d.suggestedFilename()), d.suggestedFilename());
   });
 
+  await check("source boxes from /api/config; a share link reproduces settings", async () => {
+    const sent = await page.evaluate(async () => {
+      const cfg = await (await fetch("/api/config")).json();
+      const boxes = [...document.querySelectorAll("#sourceFilters input")]
+        .map(cb => cb.dataset.source);
+      const off = boxes[boxes.length - 1];
+      document.querySelector('#sourceFilters input[data-source="' + off + '"]').click();
+      $("fType").value = "A32"; $("fType").dispatchEvent(new Event("input"));
+      $("lCluster").click();
+      $("lColorMode").value = "source";
+      $("lColorMode").dispatchEvent(new Event("change"));
+      updateUrl();
+      return {sources: cfg.sources, boxes, off, url: location.href,
+              cluster: $("lCluster").checked};
+    });
+    expect(sent.sources.length && JSON.stringify(sent.sources) === JSON.stringify(sent.boxes),
+           "boxes " + sent.boxes + " vs config " + sent.sources);
+    /* A fresh context: none of the sender's saved state. */
+    const ctx = await browser.newContext({viewport: {width: 1400, height: 900}});
+    try {
+      const p2 = await ctx.newPage();
+      const errs = [];
+      p2.on("pageerror", e => errs.push(String(e)));
+      await p2.route("**/*", r => r.request().url().startsWith(BASE) &&
+        !STUBBED.test(r.request().url()) ? r.continue() : r.abort());
+      await p2.goto(sent.url);
+      await p2.waitForFunction(off => {
+        const cb = document.querySelector('#sourceFilters input[data-source="' + off + '"]');
+        return cb && typeof entries !== "undefined";
+      }, sent.off, {timeout: 15000});
+      const got = await p2.evaluate(off => ({
+        type: $("fType").value, cluster: $("lCluster").checked,
+        color: $("lColorMode").value,
+        offBox: document.querySelector('#sourceFilters input[data-source="' + off + '"]').checked,
+        saved: localStorage.getItem(STATE_KEY)}), sent.off);
+      expect(got.type === "A32" && got.cluster === sent.cluster &&
+             got.color === "source" && got.offBox === false, JSON.stringify(got));
+      expect(!got.saved || !JSON.parse(got.saved).controls ||
+             JSON.parse(got.saved).controls.fType !== "A32",
+             "the link was saved as the recipient's own state");
+      expect(!errs.length, errs.join(" / "));
+      return sent.boxes.length + " source boxes";
+    } finally { await ctx.close(); }
+  });
+
   await check("no page errors", async () => {
     expect(!pageErrors.length, pageErrors.join(" / "));
   });

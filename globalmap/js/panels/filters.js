@@ -15,7 +15,7 @@ function onlyPaCategory(cat, cats) {
   syncClassFilterUI(); applyFilters(); saveState();
 }
 
-/* source filter checkboxes */
+/* source filter checkboxes, name -> box (ensureSourceBox, from /api/config) */
 const sourceBoxes = Object.create(null);
 
 /* Null-prototype: category/source names come from upstream or
@@ -231,7 +231,7 @@ function activeFilterCount() {
     const val = el.type === "checkbox" ? el.checked : el.value;
     if (val !== def) n++;
   }
-  for (const s of SOURCES) if (sourceBoxes[s] && !sourceBoxes[s].checked) n++;
+  for (const box of Object.values(sourceBoxes)) if (!box.checked) n++;
   n += classOff.size + paOff.size + onlyFlags.size;
   return n;
 }
@@ -257,7 +257,7 @@ function clearFilters() {
      toggle later silently filters to the old list. */
   if ($("fWatchlistList")) $("fWatchlistList").value = "";
   savedWatchlistFilter = "";
-  for (const s of SOURCES) if (sourceBoxes[s]) sourceBoxes[s].checked = true;
+  for (const box of Object.values(sourceBoxes)) box.checked = true;
   classOff = new Set(); paOff = new Set(); onlyFlags = new Set();
   syncClassFilterUI();
   applyFilters(); saveState();
@@ -328,19 +328,8 @@ function applyFilters() {
    "input", which ran the full pass twice per click). Text and
    number fields: "input", debounced, so typing runs it once. */
 let filterTypingTimer = null;
-/* Filter menu: source and class boxes, filter controls, marker-option toggles. */
+/* Filter menu: class boxes, filter controls, marker-option toggles. */
 function setupFilters() {
-  for (const s of SOURCES) {
-    const lab = document.createElement("label");
-    lab.className = "inline";
-    const cb = document.createElement("input");
-    cb.type = "checkbox"; cb.checked = true; cb.dataset.source = s;
-    lab.appendChild(cb);
-    lab.appendChild(document.createTextNode(" " + s));
-    $("sourceFilters").appendChild(lab);
-    sourceBoxes[s] = cb;
-    cb.addEventListener("change", applyFilters);
-  }
   Object.keys(FILTER_DEFAULTS).forEach(id => {
     const el = $(id);
     if (el.type === "checkbox" || el.tagName === "SELECT") {

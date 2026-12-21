@@ -55,8 +55,9 @@ function setupControls() {
     el.addEventListener("input", saveState);
   }
   /* Only user moves are saved: follow-mode pans, receiver centering and
-     view restore set suppressMove and must not overwrite the saved view. */
-  map.on("moveend", () => { if (!suppressMove) saveState(); });
+     view restore set suppressMove and must not overwrite the saved view;
+     a panel resize sets resizingMap. */
+  map.on("moveend", () => { if (!suppressMove && !resizingMap) saveState(); });
   if (window.innerWidth <= 700) {
     $("panel").classList.add("collapsed"); syncPanelToggle();
     $("infoPanel").classList.add("collapsed");

@@ -68,6 +68,9 @@ def config_payload():
             "storage": stores.storage_cfg is not None,
             "compaction": config.HISTORY_COMPACT_ENABLE,
         },
+        # Every source the merger knows, enabled or not, for the
+        # map's source filter boxes; the UI keeps no list of its own.
+        "sources": list(feedhealth._source_definitions()),
         "sources_enabled": sorted(
             name for name, d in feedhealth._source_definitions().items()
             if d["enabled"]),

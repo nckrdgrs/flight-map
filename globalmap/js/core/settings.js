@@ -9,8 +9,7 @@ const ANALYSIS_SUB_IDS = ["analysisInteresting", "analysisVisitors",
 let savedView = null;
 let savedWatchlistFilter = "";  // fWatchlistList value awaiting options
 function applyWheelZoomPx(v) {
-  const n = (typeof v === "number" && isFinite(v)) ? v : 120;
-  settings.wheelZoomPx = Math.min(240, Math.max(60, Math.round(n / 10) * 10));
+  settings.wheelZoomPx = validWheelZoomPx(v);
   map.options.wheelPxPerZoomLevel = settings.wheelZoomPx;
   const slider = $("sWheelZoom");
   if (slider) slider.value = settings.wheelZoomPx;
@@ -106,7 +105,12 @@ function syncRightDock() {
     const resize = () => {
       if (typeof followProgrammaticUntil !== "undefined")
         followProgrammaticUntil = Date.now() + 250;
-      map.invalidateSize();
+      /* Its moveend (fired synchronously) is not a user move and
+         must not save: that wrote a just-opened share link over the
+         recipient's saved state. Not suppressMove: the viewport
+         refetch and follow still need this moveend. */
+      resizingMap = true;
+      try { map.invalidateSize(); } finally { resizingMap = false; }
     };
     requestAnimationFrame(resize);
     setTimeout(resize, 220);
@@ -188,9 +192,10 @@ function toggleMenu(which) {
   setMenuOpen(which, !$(which + "Panel").classList.contains("open"));
 }
 function setStatus(text) { $("statusText").textContent = text; }
+/* Saved state = the settings schema (core/state-schema.js) plus this
+   device's page layout. */
 function saveState() {
   try {
-    const c = map.getCenter();
     /* On mobile, closeMobileSheets force-collapses panel/info and
        closes filters/layers to show one sheet at a time. Persisting
        that forced state would clobber the desktop layout the user
@@ -206,19 +211,12 @@ function saveState() {
     }
     const prevBool = (key, fallback) =>
       (prev && typeof prev[key] === "boolean") ? prev[key] : fallback;
-    const prevInfo = prevBool("infoCollapsed", false);
-    const state = {
-      basemap: settings.basemap,
-      iconScale: settings.iconScale,
-      wheelZoomPx: settings.wheelZoomPx,
-      view: {lat: c.lat, lon: c.lng, zoom: map.getZoom()},
+    const state = Object.assign(collectState(), {
       panelCollapsed: mobile ? prevBool("panelCollapsed", false)
         : $("panel").classList.contains("collapsed"),
-      infoCollapsed: mobile ? prevInfo
+      infoCollapsed: mobile ? prevBool("infoCollapsed", false)
         : $("infoPanel").classList.contains("collapsed"),
       leftOrder: leftCategoryOrder(),
-      classOff: [...classOff], paOff: [...paOff],
-      onlyFlags: [...onlyFlags],
       paCatsOpen: $("paCatsDetails").open,
       analysisOpen: Object.fromEntries(ANALYSIS_SUB_IDS.map(
         id => [id, !!($(id) && $(id).open)])),
@@ -226,28 +224,14 @@ function saveState() {
         : $("filtersPanel").classList.contains("open"),
       layersOpen: mobile ? prevBool("layersOpen", false)
         : $("layersPanel").classList.contains("open"),
-      controls: {},
-      sources: {}
-    };
-    for (const id of CONTROL_IDS) {
-      const el = $(id);
-      if (el) state.controls[id] =
-        (el.type === "checkbox") ? el.checked : el.value;
-    }
-    /* The selector has no real options until /api/watchlists
-       lands; persisting its "" in that window (any pan/toggle)
-       erased the restored selection on next load. */
-    if (!state.controls.fWatchlistList && savedWatchlistFilter)
-      state.controls.fWatchlistList = savedWatchlistFilter;
-    for (const s of SOURCES)
-      if (sourceBoxes[s]) state.sources[s] = sourceBoxes[s].checked;
+    });
     localStorage.setItem(STATE_KEY, JSON.stringify(state));
     scheduleUrlUpdate();
   } catch (e) { /* storage unavailable: settings just won't persist */ }
 }
 function restoreState() {
   /* Saved state is untrusted (older version, hand-edited, partial):
-     validate every field, and never let a bad value throw here --
+     loadState validates every setting, and nothing here may throw --
      restoreState() runs before init(), so an exception would leave
      the page stuck on "loading…". */
   let state = null;
@@ -255,52 +239,6 @@ function restoreState() {
   catch (e) { state = null; }
   if (!state || typeof state !== "object" || Array.isArray(state)) return;
   try {
-    if (state.basemap && Object.prototype.hasOwnProperty.call(BASEMAPS, state.basemap)) {
-      settings.basemap = state.basemap;
-      $("sBasemap").value = state.basemap;
-      setBasemap(state.basemap);
-    }
-    if (typeof state.iconScale === "number" && isFinite(state.iconScale)) {
-      /* clamp to the slider's 50-250% range */
-      settings.iconScale = Math.min(2.5, Math.max(0.5, state.iconScale));
-      $("sIconSize").value = Math.round(settings.iconScale * 100);
-      $("sIconSizeVal").textContent = Math.round(settings.iconScale * 100) + "%";
-    }
-    applyWheelZoomPx(state.wheelZoomPx);
-    const controls = (state.controls && typeof state.controls === "object")
-      ? state.controls : {};
-    if (typeof controls.fWatchlistList === "string")
-      savedWatchlistFilter = controls.fWatchlistList;
-    for (const [id, value] of Object.entries(controls)) {
-      if (!CONTROL_IDS.includes(id)) continue;
-      const el = $(id);
-      if (!el) continue;
-      if (el.type === "checkbox")
-        /* Strict: a crafted/legacy saved state with the
-           string "false" used to restore as checked (!!value)
-           -- e.g. a layer checkbox silently turning itself on. */
-        el.checked = value === true || value === 1 ||
-          value === "1" || value === "true";
-      else if (el.tagName === "SELECT") {
-        if ([...el.options].some(o => o.value === String(value)))
-          el.value = String(value);
-      } else if (el.type === "text") {
-        if (typeof value === "string") el.value = value.slice(0, 80);
-        else if (typeof value === "number" && isFinite(value)) el.value = value;
-      } else if (typeof value === "number" && isFinite(value)) {
-        el.value = value;
-      } else if (typeof value === "string" &&
-                 (value === "" || isFinite(parseFloat(value)))) {
-        el.value = value;
-      }
-    }
-    const sources = (state.sources && typeof state.sources === "object")
-      ? state.sources : {};
-    for (const [s, checked] of Object.entries(sources)) {
-      savedSourceState[s] = !!checked;
-      if (sourceBoxes[s]) sourceBoxes[s].checked = !!checked;
-    }
-    applyClassState(state);
     if (typeof state.paCatsOpen === "boolean")
       $("paCatsDetails").open = state.paCatsOpen;
     if (state.analysisOpen && typeof state.analysisOpen === "object" &&
@@ -312,10 +250,8 @@ function restoreState() {
         window.innerWidth > 700)
       $("panel").classList.toggle("collapsed", state.panelCollapsed);
     syncPanelToggle();
-    const infoCollapsed = (typeof state.infoCollapsed === "boolean")
-      ? state.infoCollapsed : null;
-    if (infoCollapsed !== null && window.innerWidth > 700)
-      $("infoPanel").classList.toggle("collapsed", infoCollapsed);
+    if (typeof state.infoCollapsed === "boolean" && window.innerWidth > 700)
+      $("infoPanel").classList.toggle("collapsed", state.infoCollapsed);
     syncRightDock();
     applyLeftOrder(state.leftOrder);
     /* Same mobile guard as panel/info above: a desktop-saved open
@@ -325,20 +261,9 @@ function restoreState() {
                 !isMobileSheet() && state.filtersOpen === true, false);
     setMenuOpen("layers",
                 !isMobileSheet() && state.layersOpen === true, false);
-    const v = state.view;
-    if (v && typeof v === "object" &&
-        typeof v.lat === "number" && isFinite(v.lat) && Math.abs(v.lat) <= 90 &&
-        typeof v.lon === "number" && isFinite(v.lon) && Math.abs(v.lon) <= 180) {
-      const zoom = (typeof v.zoom === "number" && isFinite(v.zoom))
-        ? Math.min(20, Math.max(0, v.zoom)) : 8;
-      savedView = {lat: v.lat, lon: v.lon, zoom: zoom};
-      suppressMove = true;   // restoring is not a user move: don't re-save
-      map.setView([v.lat, v.lon], zoom);
-      setTimeout(() => { suppressMove = false; }, 500);
-    }
-  } catch (e) { /* fall through with defaults; init() must still run */
-    suppressMove = false;
-  }
+  } catch (e) { /* default layout; the settings below still load */ }
+  /* Restoring is not a user move: the view must not be re-saved. */
+  loadState(state, {persist: false});
 }
 const corridorRenderer = L.canvas({pane: "trails", padding: 0.3});
 const trailRenderer = L.canvas({pane: "trails", padding: 0.3});

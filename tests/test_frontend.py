@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from frontend_source import read_frontend
+from frontend_source import read_frontend, state_controls
 from pathlib import Path
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -18,7 +18,8 @@ import historydb  # noqa: E402
 import watchlists  # noqa: E402
 
 
-HTML = read_frontend(ROOT / "globalmap" / "index.html")
+GM = ROOT / "globalmap"
+HTML = read_frontend(GM / "index.html")
 
 
 CSS = (ROOT / "globalmap" / "style.css").read_text()
@@ -132,19 +133,27 @@ class FrontendPersistenceTest(unittest.TestCase):
     def test_restore_state_validates_saved_view_and_icon_scale(self):
         # A partial/corrupt saved view (missing lon, string zoom) used to
         # throw inside restoreState() before init(), bricking the page;
-        # an out-of-range iconScale produced 2800px icons.
+        # an out-of-range iconScale produced 2800px icons. The value
+        # rules (validView, validIconScale) run under Node in
+        # tests/js/logic.test.js; here: restoreState goes through
+        # them, and one bad field cannot stop the others.
         start = self.html.index("function restoreState")
-        body = self.html[start:self.html.index("const terminatorLayer", start)]
-        self.assertIn("Math.abs(v.lat) <= 90", body)
-        self.assertIn("Math.abs(v.lon) <= 180", body)
-        self.assertIn("Math.min(2.5, Math.max(0.5, state.iconScale))", body)
+        body = self.html[start:self.html.index("const corridorRenderer", start)]
+        self.assertIn("loadState(state, {persist: false})", body)
         self.assertIn("catch (e)", body)
+        schema = self.html[self.html.index("const STATE_SETTINGS"):
+                           self.html.index("function collectState")]
+        self.assertIn("validView(s.view, map.getZoom())", schema)
+        self.assertIn("validIconScale(s.iconScale)", schema)
+        load = self.html[self.html.index("function loadState"):
+                         self.html.index("function stateToUrl")]
+        self.assertIn("try { entry.load(state, opts); } catch (e)", load)
 
     def test_only_user_moves_save_the_view(self):
         # Follow-mode pans / receiver centering / view restore set
         # suppressMove and must not overwrite the saved view.
         self.assertIn(
-            'map.on("moveend", () => { if (!suppressMove) saveState(); });',
+            'map.on("moveend", () => { if (!suppressMove && !resizingMap) saveState(); });',
             self.html)
 
     def test_ui_restructure_panels_and_detail(self):
@@ -219,15 +228,14 @@ class FrontendPersistenceTest(unittest.TestCase):
     def test_feature_off_layers_do_not_fetch_or_draw(self):
         # Restored-on METAR with the feature disabled used to
         # fetch and draw anyway, with the checkbox disabled.
-        self.assertIn('!$("lMetar").checked || !config.features.metar',
+        self.assertIn('!$("lMetar").checked || !featureOn("metar")',
                       self.html)
 
 
 class FrontendAuditTest(unittest.TestCase):
     def test_share_url_carries_watchlist_selector(self):
-        self.assertIn('p.set("watchlist"', HTML)
+        self.assertEqual(state_controls(GM)["fWatchlistList"], "watchlist")
         self.assertIn('controls.fWatchlistList', HTML)
-        self.assertIn('p.has("watchlist")', HTML)
 
     def test_pending_selector_not_clobbered(self):
         self.assertIn("if (watchState) savedWatchlistFilter",
@@ -240,8 +248,10 @@ class FrontendAuditTest(unittest.TestCase):
         self.assertIn('savedWatchlistFilter = "";', HTML)
 
     def test_zoom_restore_clamp_allows_20(self):
+        # One view validator for saved state, views and links
+        # (its clamp is tested under Node, tests/js/logic.test.js).
         self.assertEqual(
-            HTML.count("Math.min(20, Math.max(0, v.zoom))"), 2)
+            HTML.count("Math.min(20, Math.max(0, v.zoom))"), 1)
         self.assertNotIn("Math.min(19, Math.max(0, v.zoom))",
                          HTML)
 
@@ -312,8 +322,8 @@ class AuditFixesTest(unittest.TestCase):
         self.assertIn("hasOwnProperty.call(BASEMAPS", html)
         self.assertIn("aircraftSeq", html)
         self.assertIn("setPendingSelected", html)
-        self.assertIn('flag("lLabels", "labels")', html)
-        self.assertIn("CONTROL_IDS.includes(id)", html)
+        self.assertEqual(state_controls(GM)["lLabels"], "labels")
+        self.assertIn("Object.prototype.hasOwnProperty.call(controls, id)", html)
         self.assertIn("sections[name].isConnected", html)
 
 
@@ -349,8 +359,7 @@ class MenuAndWikipediaTests(unittest.TestCase):
                     "lTrailFade", "lTrailOpacity", "lReceiverMarkers"):
             self.assertIn('id="%s"' % cid, html)
             if cid not in ("clearFilters", "filterBadge"):
-                self.assertIn('"%s"' % cid, html.split("CONTROL_IDS =")[1]
-                              .split("];")[0])
+                self.assertIn(cid, state_controls(GM))
         self.assertIn("filtersOpen", html)
         self.assertIn("layersOpen", html)
         self.assertIn('case "f": toggleMenu("filters")', html)
@@ -384,11 +393,12 @@ class Audit20261216Tests(unittest.TestCase):
 
 class ShareLinkPersistTest(unittest.TestCase):
     def test_persist_false_suppresses_moveend_save(self):  # 17
-        body = extract_function("applyStateObject")
-        branch = body.index("opts.persist === false")
-        suppress = body.index("suppressMove = true", branch)
+        schema = HTML[HTML.index("const STATE_SETTINGS"):
+                      HTML.index("function collectState")]
+        self.assertIn("if (opts.persist === false) setViewQuietly(v);", schema)
+        body = extract_function("setViewQuietly")
+        suppress = body.index("suppressMove = true")
         set_view = body.index("map.setView", suppress)
-        self.assertLess(branch, suppress)
         self.assertLess(suppress, set_view)
         # cleared on that moveend, with a no-move timeout fallback
         self.assertIn('map.on("moveend", clearSuppress)', body)
@@ -1004,15 +1014,15 @@ class WiringTest(unittest.TestCase):
         self.assertIn('id="lFollowFrameTrail">', HTML)
 
     def test_settings_persisted_and_shared(self):
-        for cid in ("lStaleFade", "lLabelDeclutter", "lCluster",
-                    "lTrailAltColor", "lFollowFrameTrail"):
-            self.assertIn('"%s"' % cid, HTML.split("const CONTROL_IDS")[1]
-                          .split("];")[0], cid + " in CONTROL_IDS")
-        for key in ("stalefade", "declutter", "cluster", "trailalt",
-                    "followframe"):
-            self.assertIn('"%s"' % key, HTML, key)
-            # written to the share URL and read back from it
-            self.assertGreaterEqual(HTML.count('"%s"' % key), 2, key)
+        # One schema row each: saved, and shared under its key
+        # (stateToUrl writes it, stateFromUrl reads it back).
+        controls = state_controls(GM)
+        for cid, key in (("lStaleFade", "stalefade"),
+                         ("lLabelDeclutter", "declutter"),
+                         ("lCluster", "cluster"),
+                         ("lTrailAltColor", "trailalt"),
+                         ("lFollowFrameTrail", "followframe")):
+            self.assertEqual(controls.get(cid), key, cid)
 
     def test_staleness_wiring(self):
         # canvas sprites desaturate by bucket (stale-1..3 levels)

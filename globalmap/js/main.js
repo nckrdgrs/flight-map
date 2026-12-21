@@ -2,24 +2,24 @@
 
 /* ---------- init ---------- */
 function applyFeatures() {
-  const f = config.features;
-  $("lAirports").disabled = !f.airports;
-  for (const id of AIRPORT_TYPE_BOXES) if ($(id)) $(id).disabled = !f.airports;
+  const airportsOn = featureOn("airports");
+  $("lAirports").disabled = !airportsOn;
+  for (const id of AIRPORT_TYPE_BOXES) if ($(id)) $(id).disabled = !airportsOn;
   /* seq++ so a response already in flight (toggled on before
      /api/config landed) cannot repopulate a disabled layer
      whose checkbox the user can no longer turn off. */
-  if (!f.airports) { airportsSeq++; clearAirports(); }
-  $("lMetar").disabled = !f.metar;
+  if (!airportsOn) { airportsSeq++; clearAirports(); }
+  $("lMetar").disabled = !featureOn("metar");
   /* A restored-on layer whose feature is off must not draw (its checkbox
      is disabled, so the user could not turn it off); the checked state
      is kept so the preference returns if the feature is re-enabled. */
-  if (!f.metar) metarLayer.clearLayers();
-  $("pbToggle").disabled = !f.playback;
-  if (!f.alerts) $("alertsSection").classList.add("is-hidden");
+  if (!featureOn("metar")) metarLayer.clearLayers();
+  $("pbToggle").disabled = !featureOn("playback");
+  if (!featureOn("alerts")) $("alertsSection").classList.add("is-hidden");
   if (!receiver && !receiversList.length) {
     $("lRings").disabled = true; $("lReceiverMarkers").disabled = true;
   }
-  if (f.plane_alert === false && classBoxes["plane-alert"])
+  if (!featureOn("plane_alert") && classBoxes["plane-alert"])
     classBoxes["plane-alert"].disabled = true;
   /* geofences/events/storage: feature-off disables the controls and
      clears the layer; the sections themselves say "off" (their
@@ -143,14 +143,19 @@ async function init() {
     const cfg = await getJSON("/api/config");
     if (cfg && cfg.receiver) config.receiver = cfg.receiver;
     if (cfg && Array.isArray(cfg.receivers)) config.receivers = cfg.receivers;
-    if (cfg && cfg.features) config.features = Object.assign({}, config.features, cfg.features);
+    if (cfg && cfg.features && typeof cfg.features === "object")
+      config.features = cfg.features;
+    /* One filter box per source the server knows (its receivers
+       included); a saved or shared on/off state waits for its box
+       in savedSourceState. */
+    if (cfg && Array.isArray(cfg.sources)) cfg.sources.forEach(ensureSourceBox);
     if (cfg && typeof cfg.carto_api_key === "string" && cfg.carto_api_key) {
       cartoApiKey = cfg.carto_api_key;
       if (settings.basemap === "dark" || settings.basemap === "light")
         setBasemap(settings.basemap);
     }
     config._raw = cfg;
-  } catch (e) { /* defaults: all features on, no receiver */ }
+  } catch (e) { /* no config: all features on, no receiver, no source boxes */ }
   if (typeof config.receiver.lat === "number" && typeof config.receiver.lon === "number") {
     receiver = {lat: config.receiver.lat, lon: config.receiver.lon};
     if (!savedView) {

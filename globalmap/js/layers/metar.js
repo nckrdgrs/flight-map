@@ -7,7 +7,7 @@ const FLTCAT_COLORS = {VFR: "#2ecc71", MVFR: "#29b6f6", IFR: "#ff1744", LIFR: "#
 const metarRenderer = L.canvas({padding: 0.3});
 let metarSeq = 0;
 async function refreshMetar() {
-  if (!$("lMetar").checked || !config.features.metar) return;
+  if (!$("lMetar").checked || !featureOn("metar")) return;
   const seq = ++metarSeq;
   try {
     const data = await getJSON("/api/metar?bbox=" + bboxParam());

@@ -69,7 +69,7 @@ const airportCanvas = new CanvasMarkerLayer({pane: "airports",
   draw: drawAirportCanvas, isEmpty: () => !airportItems.length});
 function clearAirports() { airportItems = []; airportCanvas.redraw(); }
 async function refreshAirports() {
-  if (!$("lAirports").checked || !config.features.airports) {
+  if (!$("lAirports").checked || !featureOn("airports")) {
     const status = $("airportStatus");
     if (status) status.textContent = "";
     return;
@@ -90,7 +90,7 @@ async function refreshAirports() {
     const data = await getJSON("/api/airports?bbox=" + bboxParam() +
       "&types=" + encodeURIComponent(types) + "&limit=2000");
     if (seq !== airportsSeq || !$("lAirports").checked ||
-        !config.features.airports) return;
+        !featureOn("airports")) return;
     updateAirportTypeCounts(data.type_counts);
     /* Surface cap/error instead of silently dropping types
        (heliports starve first under largest-first truncation). */

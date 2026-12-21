@@ -101,7 +101,7 @@ async function fillDetail(ac, root) {
   /* route + progress/ETA (item 9): only when adsbdb knows the
      route; progress/ETA only when the destination airport has
      coordinates. Labelled best-effort either way. */
-  if (config.features.route && flight) {
+  if (featureOn("route") && flight) {
     try {
       const rt = await getJSON("/api/route/" + encodeURIComponent(flight));
       if (sect("route")) {
@@ -181,7 +181,7 @@ async function fillDetail(ac, root) {
     return true;
   };
   const showWikipediaImage = async () => {
-    if (config.features.wikipedia_image === false || !sect("photo"))
+    if (!featureOn("wikipedia_image") || !sect("photo"))
       return false;
     try {
       const q = new URLSearchParams({
@@ -213,7 +213,7 @@ async function fillDetail(ac, root) {
     } catch (e) { return false; }
   };
   let shownImage = false;
-  if (config.features.photo) {
+  if (featureOn("photo")) {
     try {
       const data = await getJSON("/api/photo/" + hex);
       const ph = (data.photos || [])[0];
@@ -241,7 +241,7 @@ async function fillDetail(ac, root) {
   if (!shownImage && sect("photo")) sect("photo").remove();
 
   /* airframes messages */
-  if (config.features.airframes) {
+  if (featureOn("airframes")) {
     try {
       const url = "/api/airframes/" + hex + (flight ? "?callsign=" + encodeURIComponent(flight) : "");
       const data = await getJSON(url);
@@ -289,4 +289,111 @@ function openDetailPanel(title, html) {
   panel.setAttribute("aria-hidden", "false");
   syncRightDock();
   return $("detailBody");
+}
+
+/* ----- open/close, live refresh and route progress ----- */
+let detailRoute = null;   // {hex, route, ac, sect} for progress/ETA
+function renderRouteProgress() {
+  const dr = detailRoute;
+  if (!dr || !dr.sect || !dr.sect.isConnected ||
+      detailHex !== dr.hex) return;
+  const rt = dr.route;
+  const place = p => p ? esc([p.iata || p.icao || "",
+    p.name || p.municipality || ""].filter(Boolean).join(" ")) : "?";
+  let h = "<b>" + place(rt.origin) + " → " +
+          place(rt.destination) + "</b>";
+  const live = entries.get(dr.hex);
+  const ac = live ? live.ac : dr.ac;
+  const trail = (selectedHex === dr.hex) ? selectedTrailPoints : [];
+  const prog = routeProgress(rt, ac, trail, Date.now() / 1000);
+  if (prog) {
+    const bits = [];
+    if (prog.flownNm !== null)
+      bits.push(Math.round(prog.flownNm).toLocaleString() +
+                " nm flown (trail)");
+    bits.push(Math.round(prog.remainingNm).toLocaleString() +
+              " nm to destination");
+    if (prog.progressPct !== null)
+      bits.push(Math.round(prog.progressPct) + "% of the way");
+    if (prog.etaS !== null)
+      bits.push("ETA ~" + fmtTime(prog.etaTs) + " (" +
+                formatAge(prog.etaS) + " at current ground speed)");
+    if (prog.progressPct !== null)
+      h += '<div class="route-progress"><div style="width:' +
+           prog.progressPct.toFixed(1) + '%"></div></div>';
+    h += "<br>" + esc(bits.join(" · "));
+  }
+  h += '<br><span class="muted">route best-effort (adsbdb), may ' +
+       "be stale" + (prog ? "; progress/ETA from trail + current " +
+       "ground speed, straight-line" :
+       "; progress/ETA unavailable (no destination coordinates)") +
+       "</span>";
+  dr.sect.innerHTML = h;
+}
+function openAircraftDetail(ac) {
+  if (!ac || !ac.hex) return;
+  if (!searchGoto) searchSeq++;  // manual pick beats pending search
+  detailHex = ac.hex;
+  detailRoute = null;
+  detailProfile = null;
+  showSelectedTrail(ac.hex);   // selected trail while open, Trails toggle or not
+  const root = openDetailPanel(labelFor(ac), detailHtml(ac));
+  const pred = root.querySelector('[data-sect="prediction"]');
+  if (pred) {
+    const txt = predictionText(ac);
+    if (txt) pred.innerHTML = txt; else pred.remove();
+  }
+  const btn = root.querySelector("[data-follow]");
+  if (btn) btn.addEventListener("click", () =>
+    setFollow(followHex === ac.hex ? null : ac.hex));
+  syncFollowUI();
+  $("starMsg").textContent = "";
+  paintStar(ac);
+  ensureWatchState(ac);
+  $("detailStar").onclick = () => toggleStar(ac);
+  fillDetail(ac, root);
+  fillProfile(ac, root);
+}
+function closeAircraftDetail() {
+  /* Manual dismiss (✕, Esc, opening another mobile sheet): a
+     pending search must not reopen the detail when it lands.
+     Before the early return, so Esc with no detail open still
+     dismisses the pending search. Search's own goto is exempt. */
+  if (!searchGoto) searchSeq++;
+  pendingSelectedHex = null;
+  if (!detailHex && !$("detailPanel").classList.contains("open")) return;
+  const hex = detailHex;
+  detailHex = null;
+  detailRoute = null;
+  detailProfile = null;
+  $("detailPanel").classList.remove("open");
+  $("detailPanel").setAttribute("aria-hidden", "true");
+  syncRightDock();
+  if (hex) clearSelectedTrail(hex);
+}
+/* No timer of its own: refreshAircraft calls this after every poll. */
+function refreshDetailLive() {
+  if (!detailHex) return;
+  const e = entries.get(detailHex);
+  const el = $("detailBody").querySelector('[data-live="pos"]');
+  if (!el) return;
+  if (!e) {
+    el.textContent = "no longer in view — last shown position may be stale";
+    return;
+  }
+  const ac = e.ac;
+  const alt = ac.alt_baro === "ground" ? "ground"
+    : (typeof ac.alt_baro === "number"
+       ? ac.alt_baro.toLocaleString() + " ft" : "—");
+  el.textContent = "alt " + alt + " · gs " + fmtNum(ac.gs) +
+    " kt · track " + fmtNum(ac.track) + "°";
+  const ageEl = $("detailBody").querySelector('[data-live="age"]');
+  if (ageEl) ageEl.textContent = ageText(liveAgeS(e));
+  const pred = $("detailBody")
+    .querySelector('[data-sect="prediction"]');
+  if (pred) {
+    const txt = predictionText(ac);
+    if (txt) pred.innerHTML = txt;
+  }
+  renderRouteProgress();
 }

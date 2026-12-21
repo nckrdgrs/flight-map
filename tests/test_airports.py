@@ -6,7 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
-from frontend_source import read_frontend  # noqa: E402
+from frontend_source import read_frontend, state_controls  # noqa: E402
 import xml.etree.ElementTree as ET
 
 sys.path.insert(
@@ -550,9 +550,8 @@ class FrontendTests(unittest.TestCase):
         self.assertIn("METAR weather", html)
         self.assertIn("function airportTypesForZoom(zoom)", html)
         self.assertIn('"/api/airports?bbox="', html)
-        self.assertIn('"lAirports"', html)  # persisted controls
-        self.assertIn('flag("lAirports", "airports")', html)
-        self.assertIn('flag("airports", "lAirports")', html)
+        # saved and shared through the settings schema
+        self.assertEqual(state_controls(ROOT / "globalmap")["lAirports"], "airports")
         self.assertIn("refreshAirports(); refreshMetar();", html)
         self.assertIn("OurAirports (public domain)", html)
         # canvas-drawn airport/heliport glyphs from the served SVGs
@@ -570,7 +569,8 @@ class FrontendTests(unittest.TestCase):
                          ("lAirportSeaplane", "seaplane_base")]:
             self.assertIn('id="%s" data-airport-type="%s" checked'
                           % (box, typ), html)
-            self.assertIn('"%s"' % box, html)  # CONTROL_IDS
+            # saved, and shared as one "aptypes" list
+            self.assertIsNone(state_controls(ROOT / "globalmap")[box])
             self.assertIn('id="airportCount-%s"' % typ, html)
         self.assertIn("function selectedAirportTypes()", html)
         self.assertIn("zoomTypes.includes(t)", html)
@@ -588,9 +588,9 @@ class FrontendTests(unittest.TestCase):
         self.assertIn('"&limit=2000"', html)
         # In-flight response must not repopulate a layer the
         # server config disabled after the toggle.
-        self.assertIn("!config.features.airports) return", html)
+        self.assertIn('!featureOn("airports")) return', html)
         self.assertIn(
-            "if (!f.airports) { airportsSeq++;", html)
+            "if (!airportsOn) { airportsSeq++;", html)
 
     def test_airport_icons_subordinate_to_aircraft(self):
         html, css = self.html, self.css
