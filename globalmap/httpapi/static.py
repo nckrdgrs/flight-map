@@ -24,6 +24,14 @@ STYLE = APP_DIR / "style.css"
 # The map's scripts (js/**/*.js, loaded in order by index.html).
 JS_DIR = APP_DIR / "js"
 _SCRIPT_PATH_RE = re.compile(r"^/js/(?:[a-z0-9-]+/)*[a-z0-9-]+\.js$")
+# Vendored Leaflet (assets/leaflet/, see its README): served from
+# here so the map needs no CDN. Only these names, by type.
+LEAFLET_DIR = APP_DIR / "assets" / "leaflet"
+_LEAFLET_PATH_RE = re.compile(
+    r"^/leaflet/(?:leaflet\.(js|css)|images/[a-z0-9-]+\.(png))$")
+_LEAFLET_TYPES = {"js": "application/javascript; charset=utf-8",
+                  "css": "text/css; charset=utf-8",
+                  "png": "image/png"}
 
 
 AIRPORT_ICON = APP_DIR / "assets" / "airport.svg"
@@ -134,6 +142,19 @@ class StaticRoutes:
             return
         self.send_revalidated(target.read_bytes(),
                               "application/javascript; charset=utf-8")
+
+    def get_leaflet(self, path, qs):
+        # GET /leaflet/leaflet.js, /leaflet/leaflet.css or
+        # /leaflet/images/<name>.png (leaflet.css loads the images
+        # relative to itself). Revalidated like the scripts, so an
+        # upgrade reaches browsers on the next load.
+        m = _LEAFLET_PATH_RE.match(path)
+        target = LEAFLET_DIR / path[len("/leaflet/"):] if m else None
+        if target is None or not target.is_file():
+            self.send_body("not found", "text/plain", 404)
+            return
+        self.send_revalidated(target.read_bytes(),
+                              _LEAFLET_TYPES[m.group(1) or m.group(2)])
 
     def get_runway_icon(self, path, qs):
         # GET /airport.svg or /heliport.svg
