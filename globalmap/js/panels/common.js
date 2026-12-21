@@ -1,4 +1,10 @@
 "use strict";
+/* global $, SOURCE_NAME_RE, applyFilters, entries, esc, findAndFollow,
+   map, saveState, setFollow, showSelectedTrail, sourceBoxes */
+/* exported receiversList, pendingSelectedHex, pendingSelectedUntil,
+   setPendingSelected, VIEWS_KEY, numOrNull, sectionOpen, mutedNote,
+   historyOffNote, gotoAircraft, listItem, fmtDateTime, entryItem,
+   showingRow, savedSourceState, ensureSourceBox */
 
 /* ---------- receivers, analysis, watchlist, views, share, export ---------- */
 let receiversList = [];            // [{name,lat,lon,primary}] from /api/config

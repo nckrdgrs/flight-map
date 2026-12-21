@@ -1,4 +1,6 @@
 "use strict";
+/* global $, COLORS, esc, receiver, receiversList, ringLayer */
+/* exported drawReceiver, setupReceiverLayer */
 
 /* ---------- receiver & range rings ---------- */
 function drawReceiver() {
@@ -22,7 +24,7 @@ function drawReceiver() {
     if (!showRings) continue;
     for (const nm of [50, 100, 150, 200]) {
       L.circle([r.lat, r.lon], {
-        radius: nm * 1852, color: r.primary ? "#c0392b" : "#1565c0",
+        radius: nm * 1852, color: r.primary ? COLORS.crimson : COLORS.blue,
         weight: 1, opacity: 0.55, fill: false, dashArray: "4 4", interactive: false
       }).addTo(ringLayer);
       L.tooltip({permanent: true, direction: "center", className: "muted", opacity: 0.8})

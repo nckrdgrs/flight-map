@@ -1,4 +1,8 @@
 "use strict";
+/* exported config, featureOn, receiver, entries, followHex,
+   followFrameExtent, followCenteringMove, iconManifest, iconSvgCache,
+   iconPending, suppressMove, resizingMap, playback, interestingHexes,
+   rareHexes */
 
 /* ---------- state ---------- */
 /* Receiver, features and the source list come from /api/config
@@ -18,4 +22,5 @@ const iconPending = new Set();       // names being fetched
 let suppressMove = false;
 let resizingMap = false;   // syncRightDock's invalidateSize: no save
 let playback = {active: false, playing: false, from: 0, to: 0, byHex: new Map(), bucketWidth: null, sampled: false};
-let interestingHexes = new Set(), rareHexes = new Set();
+let interestingHexes = new Set();
+let rareHexes = new Set();

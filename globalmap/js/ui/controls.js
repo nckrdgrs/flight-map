@@ -1,5 +1,11 @@
 "use strict";
+/* global $, STATE_KEY, applyWheelZoomPx, closeAircraftDetail,
+   closeMobileSheets, closeRailMenus, fetchHistory, map, playback,
+   refreshAircraft, refreshAirports, refreshIcons, refreshMetar,
+   refreshTrails, renderLegend, renderPlayback, resizingMap, saveState,
+   setBasemap, settings, suppressMove, syncRightDock, toggleInfoPanel */
 
+(() => {
 /* ---------- panel collapse ---------- */
 function syncPanelToggle() {
   $("panelToggle").setAttribute("aria-expanded",
@@ -74,3 +80,8 @@ function setupControls() {
     }, 600);
   });
 }
+
+Object.assign(globalThis, {
+  syncPanelToggle, togglePanel, setupControls,
+});
+})();

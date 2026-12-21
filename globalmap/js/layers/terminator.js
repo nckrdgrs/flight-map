@@ -1,5 +1,7 @@
 "use strict";
+/* global $, COLORS, normLon, terminatorLayer */
 
+(() => {
 /* ---------- day/night terminator ---------- */
 function terminatorPolygon(date) {
   const rad = Math.PI / 180;
@@ -29,11 +31,16 @@ function drawTerminator() {
   terminatorLayer.clearLayers();
   if (!$("lTerminator").checked) return;
   L.polygon(terminatorPolygon(new Date()), {
-    color: "#1a237e", weight: 1, opacity: 0.6,
-    fillColor: "#0d1440", fillOpacity: 0.35, interactive: false
+    color: COLORS.navy, weight: 1, opacity: 0.6,
+    fillColor: COLORS.midnight, fillOpacity: 0.35, interactive: false
   }).addTo(terminatorLayer);
 }
 /* Day/night terminator toggle. */
 function setupTerminator() {
   $("lTerminator").addEventListener("change", drawTerminator);
 }
+
+Object.assign(globalThis, {
+  drawTerminator, setupTerminator,
+});
+})();

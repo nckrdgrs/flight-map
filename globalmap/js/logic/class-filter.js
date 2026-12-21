@@ -1,5 +1,7 @@
 "use strict";
+/* global isEmergency, isMilitary */
 
+(() => {
 /* ---------- category filters ----------
    Primary class comes from the server (ac.cls, classify_aircraft);
    military / emergency / plane-alert are flags on top. Semantics:
@@ -70,3 +72,9 @@ if (typeof module === "object" && module && module.exports)
   module.exports = {
     AIRCRAFT_CLASSES, CLASS_IDS, FLAG_CLASS_IDS, PRIMARY_CLASS_IDS,
     classPasses, onlyClassState, onlyPaCategoryState};
+
+Object.assign(globalThis, {
+  AIRCRAFT_CLASSES, CLASS_IDS, FLAG_CLASS_IDS, classPasses,
+  onlyClassState, onlyPaCategoryState,
+});
+})();

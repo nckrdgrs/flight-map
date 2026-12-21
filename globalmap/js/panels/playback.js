@@ -1,5 +1,12 @@
 "use strict";
+/* global $, aircraftCanvas, aircraftLook, applyFilters, bboxParam,
+   clearSelectedTrail, detailHex:writable, displayLabel, drawPrediction,
+   esc, fmtTime, getJSON, isEmergency, labelFor, labelPriority,
+   labelsVisible, map, openDetailPanel, pbItems:writable,
+   pendingSelectedHex:writable, planLabelDeclutter, playback,
+   refreshAircraft, selectedHex, setStatus */
 
+(() => {
 /* ---------- playback ---------- */
 function bearingDeg(p1, p2) {
   const rad = Math.PI / 180;
@@ -168,3 +175,9 @@ function setupPlayback() {
     $("pbPlay").textContent = "⏸ Pause";
   });
 }
+
+Object.assign(globalThis, {
+  fetchHistory, openPlaybackDetail, renderPlayback, playbackStep,
+  setupPlayback,
+});
+})();

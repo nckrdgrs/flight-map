@@ -1,7 +1,13 @@
 "use strict";
+/* global $, COLORS, CanvasMarkerLayer, api, bboxParam, esc, featureOn,
+   getJSON, makeProjector, map, saveState, svgSprite */
+/* exported airportsSeq, airportItems */
 
-/* ---------- airports (OurAirports, server-cached) ---------- */
 let airportsSeq = 0;
+let airportItems = [];   // also read by tests/e2e/smoke.js
+
+(() => {
+/* ---------- airports (OurAirports, server-cached) ---------- */
 const AIRPORT_TYPE_LABELS = {large_airport: "Large airport",
   medium_airport: "Medium airport", small_airport: "Small airport",
   heliport: "Heliport", seaplane_base: "Seaplane base"};
@@ -40,11 +46,10 @@ function updateAirportTypeCounts(counts) {
    aircraft), up to 2000 per view; previously each was a DOM marker
    with a CSS mask, drop-shadow, popup and tooltip, all rebuilt on
    every pan. Same look: type colour, 40% opacity, zoom-scaled. */
-const AIRPORT_COLORS = {large_airport: "#90caf9", medium_airport: "#a5d6a7",
-  small_airport: "#ce93d8", heliport: "#ffcc80", seaplane_base: "#ffcc80"};
+const AIRPORT_COLORS = {large_airport: COLORS.paleBlue, medium_airport: COLORS.mint,
+  small_airport: COLORS.lilac, heliport: COLORS.peach, seaplane_base: COLORS.peach};
 const AIRPORT_OPACITY = 0.4;
 const airportSvg = {};   // "airport" | "heliport" -> svg text
-let airportItems = [];
 function drawAirportCanvas(ctx, b, dpr) {
   const proj = makeProjector();
   ctx.globalAlpha = AIRPORT_OPACITY;
@@ -53,7 +58,7 @@ function drawAirportCanvas(ctx, b, dpr) {
     if (x < b.min.x - 30 || x > b.max.x + 30 ||
         y < b.min.y - 30 || y > b.max.y + 30) continue;
     const name = ap.type === "heliport" ? "heliport" : "airport";
-    const color = AIRPORT_COLORS[ap.type] || "#90caf9";
+    const color = AIRPORT_COLORS[ap.type] || COLORS.paleBlue;
     const svg = airportSvg[name];
     const sp = svg && svgSprite("a|" + name + "|" + color + "|" + ap.size + "|" + dpr,
       svg, color, ap.size, dpr, 2, 0, () => airportCanvas.redraw());
@@ -145,3 +150,9 @@ function setupAirports() {
     saveState(); refreshAirports();
   });
 }
+
+Object.assign(globalThis, {
+  AIRPORT_TYPE_LABELS, AIRPORT_TYPE_BOXES, selectedAirportTypes,
+  airportCanvas, clearAirports, refreshAirports, setupAirports,
+});
+})();

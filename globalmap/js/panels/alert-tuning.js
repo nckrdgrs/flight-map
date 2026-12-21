@@ -1,5 +1,7 @@
 "use strict";
+/* global $, api, fmtDateTime, getJSON, listItem */
 
+(() => {
 /* ---------- alert tuning (item 10) ----------
    Server-persisted (see app.py): this UI edits the whole tuning
    document; blank numeric fields mean "env default". */
@@ -167,7 +169,7 @@ function renderAlertTuning(data, opts) {
   const mutes = t.mutes || [];
   if (!mutes.length)
     ul.appendChild(listItem("no mutes", null, "muted"));
-  mutes.forEach((m, i) => {
+  mutes.forEach(m => {
     const li = document.createElement("li");
     li.className = "mute-row";
     const span = document.createElement("span");
@@ -299,3 +301,8 @@ function wireAlertTuning() {
     if ($("alertTuningSection").open) refreshAlertTuning();
   });
 }
+
+Object.assign(globalThis, {
+  refreshAlertTuning, muteAlertHex, wireAlertTuning,
+});
+})();

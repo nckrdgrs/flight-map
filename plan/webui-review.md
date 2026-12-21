@@ -285,10 +285,11 @@ the full suite plus the browser smoke test before each merge.
 
 ### Phase 5: scope and lint (`refactor/webui-scope`)
 
-- [ ] C2: wrap per-file private names, starting with the 180 single-file globals.
-- [ ] T2: ESLint in CI (`no-undef`, `no-unused-vars`, `no-redeclare`).
-- [ ] C8: palette as CSS variables plus one JS colour table.
+- [x] C2: wrap per-file private names, starting with the 180 single-file globals.
+- [x] T2: ESLint in CI (`no-undef`, `no-unused-vars`, `no-redeclare`).
+- [x] C8: palette as CSS variables plus one JS colour table.
 - Done when: CI lint is green, and the top-level global count is down from 452 to the names files actually share.
+- Result: by the end of Phase 4 there were 492 top-level names; 302 are used by another file, 190 were private. 40 of the 53 files now hold their private names in a `(() => { ... })()` wrapper (the other 13 have none) and give out shared functions and constants with a closing `Object.assign(globalThis, {...})`. Shared `let` state stays at the top, because other files reassign it. Each file's header lists its imports (`/* global */`, with `:writable` on the 54 cross-file writes) and its top-level exports (`/* exported */`). Top-level names: 305, which is the 302 shared plus `airportItems`, `metarRenderer` and `updateUrl` for the smoke test. ESLint 10 runs in a new CI job "lint" (`eslint.config.mjs`), with `no-global-assign` as well as the three planned rules. `no-unused-vars` is set to `vars: "local"`, because a file that only writes shared state would otherwise be reported. `tests/test_frontend_scope.py` checks that each shared name has one home and is used elsewhere, and that no import is stale. Lint found 3 unused locals, now removed. The palette: `js/logic/colors.js` has 41 colours in one `COLORS` table, and `style.css` opens with 25 `:root` variables. The 14 colours both use have the same name in both. No hex literal is left anywhere else, and every value is unchanged. `tests/test_frontend_colors.py` guards this. The smoke test's filter-click count now wraps `updateNearest`, because `applyFilters` is private.
 
 ### Phase 6: UI layout (`feat/webui-panel-groups`), after you choose
 

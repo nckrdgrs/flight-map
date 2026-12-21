@@ -1,8 +1,14 @@
 "use strict";
+/* global $, COLORS, corridorLayer, corridorRenderer, entries,
+   followHex, getJSON, map, normLon, playback, predictionLayer,
+   selectedHex */
+/* exported corridorsSeq, corridorItems */
 
-/* ----- corridors + prediction cone ----- */
 let corridorsSeq = 0;
 let corridorItems = [];   // {from, to, weight, tip} for hover
+
+(() => {
+/* ----- corridors + prediction cone ----- */
 async function refreshCorridors() {
   if (!$("lCorridors") || !$("lCorridors").checked) return;
   const seq = ++corridorsSeq;
@@ -20,7 +26,7 @@ async function refreshCorridors() {
     for (const e of edges) {
       const ratio = Math.log1p(e.count || 0) / Math.log1p(max);
       const weight = 1 + 5 * ratio;
-      L.polyline([e.from, e.to], {color: "#ffb300", interactive: false,
+      L.polyline([e.from, e.to], {color: COLORS.amber, interactive: false,
         weight: weight, opacity: 0.15 + 0.65 * ratio,
         renderer: corridorRenderer}).addTo(corridorLayer);
       items.push({from: e.from, to: e.to, weight: weight,
@@ -81,11 +87,11 @@ function drawPrediction() {
     left.push(pt.l); right.push(pt.r);
   }
   L.polygon([[origin.lat, origin.lng]].concat(left, right.slice().reverse()), {
-    color: "#ff9100", weight: 1, opacity: 0.7,
-    fillColor: "#ff9100", fillOpacity: 0.12, interactive: false
+    color: COLORS.orange, weight: 1, opacity: 0.7,
+    fillColor: COLORS.orange, fillOpacity: 0.12, interactive: false
   }).addTo(predictionLayer);
   L.polyline([[origin.lat, origin.lng]].concat(pts.map(x => x.c)), {
-    color: "#ff9100", weight: 2, dashArray: "5 5", interactive: false
+    color: COLORS.orange, weight: 2, dashArray: "5 5", interactive: false
   }).addTo(predictionLayer);
   /* Horizon times are text on the cone itself (rotated along its
      centreline), not boxed labels, anchored at the tick crossing
@@ -129,7 +135,7 @@ function drawPrediction() {
   };
   pts.forEach(({min, c, l, r}) => {
     L.polyline([l, r], {
-      color: "#ff9100", weight: 1.5, opacity: 0.9,
+      color: COLORS.orange, weight: 1.5, opacity: 0.9,
       dashArray: "4 4", interactive: false
     }).addTo(predictionLayer);
     if (conePx < 90 || (conePx < 280 && min < 10)) return;
@@ -151,3 +157,8 @@ function drawPrediction() {
     })}).addTo(predictionLayer);
   });
 }
+
+Object.assign(globalThis, {
+  refreshCorridors, drawPrediction,
+});
+})();

@@ -1,4 +1,16 @@
 "use strict";
+/* global $, ANALYSIS_SUB_IDS, addWatchlist, applyFilters,
+   copyShareLink, corridorItems:writable, corridorLayer,
+   corridorsSeq:writable, createWatchlist, drawPrediction, drawReceiver,
+   ensureSourceBox, exportHistory, map, paletteIndex:writable, receiver,
+   receiversList:writable, refreshAnalysis, refreshCorridors,
+   refreshCoverage, refreshReceiverSection, renderPalette,
+   renderSavedViews, saveCurrentView, saveState,
+   savedWatchlistFilter:writable, scheduleUrlUpdate, sectionOpen,
+   setMenuOpen, takeScreenshot, toggleHelp, toggleInfoPanel, toggleMenu,
+   togglePalette, updateNearest, wireAlertTuning, wireGeofenceEvents,
+   wireInterestingTuning */
+/* exported wireNewSections, applyReceiversFromConfig */
 
 /* ----- wiring for the new sections ----- */
 function wireNewSections() {

@@ -1,4 +1,7 @@
 "use strict";
+/* global $, COLORS, clusterBadges, colorFor, displayLabel, entries,
+   labelsVisible, map */
+/* exported exportHistory, takeScreenshot */
 
 /* ----- export + screenshot ----- */
 function exportHistory() {
@@ -15,7 +18,7 @@ async function takeScreenshot() {
   const canvas = document.createElement("canvas");
   canvas.width = size.x; canvas.height = size.y;
   const ctx = canvas.getContext("2d");
-  ctx.fillStyle = "#10151c"; ctx.fillRect(0, 0, size.x, size.y);
+  ctx.fillStyle = COLORS.night; ctx.fillRect(0, 0, size.x, size.y);
   const mapRect = map.getContainer().getBoundingClientRect();
   const tiles = [...document.querySelectorAll(".leaflet-tile-loaded, .leaflet-tile")]
     .filter(img => img.src && img.getBoundingClientRect().width > 0);
@@ -37,10 +40,10 @@ async function takeScreenshot() {
     if (pt.x < -20 || pt.y < -20 || pt.x > size.x + 20 || pt.y > size.y + 20) continue;
     ctx.beginPath(); ctx.arc(pt.x, pt.y, 4, 0, 2 * Math.PI);
     ctx.fillStyle = colorFor(e.ac); ctx.fill();
-    ctx.strokeStyle = "#111"; ctx.lineWidth = 1; ctx.stroke();
+    ctx.strokeStyle = COLORS.ink; ctx.lineWidth = 1; ctx.stroke();
     if (labelsVisible() && !e.labelHidden) {
-      ctx.font = "600 11px system-ui"; ctx.fillStyle = "#111";
-      ctx.shadowColor = "#fff"; ctx.shadowBlur = 3;
+      ctx.font = "600 11px system-ui"; ctx.fillStyle = COLORS.ink;
+      ctx.shadowColor = COLORS.white; ctx.shadowBlur = 3;
       ctx.fillText(displayLabel(e.ac), pt.x + 7, pt.y + 4);
       ctx.shadowBlur = 0;
     }
@@ -52,8 +55,8 @@ async function takeScreenshot() {
         pt.y > size.y + 20) continue;
     ctx.beginPath(); ctx.arc(pt.x, pt.y, 15, 0, 2 * Math.PI);
     ctx.fillStyle = "rgba(21,101,192,.9)"; ctx.fill();
-    ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.stroke();
-    ctx.fillStyle = "#fff"; ctx.font = "800 12px system-ui";
+    ctx.strokeStyle = COLORS.white; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = COLORS.white; ctx.font = "800 12px system-ui";
     ctx.textAlign = "center";
     ctx.fillText(String(badge.count), pt.x, pt.y + 4);
     ctx.textAlign = "left";
@@ -61,7 +64,7 @@ async function takeScreenshot() {
   }
   ctx.fillStyle = "rgba(18,22,28,.85)";
   ctx.fillRect(8, size.y - 30, 330, 22);
-  ctx.fillStyle = "#eee"; ctx.font = "12px system-ui";
+  ctx.fillStyle = COLORS.snow; ctx.font = "12px system-ui";
   ctx.fillText("flight map · " + new Date().toLocaleString() + " · " + drawn + " aircraft",
                14, size.y - 15);
   try {

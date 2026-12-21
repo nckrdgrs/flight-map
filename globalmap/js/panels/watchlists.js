@@ -1,4 +1,10 @@
 "use strict";
+/* global $, api, applyFilters, detailHex, entries, getJSON,
+   historyOffNote, listItem, mutedNote, paintStar, refreshIcons,
+   savedWatchlistFilter:writable */
+/* exported watchState, watchKeys, parseWatchData, defaultWatchlist,
+   watchlistSeq, watchApi, renderWatchlistFilterOptions,
+   renderWatchlistList, refreshWatchlist, addWatchlist, createWatchlist */
 
 /* ----- named watchlists: data, API and the Watchlists section ----- */
 /* watchState: {lists: [{id,name,enabled,entries:Set}], defaultId,

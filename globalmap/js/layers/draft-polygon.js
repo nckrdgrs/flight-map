@@ -1,4 +1,11 @@
 "use strict";
+/* global $, drawGeofences, drawLayer, featureOn,
+   fenceDrawSnapshot:writable, fenceEditorOpen, fenceMode:writable,
+   fenceVertices:writable, map, normLon, openFenceEditor,
+   syncPanelToggle, togglePanel, validColor */
+/* exported draftColor, renderDraft, setFenceMode, startDrawing,
+   finishDrawing, cancelDrawing, undoVertex, insertVertexNearest,
+   polygonProblem */
 
 /* ----- draft polygon: drawing + vertex editing (hand-rolled) ----- */
 function draftColor() { return validColor($("gfColor") && $("gfColor").value); }

@@ -21,6 +21,19 @@ env:
   FLIGHTMAP_REQUIRE_ALL: "1"
 
 jobs:
+  lint:
+    name: JS lint (ESLint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      # Pinned majors; the rules are in eslint.config.mjs.
+      - run: npm install --no-save --no-package-lock eslint@10 globals@17
+      - run: npx eslint globalmap/js
+
   unit:
     name: Python + Node logic tests
     runs-on: ubuntu-latest

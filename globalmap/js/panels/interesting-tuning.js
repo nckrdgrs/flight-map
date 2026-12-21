@@ -1,5 +1,9 @@
 "use strict";
+/* global $, api, getJSON, refreshDeviations, refreshIconCoverage,
+   refreshInteresting, refreshPasses, refreshPlaneAlertStatus,
+   refreshVisitors, sectionOpen, updatePlaneAlertList */
 
+(() => {
 /* ----- interesting-detector tuning (item 14) -----
    Server-persisted (see app.py): blank numeric fields mean
    env/default, presets just fill the fields for review. */
@@ -154,3 +158,8 @@ function refreshAnalysis() {
     refreshPlaneAlertStatus();
   updatePlaneAlertList();
 }
+
+Object.assign(globalThis, {
+  wireInterestingTuning, refreshAnalysis,
+});
+})();

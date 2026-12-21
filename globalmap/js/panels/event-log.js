@@ -1,8 +1,15 @@
 "use strict";
+/* global $, COLORS, closeAircraftDetail, closeMobileSheets, entries,
+   esc, eventLayer, featureOn, findAndFollow, getJSON, listItem, map,
+   numOrNull, saveState, setFollow, setPendingSelected,
+   showSelectedTrail, syncRightDock */
+/* exported eventHexTimer */
 
+let eventHexTimer = null;
+
+(() => {
 /* ---------- event log (right Info panel) ---------- */
 let eventSeq = 0;
-let eventHexTimer = null;
 function eventTsMs(ts) {
   if (typeof ts === "number" && isFinite(ts))
     return ts > 1e12 ? ts : ts * 1000;
@@ -47,8 +54,8 @@ function gotoEvent(ev) {
     const d = eventDetails(ev);
     const label = String(d.flight || d.callsign || ev.flight ||
                          hex || "event");
-    L.circleMarker([lat, lon], {radius: 9, color: "#ff9100", weight: 2,
-      fillColor: "#ff9100", fillOpacity: 0.25})
+    L.circleMarker([lat, lon], {radius: 9, color: COLORS.orange, weight: 2,
+      fillColor: COLORS.orange, fillOpacity: 0.25})
       .bindTooltip(esc(eventKindLabel(ev.kind)) + " · " + esc(label),
                    {permanent: true, direction: "top", opacity: 0.92})
       .addTo(eventLayer);
@@ -138,3 +145,8 @@ function openEventLog() {
   sect.scrollIntoView({block: "nearest"});
   refreshEvents();
 }
+
+Object.assign(globalThis, {
+  refreshEvents, openEventLog,
+});
+})();

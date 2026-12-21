@@ -1,5 +1,6 @@
 "use strict";
 
+(() => {
 /* Pure detail-panel depth logic (refinement bundle 3, item 9);
    tested directly under node (tests/js/logic.test.js).
    No DOM, no Leaflet. */
@@ -96,3 +97,8 @@ if (typeof module === "object" && module && module.exports)
   module.exports = {
     detailNum, detailHaversineNm, airportCoords, trailDistanceNm,
     routeProgress, nearestIndexByTs};
+
+Object.assign(globalThis, {
+  routeProgress, nearestIndexByTs,
+});
+})();

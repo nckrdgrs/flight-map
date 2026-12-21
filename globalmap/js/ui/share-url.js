@@ -1,5 +1,8 @@
 "use strict";
+/* global $, applyStateObject, followHex, pendingSelectedHex,
+   selectedHex:writable, setPendingSelected, stateFromUrl, stateToUrl */
 
+(() => {
 /* ----- shareable URL state (hash; takes precedence over localStorage) ----- */
 let urlTimer = null, urlReady = false;
 function scheduleUrlUpdate() {
@@ -7,7 +10,7 @@ function scheduleUrlUpdate() {
   clearTimeout(urlTimer);
   urlTimer = setTimeout(updateUrl, 400);
 }
-function updateUrl() {
+function updateUrl() {   // also tests/e2e/smoke.js
   try {
     const p = stateToUrl();
     const sel = followHex || selectedHex;
@@ -49,3 +52,8 @@ async function copyShareLink() {
     ta.remove();
   }
 }
+
+Object.assign(globalThis, {
+  scheduleUrlUpdate, updateUrl, parseUrlState, copyShareLink,
+});
+})();

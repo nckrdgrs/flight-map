@@ -1,5 +1,13 @@
 "use strict";
+/* global $, entries, getJSON, haversineNm, isEmergency, labelFor, map,
+   openAircraftDetail, programmaticMove, receiver, sectionOpen,
+   setFollow, setPendingSelected */
+/* exported searchSeq, searchGoto */
 
+let searchSeq = 0;
+let searchGoto = false;
+
+(() => {
 /* ---------- search & nearest ---------- */
 function findAndFollow(ac) {
   setFollow(ac.hex);
@@ -7,8 +15,6 @@ function findAndFollow(ac) {
     map.setView([ac.lat, ac.lon], Math.max(map.getZoom(), 10)), 900);
   openAircraftDetail(ac);
 }
-let searchSeq = 0;
-let searchGoto = false;
 function searchNorm(v) {
   return String(v || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 }
@@ -152,3 +158,8 @@ function setupSearch() {
   $("searchBtn").addEventListener("click", doSearch);
   $("searchBox").addEventListener("keydown", ev => { if (ev.key === "Enter") doSearch(); });
 }
+
+Object.assign(globalThis, {
+  findAndFollow, updateNearest, setupSearch,
+});
+})();

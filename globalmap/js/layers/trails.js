@@ -1,4 +1,6 @@
 "use strict";
+/* global $, COLORS, bboxParam, getJSON, trailLayer, trailRenderer */
+/* exported trailsSeq, refreshTrails, setupTrails */
 
 /* ---------- trails ---------- */
 /* Up to 1000 trails x 5 fade segments, redrawn every 15 s: one
@@ -28,12 +30,12 @@ async function refreshTrails() {
           const a = Math.floor(i * (pts.length - 1) / chunks);
           const b = Math.floor((i + 1) * (pts.length - 1) / chunks);
           if (b <= a) continue;
-          L.polyline(pts.slice(a, b + 1), {color: "#1565c0", weight: 2,
+          L.polyline(pts.slice(a, b + 1), {color: COLORS.blue, weight: 2,
             opacity: baseOpacity * (0.15 + 0.85 * (i + 1) / chunks),
             interactive: false, renderer: trailRenderer}).addTo(trailLayer);
         }
       } else {
-        L.polyline(pts, {color: "#1565c0", weight: 2,
+        L.polyline(pts, {color: COLORS.blue, weight: 2,
           opacity: baseOpacity, interactive: false,
           renderer: trailRenderer}).addTo(trailLayer);
       }
