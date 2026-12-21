@@ -321,7 +321,7 @@ What modules would give here:
 Why we are staying with classic scripts for now:
 - **The cost is large.** About 450 shared names need an `import`/`export` written for them, across all 47 files, in one large PR.
 - **The text-based frontend tests (`tests/test_frontend.py`) would mostly need rewriting.**
-- **Modules have stricter rules.** They are always strict mode, run deferred, and load only over HTTP (not `file://`). That needs care with the inline config and the smoke test.
+- **Every cross-file reference changes at once.** Strict mode is not a cost here: every file already starts with `"use strict"`, and there is no inline script. But a module's top-level functions stop being globals, so every cross-file reference breaks until its `import` exists. There is no gradual path short of a shim.
 - **Wrapping and lint give most of the safety.** Wrapping private names per file (C2) plus ESLint `no-undef`/`no-redeclare` (T2) give most of the benefit at a fraction of the risk. Nobody else writes code against this page, so module boundaries matter less than they would in a shared codebase.
 
 When to revisit: if the frontend keeps growing past about 10k lines, or a second person starts working on it. After Phases 3–5, every file's shared names are explicit, so a module move then becomes mostly mechanical.
