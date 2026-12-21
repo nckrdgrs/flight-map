@@ -58,6 +58,11 @@ body.right-open #followbar { left: calc((100% - 344px) / 2); }
 .side-body { padding: 0 10px 10px; }
 .side-panel details { border-top: 1px solid var(--border); padding: 6px 0; }
 .side-panel summary { cursor: pointer; font-weight: 600; padding: 2px 0; }
+/* Section groups (Live / Explore / Configure / Help): a small caps
+   heading above each group's sections. */
+.group-head { margin: 12px 0 2px; color: var(--muted); font-size: 11px;
+  font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+.panel-group:first-child > .group-head { margin-top: 2px; }
 .side-panel label { display: block; margin: 4px 0; cursor: pointer; }
 .side-panel label.inline { display: inline-block; margin-right: 8px; }
 .side-panel input[type="number"] { width: 76px; }
@@ -213,14 +218,16 @@ details.cat-dragging { opacity: .45; }
 .chart { display: block; width: 100%; max-width: 280px; margin: 4px auto;
          background: rgba(255,255,255,.04); border-radius: 6px; }
 .sect-head { font-weight: 600; margin: 10px 0 2px; }
-/* Analysis sub-items: each category is its own collapsible
-   <details> inside the Analysis section, indented two spaces
-   so the nesting under Analysis is visually clear. */
-.analysis-sub { border-top: 1px solid var(--divider); padding: 4px 0;
-  margin-left: 1.2em; }
-.analysis-sub > summary { cursor: pointer; font-weight: 600;
-  padding: 3px 0; color: var(--pale); }
-.analysis-sub > summary:hover { color: var(--white); }
+/* Analysis views are tabs: one row of buttons, one panel shown. */
+.analysis-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 2px; }
+.side-panel .analysis-tabs [role="tab"] { margin: 0; padding: 3px 8px;
+  font-size: 12px; background: transparent; color: var(--pale);
+  border: 1px solid var(--divider); }
+.side-panel .analysis-tabs [role="tab"]:hover { color: var(--white); }
+.side-panel .analysis-tabs [role="tab"][aria-selected="true"] {
+  background: var(--divider); color: var(--white); }
+.analysis-sub { border-top: 1px solid var(--divider); padding: 4px 0; }
+.analysis-sub > .sect-head { margin-top: 2px; color: var(--pale); }
 /* Analysis/event entries: primary line, muted secondary detail,
    timestamp on its own line so rows scan cleanly. */
 .entry-row { display: flex; flex-direction: column; gap: 0;

@@ -7,7 +7,7 @@
    refreshCoverage, refreshReceiverSection, renderPalette,
    renderSavedViews, saveCurrentView, saveState,
    savedWatchlistFilter:writable, scheduleUrlUpdate, sectionOpen,
-   setMenuOpen, takeScreenshot, toggleHelp, toggleInfoPanel, toggleMenu,
+   selectAnalysisTab, setMenuOpen, takeScreenshot, toggleHelp, toggleInfoPanel, toggleMenu,
    togglePalette, updateNearest, wireAlertTuning, wireGeofenceEvents,
    wireInterestingTuning */
 /* exported wireNewSections, applyReceiversFromConfig */
@@ -51,13 +51,25 @@ function wireNewSections() {
   if (helpBtn) helpBtn.addEventListener("click", () => toggleHelp(true));
   $("palette").addEventListener("click", ev => { if (ev.target === $("palette")) togglePalette(false); });
   $("helpOverlay").addEventListener("click", () => toggleHelp(false));
-  for (const id of ANALYSIS_SUB_IDS) {
-    const el = $(id);
-    if (el) el.addEventListener("toggle", () => {
-      saveState();
-      if (el.open && sectionOpen("analysisSection")) refreshAnalysis();
+  /* Analysis tabs: click or arrow/Home/End keys (ARIA tabs pattern). */
+  const pickTab = id => {
+    selectAnalysisTab(id); saveState();
+    if (sectionOpen("analysisSection")) refreshAnalysis();
+  };
+  ANALYSIS_SUB_IDS.forEach((id, i) => {
+    const tab = $(id + "Tab");
+    if (!tab) return;
+    tab.addEventListener("click", () => pickTab(id));
+    tab.addEventListener("keydown", ev => {
+      const n = ANALYSIS_SUB_IDS.length;
+      const to = {ArrowRight: (i + 1) % n, ArrowLeft: (i + n - 1) % n,
+                  Home: 0, End: n - 1}[ev.key];
+      if (to === undefined) return;
+      ev.preventDefault();
+      pickTab(ANALYSIS_SUB_IDS[to]);
+      $(ANALYSIS_SUB_IDS[to] + "Tab").focus();
     });
-  }
+  });
   const nearest = $("nearestSection");
   if (nearest) nearest.addEventListener("toggle", () => {
     if (nearest.open) updateNearest();

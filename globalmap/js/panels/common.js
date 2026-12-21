@@ -17,7 +17,12 @@ function setPendingSelected(hex) {
 const VIEWS_KEY = "flightmap-views-v1";
 function numOrNull(v) { const n = (typeof v === "number") ? v : parseFloat(v);
   return isFinite(n) ? n : null; }
-function sectionOpen(id) { const el = $(id); return !!(el && el.open); }
+/* A <details> section is open; an Analysis tab panel is shown. */
+function sectionOpen(id) {
+  const el = $(id);
+  if (!el) return false;
+  return el.tagName === "DETAILS" ? el.open : !el.hidden;
+}
 function mutedNote(ul, msg) { if (ul) ul.innerHTML = '<li class="muted">' + esc(msg) + "</li>"; }
 function historyOffNote(e) {
   return "unavailable (history may be disabled)" + (e && e.message ? " — " + e.message : "");

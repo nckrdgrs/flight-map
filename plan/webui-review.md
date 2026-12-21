@@ -293,10 +293,11 @@ the full suite plus the browser smoke test before each merge.
 
 ### Phase 6: UI layout (`feat/webui-panel-groups`), after you choose
 
-- [ ] U1: group the side-panel sections (Live / Explore / Configure / Help).
-- [ ] U2: make all sections rearrangeable, or document the fixed ones.
-- [ ] U3: tabs inside Analysis.
+- [x] U1: group the side-panel sections (Live / Explore / Configure / Help).
+- [x] U2: make all sections rearrangeable, or document the fixed ones.
+- [x] U3: tabs inside Analysis.
 - Done when: saved section orders from before still load (unknown ids fall back, as now).
+- Result: the 15 sections were not in one list but in two panels (8 in the left menu, 7 in the right Info window), and the docked right window stays. So each panel is grouped on its own: left Live (Status, Search), Explore (Playback), Configure (Watchlists, Geofences, Alert tuning, Settings, Saved views); right Live (Nearest, Stats, Recent alerts), Explore (Receiver, Analysis, Event log), Help (Legend). Each group is a `.panel-group` with a small heading. All 15 sections now have a `data-cat` and drag within their own group; the orders persist as `leftOrder` (unchanged key) and a new `rightOrder`. A pre-group `leftOrder` still applies inside the groups, and unknown ids are still skipped. Analysis shows its six views as ARIA tabs (click, arrows, Home/End); only the shown tab loads. The saved `analysisTab` replaces `analysisOpen`; an old state's first open sub-section becomes the tab. `sectionOpen()` treats a shown tab panel as open. `tests/test_frontend_layout.py` guards the structure, and the smoke test loads an old saved state, drags a right-panel section and drives the tabs.
 
 ### Phase 7: measured performance (`perf/webui-poll-path`)
 

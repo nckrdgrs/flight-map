@@ -183,388 +183,392 @@
 
 <div id="panel" class="side-panel">
   <div id="panelBody" class="side-body">
-    <details open id="statusSection" data-cat="status">
-      <summary>Status</summary>
-      <div id="statusText">loading…</div>
-      <div id="feedHealthStatus" class="feed-health muted">feed health loading…</div>
-    </details>
+    <div class="panel-group" data-group="live" role="group" aria-label="Live">
+      <div class="group-head" aria-hidden="true">Live</div>
+      <details open id="statusSection" data-cat="status">
+        <summary>Status</summary>
+        <div id="statusText">loading…</div>
+        <div id="feedHealthStatus" class="feed-health muted">feed health loading…</div>
+      </details>
+      <details open id="searchSection" data-cat="search">
+        <summary>Search</summary>
+        <input type="text" id="searchBox" aria-label="Search aircraft" placeholder="callsign / hex / registration (all tracked)">
+        <button id="searchBtn" type="button">Find</button>
+        <div class="muted" id="searchMsg"></div>
+        <ul class="list scroll-box" id="searchResults"></ul>
+      </details>
+    </div>
 
-    <details open id="searchSection" data-cat="search">
-      <summary>Search</summary>
-      <input type="text" id="searchBox" aria-label="Search aircraft" placeholder="callsign / hex / registration (all tracked)">
-      <button id="searchBtn" type="button">Find</button>
-      <div class="muted" id="searchMsg"></div>
-      <ul class="list scroll-box" id="searchResults"></ul>
-    </details>
+    <div class="panel-group" data-group="explore" role="group" aria-label="Explore">
+      <div class="group-head" aria-hidden="true">Explore</div>
+      <details id="playbackSection" data-cat="playback">
+        <summary>Playback (history)</summary>
+        <label><input type="checkbox" id="pbToggle"> Playback mode (pauses live)</label>
+        <label>Window
+          <select id="pbWindow">
+            <option value="3600">Last 1 hour</option>
+            <option value="21600">Last 6 hours</option>
+            <option value="86400">Last 24 hours</option>
+          </select>
+        </label>
+        <input type="range" id="pbScrub" aria-label="Playback time" min="0" max="3600" step="10" value="0" disabled>
+        <button id="pbPlay" type="button" disabled>▶ Play</button>
+        <span class="muted" id="pbTime">live</span>
+        <div class="muted" id="pbNote"></div>
+      </details>
+    </div>
 
-
-
-
-    
-
-    
-
-    <details id="geofenceSection" data-cat="geofences">
-      <summary>Geofences</summary>
-      <div class="muted">Drawn polygons; entry/exit events and optional
-        webhook alerts are detected on the server. Click a fence on the
-        map or Edit to change it.</div>
-      <ul class="list scroll-box" id="geofenceList"><li class="muted">loading…</li></ul>
-      <div class="btn-row">
-        <button id="gfNew" type="button">Draw new geofence</button>
-        <button id="gfRefresh" type="button">Refresh</button>
-      </div>
-      <div id="gfEditor" class="is-hidden">
-        <div class="sect-head" id="gfEditorTitle">New geofence</div>
-        <label>Name
-          <input type="text" class="full" id="gfName" maxlength="80"
-                 placeholder="e.g. home overhead"></label>
-        <label class="inline">Colour
-          <input type="color" id="gfColor" value="#ff9100"></label>
-        <label class="inline"><input type="checkbox" id="gfEnabled" checked> Enabled</label>
-        <label><input type="checkbox" id="gfAlert"> Webhook alert on entry/exit</label>
-        <div class="menu-subhead">Only these flags (none checked = any)</div>
-        <div class="gf-rules" id="gfFlags"></div>
-        <div class="menu-subhead">Only these classes (none checked = any)</div>
-        <div class="gf-rules" id="gfClasses"></div>
+    <div class="panel-group" data-group="configure" role="group" aria-label="Configure">
+      <div class="group-head" aria-hidden="true">Configure</div>
+      <details id="watchlistSection" data-cat="watchlist">
+        <summary>Watchlists</summary>
+        <div class="muted">Named lists, saved on the server. Enabled
+          lists (plus the read-only server-env list) drive the
+          watchlist ring, the Watchlist-only filter and watchlist
+          alerts. The star in the aircraft panel toggles the
+          default list; its checkboxes add/remove specific lists.
+          No authentication: anyone who can reach this map can edit
+          these lists.</div>
+        <div id="watchlistList"><div class="muted">loading…</div></div>
+        <div class="menu-subhead">Add entry</div>
+        <input type="text" id="watchInput" aria-label="Add to watchlist: hex, registration or callsign" placeholder="hex / reg / callsign">
+        <label>To list
+          <select id="watchListSelect"></select></label>
+        <button id="watchAdd" type="button">Add</button>
+        <div class="menu-subhead">New list</div>
+        <input type="text" id="watchNewName" aria-label="New watchlist name" maxlength="60"
+               placeholder="list name, e.g. Tankers">
+        <button id="watchCreate" type="button">Create list</button>
+        <div class="muted" id="watchMsg" role="status"></div>
+      </details>
+      <details id="geofenceSection" data-cat="geofences">
+        <summary>Geofences</summary>
+        <div class="muted">Drawn polygons; entry/exit events and optional
+          webhook alerts are detected on the server. Click a fence on the
+          map or Edit to change it.</div>
+        <ul class="list scroll-box" id="geofenceList"><li class="muted">loading…</li></ul>
         <div class="btn-row">
-          <button id="gfDraw" type="button">Draw / redraw polygon</button>
-          <button id="gfVertices" type="button">Edit vertices</button>
-          <button id="gfFinish" type="button">Finish</button>
-          <button id="gfUndo" type="button">Undo point</button>
+          <button id="gfNew" type="button">Draw new geofence</button>
+          <button id="gfRefresh" type="button">Refresh</button>
         </div>
+        <div id="gfEditor" class="is-hidden">
+          <div class="sect-head" id="gfEditorTitle">New geofence</div>
+          <label>Name
+            <input type="text" class="full" id="gfName" maxlength="80"
+                   placeholder="e.g. home overhead"></label>
+          <label class="inline">Colour
+            <input type="color" id="gfColor" value="#ff9100"></label>
+          <label class="inline"><input type="checkbox" id="gfEnabled" checked> Enabled</label>
+          <label><input type="checkbox" id="gfAlert"> Webhook alert on entry/exit</label>
+          <div class="menu-subhead">Only these flags (none checked = any)</div>
+          <div class="gf-rules" id="gfFlags"></div>
+          <div class="menu-subhead">Only these classes (none checked = any)</div>
+          <div class="gf-rules" id="gfClasses"></div>
+          <div class="btn-row">
+            <button id="gfDraw" type="button">Draw / redraw polygon</button>
+            <button id="gfVertices" type="button">Edit vertices</button>
+            <button id="gfFinish" type="button">Finish</button>
+            <button id="gfUndo" type="button">Undo point</button>
+          </div>
+          <div class="btn-row">
+            <button id="gfSave" type="button">Create geofence</button>
+            <button id="gfDuplicate" type="button" class="is-hidden">Duplicate</button>
+            <button id="gfTest" type="button" class="is-hidden"
+                    title="Send one clearly labelled TEST webhook for this fence">Test webhook</button>
+            <button id="gfDelete" type="button" class="is-hidden">Delete</button>
+            <button id="gfCancel" type="button">Cancel</button>
+          </div>
+          <div class="muted">Rename by editing the name above and saving,
+            or use Rename in the fence list. Duplicate copies geometry,
+            rules, colour and enabled state. Test webhook sends one
+            payload labelled TEST — only when you click it.</div>
+        </div>
+        <div class="muted" id="gfMsg" role="status"></div>
+      </details>
+      <details id="alertTuningSection" data-cat="alerts">
+        <summary>Alert tuning</summary>
+        <div class="muted">Radius, cooldowns, rule toggles and mutes for
+          the alert webhook engine. Saved on the server
+          (<span id="atFileNote">alert-tuning.json</span>) so they apply
+          with no browser open; blank fields use the .env defaults.
+          Rule toggles only silence — env opt-ins (plane-alert /
+          interesting / overhead-pass webhooks) are still required.
+          No authentication, like the watchlist and geofences: anyone
+          who can reach this map can retune alerts.</div>
+        <div class="muted" id="atStatus">loading…</div>
+        <label>Alert radius (nm, blank = env)
+          <input type="number" id="atRadius" min="0" max="2000" step="1"></label>
+        <label>Cooldown (minutes, blank = env)
+          <input type="number" id="atCooldown" min="0" max="10080" step="1"></label>
+        <label>Overhead-pass radius (nm, blank = env)
+          <input type="number" id="atPassRadius" min="0" max="500" step="1"></label>
+        <label>Overhead-pass ETA window (minutes, blank = env)
+          <input type="number" id="atPassEta" min="0" max="240" step="1"></label>
+        <div class="menu-subhead">Rules (cooldown minutes per rule, blank = global)</div>
+        <div id="atRules"></div>
         <div class="btn-row">
-          <button id="gfSave" type="button">Create geofence</button>
-          <button id="gfDuplicate" type="button" class="is-hidden">Duplicate</button>
-          <button id="gfTest" type="button" class="is-hidden"
-                  title="Send one clearly labelled TEST webhook for this fence">Test webhook</button>
-          <button id="gfDelete" type="button" class="is-hidden">Delete</button>
-          <button id="gfCancel" type="button">Cancel</button>
+          <button id="atSave" type="button">Save alert tuning</button>
+          <button id="atReset" type="button">Reset to env defaults</button>
+          <button id="atRefresh" type="button">Refresh</button>
         </div>
-        <div class="muted">Rename by editing the name above and saving,
-          or use Rename in the fence list. Duplicate copies geometry,
-          rules, colour and enabled state. Test webhook sends one
-          payload labelled TEST — only when you click it.</div>
-      </div>
-      <div class="muted" id="gfMsg" role="status"></div>
-    </details>
-
-    <details id="watchlistSection" data-cat="watchlist">
-      <summary>Watchlists</summary>
-      <div class="muted">Named lists, saved on the server. Enabled
-        lists (plus the read-only server-env list) drive the
-        watchlist ring, the Watchlist-only filter and watchlist
-        alerts. The star in the aircraft panel toggles the
-        default list; its checkboxes add/remove specific lists.
-        No authentication: anyone who can reach this map can edit
-        these lists.</div>
-      <div id="watchlistList"><div class="muted">loading…</div></div>
-      <div class="menu-subhead">Add entry</div>
-      <input type="text" id="watchInput" aria-label="Add to watchlist: hex, registration or callsign" placeholder="hex / reg / callsign">
-      <label>To list
-        <select id="watchListSelect"></select></label>
-      <button id="watchAdd" type="button">Add</button>
-      <div class="menu-subhead">New list</div>
-      <input type="text" id="watchNewName" aria-label="New watchlist name" maxlength="60"
-             placeholder="list name, e.g. Tankers">
-      <button id="watchCreate" type="button">Create list</button>
-      <div class="muted" id="watchMsg" role="status"></div>
-    </details>
-
-    <details id="alertTuningSection" data-cat="alerts">
-      <summary>Alert tuning</summary>
-      <div class="muted">Radius, cooldowns, rule toggles and mutes for
-        the alert webhook engine. Saved on the server
-        (<span id="atFileNote">alert-tuning.json</span>) so they apply
-        with no browser open; blank fields use the .env defaults.
-        Rule toggles only silence — env opt-ins (plane-alert /
-        interesting / overhead-pass webhooks) are still required.
-        No authentication, like the watchlist and geofences: anyone
-        who can reach this map can retune alerts.</div>
-      <div class="muted" id="atStatus">loading…</div>
-      <label>Alert radius (nm, blank = env)
-        <input type="number" id="atRadius" min="0" max="2000" step="1"></label>
-      <label>Cooldown (minutes, blank = env)
-        <input type="number" id="atCooldown" min="0" max="10080" step="1"></label>
-      <label>Overhead-pass radius (nm, blank = env)
-        <input type="number" id="atPassRadius" min="0" max="500" step="1"></label>
-      <label>Overhead-pass ETA window (minutes, blank = env)
-        <input type="number" id="atPassEta" min="0" max="240" step="1"></label>
-      <div class="menu-subhead">Rules (cooldown minutes per rule, blank = global)</div>
-      <div id="atRules"></div>
-      <div class="btn-row">
-        <button id="atSave" type="button">Save alert tuning</button>
-        <button id="atReset" type="button">Reset to env defaults</button>
-        <button id="atRefresh" type="button">Refresh</button>
-      </div>
-      <div class="menu-subhead">Mutes</div>
-      <div class="muted">Mute one hex, one rule, or both, optionally
-        until an expiry. Muted alerts are neither recorded nor
-        webhooked (a geofence test-fire still sends, labelled TEST).</div>
-      <ul class="list scroll-box" id="atMutes"><li class="muted">loading…</li></ul>
-      <label>Mute hex (optional)
-        <input type="text" class="full" id="atMuteHex" maxlength="17"
-               placeholder="e.g. abc123"></label>
-      <label>Rule
-        <select id="atMuteRule">
-          <option value="">any rule</option>
-        </select></label>
-      <label>Expires
-        <select id="atMuteExpiry">
-          <option value="3600">in 1 hour</option>
-          <option value="86400" selected>in 24 hours</option>
-          <option value="604800">in 7 days</option>
-          <option value="">never</option>
-        </select></label>
-      <div class="btn-row">
-        <button id="atMuteAdd" type="button">Add mute</button>
-      </div>
-      <div class="muted" id="atMsg" role="status"></div>
-    </details>
-
-    <details id="viewsSection" data-cat="views">
-      <summary>Saved views, share &amp; export</summary>
-      <input type="text" id="viewName" aria-label="Saved view name" placeholder="view name">
-      <button id="viewSave" type="button">Save view</button>
-      <ul class="list scroll-box" id="savedViewsList"><li class="muted">no saved views yet</li></ul>
-      <div class="btn-row">
-        <button id="copyShare" type="button">Copy share link</button>
-      </div>
-      <div class="muted" id="viewMsg"></div>
-      <div class="sect-head">Export</div>
-      <div class="btn-row">
-        <a href="/api/export/aircraft.csv" download>Export aircraft CSV</a>
-        <a href="/api/export/aircraft.json" download>Export aircraft JSON</a>
-        <button id="exportHistory" type="button">Export history CSV (24 h)</button>
-        <button id="screenshotBtn" type="button">Screenshot PNG</button>
-      </div>
-      <div class="muted" id="shotNote">Screenshot composites the visible map
-        tiles with aircraft dots/labels. If the tile host blocks CORS, the
-        basemap is omitted and only dots/labels are saved.</div>
-      <div class="muted">Shortcuts: <b>/</b> search · <b>m</b> military ·
-        <b>e</b> emergencies · <b>t</b> trails ·
-        <b>l</b> labels · <b>r</b> rings · <b>g</b> geofences ·
-        <b>Shift+G</b> draw geofence · <b>v</b> event log ·
-        <b>f</b> filters menu ·
-        <b>y</b> layers menu · <b>?</b> help ·
-        <b>Ctrl/Cmd+K</b> command palette.</div>
-    </details>
-
-    <details id="settingsSection" data-cat="settings">
-      <summary>Settings</summary>
-      <label>Basemap
-        <select id="sBasemap">
-          <option value="osm" selected>OpenStreetMap</option>
-          <option value="dark">Dark</option>
-          <option value="light">Light</option>
-          <option value="satellite">Satellite</option>
-          <option value="topo">Topographic</option>
-        </select>
-      </label>
-      <label>Aircraft icon size <span id="sIconSizeVal">100%</span>
-        <input type="range" id="sIconSize" min="50" max="250" step="5" value="100">
-      </label>
-      <label>Mouse-wheel zoom fineness <span id="sWheelZoomVal">120 px/level</span>
-        <input type="range" id="sWheelZoom" min="60" max="240" step="10" value="120">
-        <span class="muted">(scroll pixels per zoom level; higher =
-          finer/slower. Zoom steps are quarter-levels; the +/−
-          buttons move half a level.)</span>
-      </label>
-      <label><input type="checkbox" id="lFollowFrameTrail"> Follow: frame trail (auto-zoom)
-        <span class="muted">(frames aircraft + selected trail when following starts; dragging or zooming the map stops following)</span></label>
-      <div class="muted">Filters, layers, settings and map position are
-        saved in this browser and restored on reload.</div>
-      <button id="helpBtn" type="button">Keyboard shortcuts (?)</button>
-      <button id="sReset" type="button">Reset saved settings</button>
-      <div class="muted">Drag a category by its ⠿ dots to rearrange this menu; the order is saved in this browser.</div>
-    </details>
-
-    <details id="playbackSection" data-cat="playback">
-      <summary>Playback (history)</summary>
-      <label><input type="checkbox" id="pbToggle"> Playback mode (pauses live)</label>
-      <label>Window
-        <select id="pbWindow">
-          <option value="3600">Last 1 hour</option>
-          <option value="21600">Last 6 hours</option>
-          <option value="86400">Last 24 hours</option>
-        </select>
-      </label>
-      <input type="range" id="pbScrub" aria-label="Playback time" min="0" max="3600" step="10" value="0" disabled>
-      <button id="pbPlay" type="button" disabled>▶ Play</button>
-      <span class="muted" id="pbTime">live</span>
-      <div class="muted" id="pbNote"></div>
-    </details>
-
-    
-
-    
-
-    
+        <div class="menu-subhead">Mutes</div>
+        <div class="muted">Mute one hex, one rule, or both, optionally
+          until an expiry. Muted alerts are neither recorded nor
+          webhooked (a geofence test-fire still sends, labelled TEST).</div>
+        <ul class="list scroll-box" id="atMutes"><li class="muted">loading…</li></ul>
+        <label>Mute hex (optional)
+          <input type="text" class="full" id="atMuteHex" maxlength="17"
+                 placeholder="e.g. abc123"></label>
+        <label>Rule
+          <select id="atMuteRule">
+            <option value="">any rule</option>
+          </select></label>
+        <label>Expires
+          <select id="atMuteExpiry">
+            <option value="3600">in 1 hour</option>
+            <option value="86400" selected>in 24 hours</option>
+            <option value="604800">in 7 days</option>
+            <option value="">never</option>
+          </select></label>
+        <div class="btn-row">
+          <button id="atMuteAdd" type="button">Add mute</button>
+        </div>
+        <div class="muted" id="atMsg" role="status"></div>
+      </details>
+      <details id="settingsSection" data-cat="settings">
+        <summary>Settings</summary>
+        <label>Basemap
+          <select id="sBasemap">
+            <option value="osm" selected>OpenStreetMap</option>
+            <option value="dark">Dark</option>
+            <option value="light">Light</option>
+            <option value="satellite">Satellite</option>
+            <option value="topo">Topographic</option>
+          </select>
+        </label>
+        <label>Aircraft icon size <span id="sIconSizeVal">100%</span>
+          <input type="range" id="sIconSize" min="50" max="250" step="5" value="100">
+        </label>
+        <label>Mouse-wheel zoom fineness <span id="sWheelZoomVal">120 px/level</span>
+          <input type="range" id="sWheelZoom" min="60" max="240" step="10" value="120">
+          <span class="muted">(scroll pixels per zoom level; higher =
+            finer/slower. Zoom steps are quarter-levels; the +/−
+            buttons move half a level.)</span>
+        </label>
+        <label><input type="checkbox" id="lFollowFrameTrail"> Follow: frame trail (auto-zoom)
+          <span class="muted">(frames aircraft + selected trail when following starts; dragging or zooming the map stops following)</span></label>
+        <div class="muted">Filters, layers, settings and map position are
+          saved in this browser and restored on reload.</div>
+        <button id="helpBtn" type="button">Keyboard shortcuts (?)</button>
+        <button id="sReset" type="button">Reset saved settings</button>
+        <div class="muted">Drag a category by its ⠿ dots to rearrange this menu; the order is saved in this browser.</div>
+      </details>
+      <details id="viewsSection" data-cat="views">
+        <summary>Saved views, share &amp; export</summary>
+        <input type="text" id="viewName" aria-label="Saved view name" placeholder="view name">
+        <button id="viewSave" type="button">Save view</button>
+        <ul class="list scroll-box" id="savedViewsList"><li class="muted">no saved views yet</li></ul>
+        <div class="btn-row">
+          <button id="copyShare" type="button">Copy share link</button>
+        </div>
+        <div class="muted" id="viewMsg"></div>
+        <div class="sect-head">Export</div>
+        <div class="btn-row">
+          <a href="/api/export/aircraft.csv" download>Export aircraft CSV</a>
+          <a href="/api/export/aircraft.json" download>Export aircraft JSON</a>
+          <button id="exportHistory" type="button">Export history CSV (24 h)</button>
+          <button id="screenshotBtn" type="button">Screenshot PNG</button>
+        </div>
+        <div class="muted" id="shotNote">Screenshot composites the visible map
+          tiles with aircraft dots/labels. If the tile host blocks CORS, the
+          basemap is omitted and only dots/labels are saved.</div>
+        <div class="muted">Shortcuts: <b>/</b> search · <b>m</b> military ·
+          <b>e</b> emergencies · <b>t</b> trails ·
+          <b>l</b> labels · <b>r</b> rings · <b>g</b> geofences ·
+          <b>Shift+G</b> draw geofence · <b>v</b> event log ·
+          <b>f</b> filters menu ·
+          <b>y</b> layers menu · <b>?</b> help ·
+          <b>Ctrl/Cmd+K</b> command palette.</div>
+      </details>
+    </div>
   </div>
 </div>
 
 <div id="infoPanel" class="side-panel">
   <div id="infoHead" class="side-head"><b>Info</b><button id="infoToggle" type="button" aria-label="Toggle info panel" aria-expanded="true" aria-controls="infoPanel">☰</button></div>
   <div id="infoBody" class="side-body">
-    <details id="receiverSection">
-      <summary>Receiver</summary>
-      <label id="receiverSelectWrap" class="is-hidden">Receiver
-        <select id="receiverSelect"></select>
-      </label>
-      <div class="sect-head">Coverage polar</div>
-      <label>Period
-        <select id="coverageDays">
-          <option value="7" selected>last 7 days (week)</option>
-          <option value="14">last 14 days</option>
-          <option value="30">last 30 days</option>
-          <option value="90">last 90 days</option>
-        </select></label>
-      <label><input type="checkbox" id="coverageCompare" checked>
-        Compare with previous period (outline)</label>
-      <label>Source
-        <select id="coverageSource">
-          <option value="">selected receiver</option>
-          <option value="all">all sources</option>
-        </select></label>
-      <canvas id="coverageCanvas" class="chart" width="260" height="260"></canvas>
-      <div class="muted" id="coverageNote"></div>
-      <div class="muted" id="coverageDead"></div>
-      <div class="sect-head">Receiver stats</div>
-      <div id="receiverStats" class="muted">loading…</div>
-      <canvas id="receiverSpark" class="chart" width="260" height="36"
-              title="message rate history"></canvas>
-      <div class="sect-head">Feed health</div>
-      <div id="feedHealth" class="muted">loading…</div>
-      <div class="sect-head">Traffic rhythm (7 days, hourly)</div>
-      <canvas id="rhythmCanvas" class="chart" width="260" height="110"></canvas>
-      <div class="muted"><span class="rhythm-civil">■</span> civil
-        <span class="rhythm-military">■</span> military · distinct aircraft/hour</div>
-      <div class="muted" id="rhythmNote"></div>
-    </details>
-
-    <details id="analysisSection">
-      <summary>Analysis</summary>
-      <details class="analysis-sub" id="analysisInteresting" open>
-      <summary>Interesting aircraft</summary>
-      <ul class="list scroll-box" id="interestingList"><li class="muted">open to load…</li></ul>
-      <details id="interestingTuning">
-        <summary>Detector tuning (sensitivity)</summary>
-        <div class="muted">Saved on the server
-          (interesting-tuning.json) so the detector and its webhook
-          use them with no browser open; blank fields use the
-          defaults. Score is a 0-100 triage ranking (per-kind
-          points), not a probability. Repeat suppression stops the
-          same hex+kind re-alerting inside the window; a new kind
-          on the same aircraft still alerts.</div>
-        <div class="muted" id="itStatus">loading…</div>
-        <label>Sensitivity preset
-          <select id="itPreset">
-            <option value="">custom</option>
-            <option value="low">low (only strong signals)</option>
-            <option value="default">default</option>
-            <option value="high">high (catch more)</option>
-          </select></label>
-        <label>Minimum score (blank = env/default)
-          <input type="number" id="itMinScore" min="0" max="100" step="1"></label>
-        <label>Repeat suppression (minutes, blank = alert cooldown)
-          <input type="number" id="itSuppression" min="0" max="10080" step="1"></label>
-        <label>Low-and-slow below (ft)
-          <input type="number" id="itLowAlt" min="100" max="20000" step="100"></label>
-        <label>Low-and-slow under (kt)
-          <input type="number" id="itLowSpeed" min="40" max="400" step="5"></label>
-        <label>Rapid descent over (ft/min)
-          <input type="number" id="itDescent" min="500" max="15000" step="100"></label>
-        <label>Orbiting turn over (degrees)
-          <input type="number" id="itOrbit" min="90" max="1440" step="10"></label>
-        <label>Rare type at most (sightings)
-          <input type="number" id="itRare" min="0" max="100" step="1"></label>
-        <div class="menu-subhead">Kinds</div>
-        <div id="itKinds"></div>
+    <div class="panel-group" data-group="live" role="group" aria-label="Live">
+      <div class="group-head" aria-hidden="true">Live</div>
+      <details open id="nearestSection" data-cat="nearest">
+        <summary>Nearest to receiver</summary>
+        <ul class="list scroll-box" id="nearestList"><li class="muted">loading…</li></ul>
+      </details>
+      <details open id="statsSection" data-cat="stats">
+        <summary>Stats</summary>
+        <div id="statsBox" class="muted">loading…</div>
+        <div class="sect-head">Storage</div>
+        <div id="storageBox" class="muted">loading…</div>
         <div class="btn-row">
-          <button id="itSave" type="button">Save detector tuning</button>
-          <button id="itReset" type="button">Reset to defaults</button>
+          <button id="storageRefresh" type="button">Refresh storage</button>
         </div>
-        <div class="muted" id="itMsg" role="status"></div>
       </details>
+      <details open id="alertsSection" data-cat="recentAlerts">
+        <summary>Recent alerts</summary>
+        <ul class="list scroll-box" id="alertsList"><li class="muted">loading…</li></ul>
       </details>
-      <details class="analysis-sub" id="analysisVisitors">
-      <summary>Rare / first-seen visitors</summary>
-      <ul class="list scroll-box" id="visitorsList"><li class="muted">open to load…</li></ul>
-      </details>
-      <details class="analysis-sub" id="analysisPasses">
-      <summary>Overhead passes</summary>
-      <ul class="list scroll-box" id="passesList"><li class="muted">open to load…</li></ul>
-      </details>
-      <details class="analysis-sub" id="analysisDeviations">
-      <summary>Deviations</summary>
-      <ul class="list scroll-box" id="deviationsList"><li class="muted">open to load…</li></ul>
-      </details>
-      <details class="analysis-sub" id="analysisPlaneAlert">
-      <summary>Plane-Alert in view</summary>
-      <div class="muted" id="paStatusNote">loading…</div>
-      <ul class="list scroll-box" id="planeAlertList"><li class="muted">open to load…</li></ul>
-      </details>
-      <details class="analysis-sub" id="analysisIconCoverage">
-      <summary>Icon coverage (typecodes seen, 7 days)</summary>
-      <div class="muted" id="iconCoverageNote">open to load…</div>
-      <div class="btn-row">
-        <a href="/api/icon-coverage/export?days=7&amp;format=csv"
-           download>Export missing icons (CSV)</a>
-        <a href="/api/icon-coverage/export?days=7&amp;format=txt"
-           download>Export missing icons (TXT)</a>
-      </div>
-      <ul class="list scroll-box" id="iconCoverageList"><li class="muted">open to load…</li></ul>
-      </details>
-    </details>
+    </div>
 
-    <details id="eventsSection">
-      <summary>Event log</summary>
-      <label>Kind
-        <select id="evKind">
-          <option value="" selected>All kinds</option>
-          <option value="geofence_entry">geofence entry</option>
-          <option value="geofence_exit">geofence exit</option>
-          <option value="interesting">interesting</option>
-          <option value="overhead-pass">overhead pass</option>
-          <option value="first-seen">first seen</option>
-          <option value="coverage-dead-sector">coverage dead sector</option>
-        </select></label>
-      <label>Hex
-        <input type="text" id="evHex" placeholder="ae12" maxlength="12"></label>
-      <div class="btn-row">
-        <button id="evRefresh" type="button">Refresh events</button>
-      </div>
-      <div class="muted">Click an event to pan to it and select the
-        aircraft if it is currently loaded. Refreshes automatically
-        while open.</div>
-      <ul class="list scroll-box" id="eventsList"><li class="muted">open to load…</li></ul>
-    </details>
+    <div class="panel-group" data-group="explore" role="group" aria-label="Explore">
+      <div class="group-head" aria-hidden="true">Explore</div>
+      <details id="receiverSection" data-cat="receiver">
+        <summary>Receiver</summary>
+        <label id="receiverSelectWrap" class="is-hidden">Receiver
+          <select id="receiverSelect"></select>
+        </label>
+        <div class="sect-head">Coverage polar</div>
+        <label>Period
+          <select id="coverageDays">
+            <option value="7" selected>last 7 days (week)</option>
+            <option value="14">last 14 days</option>
+            <option value="30">last 30 days</option>
+            <option value="90">last 90 days</option>
+          </select></label>
+        <label><input type="checkbox" id="coverageCompare" checked>
+          Compare with previous period (outline)</label>
+        <label>Source
+          <select id="coverageSource">
+            <option value="">selected receiver</option>
+            <option value="all">all sources</option>
+          </select></label>
+        <canvas id="coverageCanvas" class="chart" width="260" height="260"></canvas>
+        <div class="muted" id="coverageNote"></div>
+        <div class="muted" id="coverageDead"></div>
+        <div class="sect-head">Receiver stats</div>
+        <div id="receiverStats" class="muted">loading…</div>
+        <canvas id="receiverSpark" class="chart" width="260" height="36"
+                title="message rate history"></canvas>
+        <div class="sect-head">Feed health</div>
+        <div id="feedHealth" class="muted">loading…</div>
+        <div class="sect-head">Traffic rhythm (7 days, hourly)</div>
+        <canvas id="rhythmCanvas" class="chart" width="260" height="110"></canvas>
+        <div class="muted"><span class="rhythm-civil">■</span> civil
+          <span class="rhythm-military">■</span> military · distinct aircraft/hour</div>
+        <div class="muted" id="rhythmNote"></div>
+      </details>
+      <details id="analysisSection" data-cat="analysis">
+        <summary>Analysis</summary>
+        <div class="analysis-tabs" role="tablist" aria-label="Analysis views">
+          <button type="button" role="tab" id="analysisInterestingTab" aria-controls="analysisInteresting" aria-selected="true" tabindex="0">Interesting</button>
+          <button type="button" role="tab" id="analysisVisitorsTab" aria-controls="analysisVisitors" aria-selected="false" tabindex="-1">Visitors</button>
+          <button type="button" role="tab" id="analysisPassesTab" aria-controls="analysisPasses" aria-selected="false" tabindex="-1">Passes</button>
+          <button type="button" role="tab" id="analysisDeviationsTab" aria-controls="analysisDeviations" aria-selected="false" tabindex="-1">Deviations</button>
+          <button type="button" role="tab" id="analysisPlaneAlertTab" aria-controls="analysisPlaneAlert" aria-selected="false" tabindex="-1">Plane-Alert</button>
+          <button type="button" role="tab" id="analysisIconCoverageTab" aria-controls="analysisIconCoverage" aria-selected="false" tabindex="-1">Icons</button>
+        </div>
+        <div class="analysis-sub" id="analysisInteresting" role="tabpanel" aria-labelledby="analysisInterestingTab">
+        <div class="sect-head">Interesting aircraft</div>
+        <ul class="list scroll-box" id="interestingList"><li class="muted">open to load…</li></ul>
+        <details id="interestingTuning">
+          <summary>Detector tuning (sensitivity)</summary>
+          <div class="muted">Saved on the server
+            (interesting-tuning.json) so the detector and its webhook
+            use them with no browser open; blank fields use the
+            defaults. Score is a 0-100 triage ranking (per-kind
+            points), not a probability. Repeat suppression stops the
+            same hex+kind re-alerting inside the window; a new kind
+            on the same aircraft still alerts.</div>
+          <div class="muted" id="itStatus">loading…</div>
+          <label>Sensitivity preset
+            <select id="itPreset">
+              <option value="">custom</option>
+              <option value="low">low (only strong signals)</option>
+              <option value="default">default</option>
+              <option value="high">high (catch more)</option>
+            </select></label>
+          <label>Minimum score (blank = env/default)
+            <input type="number" id="itMinScore" min="0" max="100" step="1"></label>
+          <label>Repeat suppression (minutes, blank = alert cooldown)
+            <input type="number" id="itSuppression" min="0" max="10080" step="1"></label>
+          <label>Low-and-slow below (ft)
+            <input type="number" id="itLowAlt" min="100" max="20000" step="100"></label>
+          <label>Low-and-slow under (kt)
+            <input type="number" id="itLowSpeed" min="40" max="400" step="5"></label>
+          <label>Rapid descent over (ft/min)
+            <input type="number" id="itDescent" min="500" max="15000" step="100"></label>
+          <label>Orbiting turn over (degrees)
+            <input type="number" id="itOrbit" min="90" max="1440" step="10"></label>
+          <label>Rare type at most (sightings)
+            <input type="number" id="itRare" min="0" max="100" step="1"></label>
+          <div class="menu-subhead">Kinds</div>
+          <div id="itKinds"></div>
+          <div class="btn-row">
+            <button id="itSave" type="button">Save detector tuning</button>
+            <button id="itReset" type="button">Reset to defaults</button>
+          </div>
+          <div class="muted" id="itMsg" role="status"></div>
+        </details>
+        </div>
+        <div class="analysis-sub" id="analysisVisitors" role="tabpanel" aria-labelledby="analysisVisitorsTab" hidden>
+        <div class="sect-head">Rare / first-seen visitors</div>
+        <ul class="list scroll-box" id="visitorsList"><li class="muted">open to load…</li></ul>
+        </div>
+        <div class="analysis-sub" id="analysisPasses" role="tabpanel" aria-labelledby="analysisPassesTab" hidden>
+        <div class="sect-head">Overhead passes</div>
+        <ul class="list scroll-box" id="passesList"><li class="muted">open to load…</li></ul>
+        </div>
+        <div class="analysis-sub" id="analysisDeviations" role="tabpanel" aria-labelledby="analysisDeviationsTab" hidden>
+        <div class="sect-head">Deviations</div>
+        <ul class="list scroll-box" id="deviationsList"><li class="muted">open to load…</li></ul>
+        </div>
+        <div class="analysis-sub" id="analysisPlaneAlert" role="tabpanel" aria-labelledby="analysisPlaneAlertTab" hidden>
+        <div class="sect-head">Plane-Alert in view</div>
+        <div class="muted" id="paStatusNote">loading…</div>
+        <ul class="list scroll-box" id="planeAlertList"><li class="muted">open to load…</li></ul>
+        </div>
+        <div class="analysis-sub" id="analysisIconCoverage" role="tabpanel" aria-labelledby="analysisIconCoverageTab" hidden>
+        <div class="sect-head">Icon coverage (typecodes seen, 7 days)</div>
+        <div class="muted" id="iconCoverageNote">open to load…</div>
+        <div class="btn-row">
+          <a href="/api/icon-coverage/export?days=7&amp;format=csv"
+             download>Export missing icons (CSV)</a>
+          <a href="/api/icon-coverage/export?days=7&amp;format=txt"
+             download>Export missing icons (TXT)</a>
+        </div>
+        <ul class="list scroll-box" id="iconCoverageList"><li class="muted">open to load…</li></ul>
+        </div>
+      </details>
+      <details id="eventsSection" data-cat="events">
+        <summary>Event log</summary>
+        <label>Kind
+          <select id="evKind">
+            <option value="" selected>All kinds</option>
+            <option value="geofence_entry">geofence entry</option>
+            <option value="geofence_exit">geofence exit</option>
+            <option value="interesting">interesting</option>
+            <option value="overhead-pass">overhead pass</option>
+            <option value="first-seen">first seen</option>
+            <option value="coverage-dead-sector">coverage dead sector</option>
+          </select></label>
+        <label>Hex
+          <input type="text" id="evHex" placeholder="ae12" maxlength="12"></label>
+        <div class="btn-row">
+          <button id="evRefresh" type="button">Refresh events</button>
+        </div>
+        <div class="muted">Click an event to pan to it and select the
+          aircraft if it is currently loaded. Refreshes automatically
+          while open.</div>
+        <ul class="list scroll-box" id="eventsList"><li class="muted">open to load…</li></ul>
+      </details>
+    </div>
 
-    <details open id="nearestSection">
-      <summary>Nearest to receiver</summary>
-      <ul class="list scroll-box" id="nearestList"><li class="muted">loading…</li></ul>
-    </details>
-
-    <details open id="statsSection">
-      <summary>Stats</summary>
-      <div id="statsBox" class="muted">loading…</div>
-      <div class="sect-head">Storage</div>
-      <div id="storageBox" class="muted">loading…</div>
-      <div class="btn-row">
-        <button id="storageRefresh" type="button">Refresh storage</button>
-      </div>
-    </details>
-
-    <details open id="alertsSection">
-      <summary>Recent alerts</summary>
-      <ul class="list scroll-box" id="alertsList"><li class="muted">loading…</li></ul>
-    </details>
-
-    <details id="legendSection">
-      <summary>Legend</summary>
-      <input type="text" id="legendSearch" aria-label="Filter legend by type code" placeholder="filter typecode, e.g. B738">
-      <div id="legendBox" class="muted scroll-box">loading…</div>
-    </details>
+    <div class="panel-group" data-group="help" role="group" aria-label="Help">
+      <div class="group-head" aria-hidden="true">Help</div>
+      <details id="legendSection" data-cat="legend">
+        <summary>Legend</summary>
+        <input type="text" id="legendSearch" aria-label="Filter legend by type code" placeholder="filter typecode, e.g. B738">
+        <div id="legendBox" class="muted scroll-box">loading…</div>
+      </details>
+    </div>
   </div>
 </div>
 
