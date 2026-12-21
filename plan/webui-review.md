@@ -302,8 +302,26 @@ the full suite plus the browser smoke test before each merge.
 - [ ] C9: split `fillDetail` and the other long functions as they are touched.
 - Done when: the 12k-aircraft benchmark shows lower main-thread time per poll and fewer bytes per poll than before; record both numbers in the PR.
 
-## Decisions needed
+## Decisions (answered 2026-12-21)
 
-1. U1: is the proposed grouping right, or do you want a different order?
-2. C2: stay with classic scripts (wrapping only), or move to ES modules later?
-3. F6: OK to commit Leaflet's files into the repo (BSD-2-Clause licence, about 150 KB)?
+1. **U1, side-panel grouping:** accepted as proposed: Live / Explore / Configure / Help. Phase 6 implements it.
+2. **C2, script style:** stay with classic scripts. Phase 5 wraps each file's private names; there is no move to ES modules. The trade-off is recorded below.
+3. **F6, vendoring Leaflet:** approved. Phase 2 commits Leaflet 1.9.4 into `globalmap/assets/leaflet/`.
+
+### Classic scripts vs ES modules (C2)
+
+The page loads 47 **classic scripts** (`<script src>`), in a fixed order, and they all share one global scope. A name declared at the top of any file is visible in every file. **ES modules** (`<script type="module">`, with `import`/`export` in the files) give each file its own scope. A file sees only what it imports, and only what it exports leaves it. Browsers support modules natively, with no build step.
+
+What modules would give here:
+- **Explicit dependencies.** Each file's imports say what it needs. Today that is only discoverable with an AST tool.
+- **Private by default.** The 180 single-file globals could not collide with anything.
+- **Load order handled by the browser** through the import graph, instead of a hand-ordered `<script>` list in `index.html`.
+- **Direct Node tests.** Node imports the same files for tests, replacing the `module.exports` footers in `js/logic/`.
+
+Why we are staying with classic scripts for now:
+- **The cost is large.** About 450 shared names need an `import`/`export` written for them, across all 47 files, in one large PR.
+- **The text-based frontend tests (`tests/test_frontend.py`) would mostly need rewriting.**
+- **Every cross-file reference changes at once.** Strict mode is not a cost here: every file already starts with `"use strict"`, and there is no inline script. But a module's top-level functions stop being globals, so every cross-file reference breaks until its `import` exists. There is no gradual path short of a shim.
+- **Wrapping and lint give most of the safety.** Wrapping private names per file (C2) plus ESLint `no-undef`/`no-redeclare` (T2) give most of the benefit at a fraction of the risk. Nobody else writes code against this page, so module boundaries matter less than they would in a shared codebase.
+
+When to revisit: if the frontend keeps growing past about 10k lines, or a second person starts working on it. After Phases 3–5, every file's shared names are explicit, so a module move then becomes mostly mechanical.
