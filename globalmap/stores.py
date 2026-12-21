@@ -259,8 +259,11 @@ def _flagged_hexes(cfg):
                     for (hex_id,) in rows:
                         out.add(str(hex_id).lower()
                                 .lstrip("~").zfill(6))
-            except Exception:
-                pass  # ledger unavailable: hex entries still apply
+            except Exception as exc:
+                # ledger unavailable: hex entries still apply
+                logger.warning("watchlist ledger lookup failed; named "
+                               "entries not kept full-rate this run: "
+                               "%s: %s", type(exc).__name__, exc)
     for entry in cfg.cold_flagged_hexes:
         e = str(entry).strip().lower().lstrip("~")
         if re.fullmatch(r"[0-9a-f]{1,6}", e):

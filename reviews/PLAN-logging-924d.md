@@ -3,7 +3,7 @@
 - **Tag:** logging-924d
 - **Review:** [CODE_REVIEW-logging-924d.md](CODE_REVIEW-logging-924d.md)
 - **Base commit:** 717c4f7
-- **Status:** Not started
+- **Status:** In progress (Phase 1 done)
 
 **Test command used by every step:** `python -m pytest -q tests --deselect tests/test_e2e_smoke.py::E2ESmokeTest`, run from the repo root. CI runs the same command (`.github/workflows/tests.yml`).
 
@@ -16,7 +16,7 @@
 
 The shared helper (S1) comes first, out of the usual order, because steps 1.5 and 1.6 and Phases 2 and 3 all use it.
 
-- [ ] **1.1** (S1) Add `globalmap/logutil.py` with the throttle and masking helpers
+- [x] **1.1** (S1) Add `globalmap/logutil.py` with the throttle and masking helpers
   - **Where:** new `globalmap/logutil.py`; `globalmap/hotcold.py` `_log_throttled()`, `_log_throttle`, `_log_throttle_lock`
   - **Change:**
     - `log_throttled(logger, key, msg, *args, interval=300.0, level=logging.WARNING)`: the logic moved from `hotcold._log_throttled`. It logs at most once per `interval` per key and adds `(+N suppressed in last Ns)`.
@@ -31,7 +31,7 @@ The shared helper (S1) comes first, out of the usual order, because steps 1.5 an
   - **Verify:** test command, including `tests/test_hotcold.py` and the new `tests/test_logutil.py`
   - **Effort:** S
 
-- [ ] **1.2** (F1) Move `handle_error` from the request handler to a server class
+- [x] **1.2** (F1) Move `handle_error` from the request handler to a server class
   - **Where:** `globalmap/httpapi/core.py` `Handler.handle_error()`; `globalmap/httpapi/__init__.py`; `globalmap/app.py` `main()` (the `ThreadingHTTPServer(...)` line); `tests/test_httpapi.py` `test_handle_error_swallows_disconnect`
   - **Change:**
     - In `httpapi/core.py`, add `class Server(ThreadingHTTPServer)` with `handle_error(self, request, client_address)`. It returns early when `sys.exc_info()[1]` is `BrokenPipeError`, `ConnectionResetError` or `ConnectionAbortedError`. Otherwise it calls `logger.error("request from %s failed", client_address[0], exc_info=True)`.
@@ -43,7 +43,7 @@ The shared helper (S1) comes first, out of the usual order, because steps 1.5 an
   - **Verify:** test command. `grep -n "def handle_error" globalmap/httpapi/core.py` shows only the one in `Server`.
   - **Effort:** S
 
-- [ ] **1.3** (F2) Log what cold compaction returns
+- [x] **1.3** (F2) Log what cold compaction returns
   - **Where:** `globalmap/hotcold.py` `_compact_hot_guarded()`
   - **Change:**
     - `result = _compact_hot(now)`, then:
@@ -58,7 +58,7 @@ The shared helper (S1) comes first, out of the usual order, because steps 1.5 an
   - **Verify:** test command
   - **Effort:** S
 
-- [ ] **1.4** (F3) Log why a webhook delivery failed, and log successes at DEBUG
+- [x] **1.4** (F3) Log why a webhook delivery failed, and log successes at DEBUG
   - **Where:** `globalmap/alerts.py` `send_webhook()`
   - **Change:**
     - Write the failure branch as `except Exception as exc:`. Build the cause: `"HTTP %d" % exc.code` for `urllib.error.HTTPError`, otherwise `"%s: %s" % (type(exc).__name__, exc)`.
@@ -70,7 +70,7 @@ The shared helper (S1) comes first, out of the usual order, because steps 1.5 an
   - **Verify:** test command
   - **Effort:** S
 
-- [ ] **1.5** (F4) Add a log line to every swallowed failure
+- [x] **1.5** (F4) Add a log line to every swallowed failure
   - **Where:** (keep each fallback exactly as it is and add one log call)
     - WARNING with `"%s: %s" % (type(exc).__name__, exc)`:
       - `globalmap/alerts.py` `_alert_tuning_state()`: corrupt tuning file. Name the file and say "defaults apply".
@@ -96,7 +96,7 @@ The shared helper (S1) comes first, out of the usual order, because steps 1.5 an
     - `python3 - <<'EOF'` re-running the except-scan from the review (every `except` block without `logger`/`raise`). None of the locations above should appear.
   - **Effort:** M
 
-- [ ] **1.6** (F5) Log connection state changes in the `storage/` package
+- [x] **1.6** (F5) Log connection state changes in the `storage/` package
   - **Where:** `globalmap/storage/questdb.py` `QuestDBWriter.flush_once()` and `_run()`; `globalmap/storage/postgres.py` `PGStore._connect()` and `PGStore._execute_locked()`
   - **Change:**
     - Add `logger = logging.getLogger(__name__)` to both modules.
@@ -303,3 +303,13 @@ The shared helper (S1) comes first, out of the usual order, because steps 1.5 an
 - [x] **C1:** Approved by the owner on 2026-12-21; it is now step 3.5. Original question: At DEBUG, the 1 s local poll plus browser polls produce several lines a second, and most of them are HTTP requests. Should there be a per-logger override, for example `LOG_LEVELS=httpapi.core=INFO,net=INFO` in `.env`, parsed in `setup_logging()` with `logging.getLogger(name).setLevel(...)`? It would let you watch the program flow at DEBUG without the request lines. It would add one variable to `.env.example`, `docker-compose.yml` and `docs/env.md`. If yes, it becomes step 3.5.
 
 ## Log
+
+- 2026-12-21, at 5939720: validation **Usable**. Only `reviews/` changed since 717c4f7, so all 16 steps are Valid; Phase 1 locations re-read and confirmed. No new files in scope.
+- 2026-12-21: **Phase 1 done** (1.1–1.6). Tests: 556 passed, 3 skipped (base: 545 passed, 3 skipped). Except-scan: none of the 1.5 locations remain. Notes:
+  - Work is on branch `claude/quirky-dijkstra-w75ioz` (the session's required branch), not `cleanup/logging-924d`.
+  - 1.1: `hotcold._log_throttle` is now an alias of `logutil._throttle`, so `tests/test_hotcold.py` keeps clearing the live state. `mask_url` rewrites only secret query values and leaves the rest of the query text as it was.
+  - 1.2: the test also asserts `Handler` defines no `handle_error`.
+  - 1.5: `analysis.py`, `watchlists.py`, `httpapi/settings.py` and `httpapi/lookups.py` had no logger either; one was added to each. The seven settings 500s go through one `SettingsRoutes._save_failed(exc)` helper, which logs `self.path` without the query (the entry helpers take no `path` argument).
+  - 1.6: Postgres errors are logged through `_scrub()`, which replaces the DSN password with `***`, because libpq can echo part of a malformed DSN. The DEBUG and throttled lines print the SQL head on one line (whitespace collapsed).
+  - `logutil` is listed in `docs/development.md` and the `app.py` docstring; `Server` too.
+  - For 2.3: `mask_value("postgres_dsn", ...)` masks URL-form DSNs only. A keyword-form DSN (`host=... password=...`) comes back unchanged, so 2.3 must mask that form (e.g. with `storage.postgres._scrub`) before logging it.

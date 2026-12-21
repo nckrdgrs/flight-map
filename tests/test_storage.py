@@ -220,6 +220,45 @@ class WriterTest(unittest.TestCase):
             writer.stop()
 
 
+class StorageStateLogTest(unittest.TestCase):
+    """Connection state changes reach the log once each, not once
+    per batch or statement; the DSN password never does."""
+
+    def test_writer_logs_down_once_then_reconnect(self):
+        answers = [ConnectionRefusedError("nope"),
+                   ConnectionRefusedError("nope"), None]
+
+        def factory(*args):
+            a = answers.pop(0)
+            if a is not None:
+                raise a
+            return FakeSocket()
+        writer = storage.QuestDBWriter(addr="qdb:9009",
+                                       socket_factory=factory,
+                                       autostart=False)
+        with self.assertLogs("storage.questdb", "INFO") as logs:
+            for _ in range(3):
+                writer.enqueue([rec()])
+                writer.flush_once()
+        self.assertEqual([r.levelname for r in logs.records],
+                         ["WARNING", "INFO"])
+        self.assertIn("qdb:9009 down", logs.output[0])
+        self.assertIn("reconnected", logs.output[1])
+
+    def test_postgres_connect_failure_logged_once_without_password(self):
+        def dead(dsn):
+            raise OSError("bad dsn %s" % dsn)
+        store = storage.PGStore("postgresql://u:pw123@h/db",
+                                connect_factory=dead)
+        with self.assertLogs("storage.postgres", "WARNING") as logs:
+            store._connect()
+            store._connect_failed_at = 0.0      # skip the 10 s backoff
+            store._connect()
+        connect_lines = [o for o in logs.output if "connect failed" in o]
+        self.assertEqual(len(connect_lines), 1)
+        self.assertNotIn("pw123", "\n".join(logs.output))
+
+
 class QuestQueryTest(unittest.TestCase):
     def test_query_parse_and_graceful_error(self):
         payload = json.dumps({

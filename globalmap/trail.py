@@ -2,6 +2,7 @@
 backfill, and GPX/KML/CSV export."""
 import csv
 import io
+import logging
 import re
 import threading
 import time
@@ -12,6 +13,9 @@ import airspace
 import net
 import historydb
 import hotcold
+import logutil
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------- trail
@@ -168,16 +172,22 @@ def _own_trail_points(hex_id, frm, to):
     rows = None
     try:
         rows = hotcold._routed_points(None, frm, to, 50000, hex_id=hex_id)
-    except Exception:
+    except Exception as exc:
+        logutil.log_throttled(logger, "trail-routed",
+                              "trail: routed read failed, trying SQLite: "
+                              "%s: %s", type(exc).__name__, exc)
         rows = None
     if rows is None:
         try:
             rows = historydb.history.query(frm=frm, to=to, hex_id=hex_id,
                                  limit=50000) \
                 if historydb.history is not None and historydb.history.enabled else []
-        except Exception:
+        except Exception as exc:
             # A locked/corrupt history DB must not take the whole
             # trail (in-memory + upstream backfill) down with it.
+            logutil.log_throttled(logger, "trail-sqlite",
+                                  "trail: SQLite read failed, own points "
+                                  "skipped: %s: %s", type(exc).__name__, exc)
             rows = []
     out = []
     for r in rows or []:

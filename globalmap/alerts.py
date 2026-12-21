@@ -197,6 +197,10 @@ def _alert_tuning_state():
                     # until the UI saves a valid document.
                     _alert_tuning = _default_tuning()
                     _alert_tuning_error = "tuning file ignored: %s" % exc
+                    logger.warning("alert tuning file %s ignored, "
+                                   "defaults apply: %s: %s",
+                                   config.ALERT_TUNING_FILE,
+                                   type(exc).__name__, exc)
     return _alert_tuning
 
 
@@ -439,10 +443,17 @@ def send_webhook(alert):
             headers={"Content-Type": "application/json",
                      "User-Agent": config.USER_AGENT})
         urllib.request.urlopen(req, timeout=10).read()
+        logger.debug("alert webhook delivered for %s/%s",
+                     alert.get("hex"), alert.get("rule"))
         return True
-    except Exception:
-        logger.warning("alert webhook delivery failed for %s/%s"
-                       % (alert["hex"], alert["rule"]))
+    except Exception as exc:
+        # Neither str(HTTPError) nor str(URLError) carries the URL.
+        if isinstance(exc, urllib.error.HTTPError):
+            cause = "HTTP %d" % exc.code
+        else:
+            cause = "%s: %s" % (type(exc).__name__, exc)
+        logger.warning("alert webhook failed for %s/%s: %s",
+                       alert.get("hex"), alert.get("rule"), cause)
         return False
 
 

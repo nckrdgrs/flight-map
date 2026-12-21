@@ -1,6 +1,7 @@
 """QuestDB hot layer: ILP formatting, table DDL, the background
 ILP writer and the HTTP /exec query client."""
 import json
+import logging
 import queue
 import socket
 import threading
@@ -10,6 +11,8 @@ import urllib.parse
 import urllib.request
 
 from .common import _IDENT_RE, normalize_record, parse_addr
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------- QuestDB
@@ -103,6 +106,7 @@ class QuestDBWriter:
             lambda host, port, timeout: socket.create_connection(
                 (host, port), timeout=timeout))
         self._sock = None
+        self._down = False      # last send failed: log changes only
         self._stop = threading.Event()
         self._thread = None
         self._lock = threading.Lock()
@@ -201,10 +205,20 @@ class QuestDBWriter:
             self._close_socket()
             self._bump("dropped_down", len(batch))
             self._bump("errors")
+            err = "%s: %s" % (type(exc).__name__, exc)
             with self._lock:
-                self._stats["last_error"] = "%s: %s" % (
-                    type(exc).__name__, exc)
+                self._stats["last_error"] = err
+            if not self._down:
+                logger.warning("questdb ILP %s:%d down: %s; dropping "
+                               "batches until it returns",
+                               self.host, self.port, err)
+                self._down = True
             return 0
+        if self._down:
+            logger.info("questdb ILP %s:%d reconnected",
+                        self.host, self.port)
+            self._down = False
+        logger.debug("questdb ILP sent %d lines", len(batch))
         self._bump("sent", len(batch))
         with self._lock:
             self._stats["last_sent_ts"] = time.time()

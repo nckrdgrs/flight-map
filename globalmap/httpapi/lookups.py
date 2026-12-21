@@ -1,5 +1,6 @@
 """External lookups for the detail panel: photos, Wikipedia
 fallback image, route, aircraft info, Airframes datalink."""
+import logging
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -9,6 +10,9 @@ import net
 import enrichment
 import wikipedia
 import photos
+import logutil
+
+logger = logging.getLogger(__name__)
 
 
 class LookupRoutes:
@@ -121,4 +125,9 @@ class LookupRoutes:
                     "X-Api-Key": config.AIRFRAMES_KEY})))
             self.send_json(result)
         except Exception as exc:
+            # No URL in the line: urllib errors don't carry it, and
+            # the key travels in headers only.
+            logutil.log_throttled(logger, "airframes",
+                                  "airframes lookup %s failed: %s: %s",
+                                  hex_id, type(exc).__name__, exc)
             self.send_json({"messages": [], "error": str(exc)})

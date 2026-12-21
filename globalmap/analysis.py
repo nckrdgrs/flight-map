@@ -2,6 +2,7 @@
 aircraft, overhead passes, corridors, deviations, receiver
 stats, dead-sector coverage alerts."""
 import json
+import logging
 import math
 import os
 import threading
@@ -19,6 +20,8 @@ import alerts
 import historydb
 import stores
 import feedhealth
+
+logger = logging.getLogger(__name__)
 
 
 _coverage_alert_last = 0.0
@@ -197,6 +200,10 @@ def _interesting_tuning_state():
                         _default_interesting_tuning()
                     _interesting_tuning_error = \
                         "tuning file ignored: %s" % exc
+                    logger.warning("interesting tuning file %s ignored, "
+                                   "defaults apply: %s: %s",
+                                   config.INTERESTING_TUNING_FILE,
+                                   type(exc).__name__, exc)
     return _interesting_tuning
 
 

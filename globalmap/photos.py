@@ -11,6 +11,7 @@ import urllib.parse
 import urllib.request
 
 import config
+import logutil
 import net
 import enrichment
 
@@ -174,13 +175,21 @@ class PhotoCache:
                     self._write_meta(hex_id, meta)
                     self._prune(keep=hex_id)
                     return self._result(hex_id, meta, local=True)
-                except Exception:
+                except Exception as exc:
+                    logutil.log_throttled(
+                        logger, "photo-image-retry",
+                        "photo %s: image retry failed, serving remote "
+                        "URL: %s: %s", hex_id, type(exc).__name__, exc)
                     return self._result(hex_id, meta, local=False)
             # Stale or absent: revalidate against Planespotters.
             try:
                 result = self._meta_fetcher(hex_id)
-            except Exception:
+            except Exception as exc:
                 if meta and self._has_image(hex_id, meta):
+                    logutil.log_throttled(
+                        logger, "photo-meta",
+                        "photo %s: metadata fetch failed, serving stale "
+                        "image: %s: %s", hex_id, type(exc).__name__, exc)
                     return self._result(hex_id, meta, local=True)  # stale ok
                 raise
             photos = result.get("photos") or []
@@ -212,7 +221,11 @@ class PhotoCache:
                 return self._result(hex_id, new_meta, local=True)
             try:
                 self._store_image(hex_id, new_meta)
-            except Exception:
+            except Exception as exc:
+                logutil.log_throttled(
+                    logger, "photo-store",
+                    "photo %s: image download failed, serving remote "
+                    "URL: %s: %s", hex_id, type(exc).__name__, exc)
                 new_meta["ext"] = None
                 self._write_meta(hex_id, new_meta)
                 return self._result(hex_id, new_meta, local=False)

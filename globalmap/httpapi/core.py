@@ -3,8 +3,9 @@ do_* entry points, dispatch and the route tables."""
 import gzip
 import json
 import logging
+import sys
 from urllib.parse import parse_qs, urlparse
-from http.server import BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import common
 from .exports import ExportRoutes
@@ -19,6 +20,22 @@ logger = logging.getLogger(__name__)
 
 _GZIP_TYPES = ("application/json", "application/javascript", "text/html",
                "text/css", "text/csv", "text/plain", "image/svg+xml")
+
+
+class Server(ThreadingHTTPServer):
+    """The HTTP server. handle_error is a server hook (socketserver
+    calls it for an exception that escapes a request handler), so it
+    lives here, not on Handler."""
+
+    def handle_error(self, request, client_address):
+        # socketserver's default prints a bare traceback to stderr;
+        # client disconnects are routine (see send_body).
+        if isinstance(sys.exc_info()[1],
+                      (BrokenPipeError, ConnectionResetError,
+                       ConnectionAbortedError)):
+            return
+        logger.error("request from %s failed", client_address[0],
+                     exc_info=True)
 
 
 class Handler(StaticRoutes,
@@ -46,16 +63,6 @@ class Handler(StaticRoutes,
         # second, so INFO stays quiet.
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug("%s %s", self.address_string(), fmt % args)
-
-    def handle_error(self, request, client_address):
-        # socketserver's default prints a full traceback;
-        # client disconnects are routine (see send_body).
-        import sys as _sys
-        if isinstance(_sys.exc_info()[1],
-                      (BrokenPipeError, ConnectionResetError,
-                       ConnectionAbortedError)):
-            return
-        super().handle_error(request, client_address)
 
     def send_body(self, body, content_type, code=200, headers=None):
         if isinstance(body, str):
@@ -134,7 +141,8 @@ class Handler(StaticRoutes,
         except (BrokenPipeError, ConnectionResetError,
                 ConnectionAbortedError):
             self.close_connection = True
-        except ValueError:
+        except ValueError as exc:
+            logger.debug("GET %s: bad query parameters: %s", path, exc)
             self.send_json({"error": "bad query parameters"}, 400)
         except Exception as exc:
             # The client only sees str(exc); keep the cause and the
@@ -163,7 +171,9 @@ class Handler(StaticRoutes,
             body = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(body, dict):
                 raise ValueError("body")
-        except Exception:
+        except Exception as exc:
+            logger.debug("%s %s: bad JSON body: %s: %s", self.command,
+                         path, type(exc).__name__, exc)
             self.close_connection = True   # body may be partly unread
             self.send_json({"error": "bad JSON body"}, 400)
             return
@@ -182,7 +192,9 @@ class Handler(StaticRoutes,
             body = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(body, dict):
                 raise ValueError("body")
-        except Exception:
+        except Exception as exc:
+            logger.debug("%s %s: bad JSON body: %s: %s", self.command,
+                         path, type(exc).__name__, exc)
             self.close_connection = True   # body may be partly unread
             self.send_json({"error": "bad JSON body"}, 400)
             return

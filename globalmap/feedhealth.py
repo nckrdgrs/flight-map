@@ -1,5 +1,6 @@
 """Feed health and stats: per-source status, hints, message
 rate and the /api/stats payload."""
+import logging
 import time
 
 import values
@@ -15,6 +16,9 @@ import airports
 import enrichment
 import photos
 import stores
+import logutil
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------- feed health
@@ -269,7 +273,10 @@ def _messages_rate():
     def produce():
         try:
             return enrichment.parse_stats_rate(net.fetch_json(config.STATS_URL, timeout=5))
-        except Exception:
+        except Exception as exc:
+            logutil.log_throttled(logger, "stats-rate",
+                                  "stats.json fetch failed, message rate "
+                                  "unknown: %s: %s", type(exc).__name__, exc)
             return None     # cached too: no 5 s stall per poll
     return net.cached("stats-rate", 10, produce)
 
@@ -334,7 +341,10 @@ def feed_health_payload(hours=24):
     if historydb.history is not None and historydb.history.enabled:
         try:
             sampled = historydb.history.feed_health(hours)
-        except Exception:
+        except Exception as exc:
+            logutil.log_throttled(logger, "feed-health-samples",
+                                  "feed-health samples unavailable: %s: %s",
+                                  type(exc).__name__, exc)
             sampled = {"sources": {}}
         for name, entry in sampled.get("sources", {}).items():
             if name in report["sources"]:

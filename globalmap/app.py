@@ -3,10 +3,11 @@
 
 main() creates the shared instances (history, photo cache, plane-alert,
 airports, storage layers), starts the source pollers and the recorder,
-and serves httpapi.Handler. The work lives in modules, each describing
-what it owns in its docstring:
+and serves httpapi.Handler on httpapi.Server. The work lives in
+modules, each describing what it owns in its docstring:
 
   config, airspace          settings; shared live state + lock
+  logutil                   log throttle; secret masking
   net, merge, feeds         HTTP + cache; merging positions; sources
   geo, classify, icons      helpers; aircraft classes; icon resolution
   planealert, watchlists    plane-alert-db; named watchlists
@@ -26,7 +27,6 @@ Python 3.11; stdlib plus duckdb/psycopg for the optional storage layers.
 import logging
 import threading
 import time
-from http.server import ThreadingHTTPServer
 
 import config
 if __name__ == "__main__":
@@ -157,7 +157,7 @@ def main():
                 % (config.PORT, "on" if config.ALERT_WEBHOOK_URL else "off",
                    "on" if historydb.history.enabled else "off",
                    "on" if photos.photo_cache.enabled else "off"))
-    ThreadingHTTPServer(("0.0.0.0", config.PORT), httpapi.Handler).serve_forever()
+    httpapi.Server(("0.0.0.0", config.PORT), httpapi.Handler).serve_forever()
 
 
 if __name__ == "__main__":

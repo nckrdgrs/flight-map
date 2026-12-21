@@ -245,12 +245,28 @@ class BrokenPipeTest(unittest.TestCase):
         h.send_body(b"x" * 100, "application/json")  # no raise
         self.assertTrue(h.close_connection)
 
-    def test_handle_error_swallows_disconnect(self):
-        h = self._handler(io.BytesIO())
+    def test_server_handle_error(self):
+        # handle_error is a server hook: Handler must not define one
+        # (socketserver never calls it there).
+        self.assertNotIn("handle_error", vars(httpapi.Handler))
+        srv = httpapi.Server(("127.0.0.1", 0), httpapi.Handler,
+                             bind_and_activate=False)
         try:
-            raise ConnectionResetError(104, "reset")
-        except ConnectionResetError:
-            h.handle_error(None, ("127.0.0.1", 1))  # no raise
+            with self.assertNoLogs("httpapi.core"):
+                try:
+                    raise ConnectionResetError(104, "reset")
+                except ConnectionResetError:
+                    srv.handle_error(None, ("127.0.0.1", 1))
+            with self.assertLogs("httpapi.core", "ERROR") as logs:
+                try:
+                    raise RuntimeError("handler blew up")
+                except RuntimeError:
+                    srv.handle_error(None, ("127.0.0.1", 1))
+        finally:
+            srv.server_close()
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn("request from 127.0.0.1 failed", logs.output[0])
+        self.assertIn("handler blew up", logs.output[0])
 
 
 if __name__ == "__main__":

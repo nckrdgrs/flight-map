@@ -1,13 +1,39 @@
 """PostgreSQL + PostGIS reference/spatial layer (PGStore)."""
 import json
+import logging
 import os
+import re
 import subprocess
 import threading
 import time
 import urllib.parse
 from datetime import datetime, timezone
 
+import logutil
+
 from .common import _clean_str, _finite, _num, _ts_value, psycopg_available
+
+logger = logging.getLogger(__name__)
+
+
+def _sql_head(sql):
+    """First 60 characters of a statement on one line, for logs
+    (never the parameters)."""
+    return " ".join(sql.split())[:60]
+
+
+def _scrub(text, dsn):
+    """text with the DSN's password replaced by ***: libpq can
+    echo part of a malformed connection string in its error."""
+    secrets = re.findall(r"password\s*=\s*'?([^'\s]+)", dsn or "")
+    try:
+        secrets.append(urllib.parse.urlsplit(dsn or "").password)
+    except ValueError:
+        pass
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "***")
+    return text
 
 
 # ------------------------------------------------------- Postgres + PostGIS
@@ -186,6 +212,7 @@ class PGStore:
         self._last_error = ""
         self._schema_ready = False
         self._connect_failed_at = 0.0   # negative-cache backoff
+        self._was_ok = None     # last connect: None untried, True/False
         self._in_ensure = False
         self._ensure_failed_at = 0.0
 
@@ -233,10 +260,18 @@ class PGStore:
                     options="-c statement_timeout=15000")
             self._last_error = ""
             self._connect_failed_at = 0.0
+            if self._was_ok is False:
+                logger.info("postgres reconnected")
+            self._was_ok = True
         except Exception as exc:
             self._conn = None
             self._connect_failed_at = time.time()
             self._last_error = "%s: %s" % (type(exc).__name__, exc)
+            if self._was_ok is not False:
+                # Never the DSN: it holds the password.
+                logger.warning("postgres connect failed: %s",
+                               _scrub(self._last_error, self.dsn))
+            self._was_ok = False
         return self._conn
 
     def _execute(self, sql, params=(), fetch="none"):
@@ -284,9 +319,15 @@ class PGStore:
                             rows[0] if rows else None)
                 conn.commit()
                 self._last_error = ""
+                logger.debug("postgres ok (%s...) fetch=%s",
+                             _sql_head(sql), fetch)
                 return result
             except Exception as exc:
                 self._last_error = "%s: %s" % (type(exc).__name__, exc)
+                logutil.log_throttled(
+                    logger, "pg-exec",
+                    "postgres statement failed (%s...): %s",
+                    _sql_head(sql), _scrub(self._last_error, self.dsn))
                 try:
                     conn.rollback()
                 except Exception:

@@ -14,6 +14,7 @@ globalmap/config.py     all settings, read once from the environment
 globalmap/airspace.py   shared live state: aircraft, trails, lock
 globalmap/net.py        outbound HTTP + small TTL cache
 globalmap/values.py     shared value checks (finite_number, valid_lat_lon)
+globalmap/logutil.py    log throttle + secret masking helpers
 globalmap/merge.py      normalise + merge positions, expiry
 globalmap/feeds.py      position sources (pollers, ADSBHub stream)
 globalmap/geo.py        distance / bearing / projection helpers
@@ -38,7 +39,7 @@ globalmap/trail.py      selected-trail backfill + GPX/KML/CSV export
 globalmap/photos.py     Planespotters thumbnail cache
 globalmap/wikipedia.py  Wikipedia image fallback
 globalmap/enrichment.py parsers for external lookups
-globalmap/httpapi/      HTTP API: core.py (Handler, route tables) +
+globalmap/httpapi/      HTTP API: core.py (Server, Handler, routes) +
                         static/live/history/exports/settings/lookups
 globalmap/storage/      storage layers, one module each: questdb (hot),
                         cold (Parquet/DuckDB), postgres (PostGIS),
