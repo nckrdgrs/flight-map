@@ -2,7 +2,7 @@
 /* global $, aircraftCanvas, aircraftLook, applyFilters, bboxParam,
    clearSelectedTrail, detailHex:writable, displayLabel, drawPrediction,
    esc, fmtTime, getJSON, isEmergency, labelFor, labelPriority,
-   labelsVisible, map, openDetailPanel, pbItems:writable,
+   labelsVisible, map, markerFlags, openDetailPanel, pbItems:writable,
    pendingSelectedHex:writable, planLabelDeclutter, playback,
    refreshAircraft, selectedHex, setStatus */
 
@@ -126,7 +126,9 @@ function renderPlayback() {
     const shownLabels = planLabelDeclutter(decl);
     for (const m of items) m.labelHidden = !shownLabels.has(m.hex);
   }
-  for (const m of items) m.look = aircraftLook(m.ac, {labelHidden: m.labelHidden});
+  const flags = markerFlags();
+  for (const m of items)
+    m.look = aircraftLook(m.ac, {labelHidden: m.labelHidden}, flags);
   pbItems = items;
   aircraftCanvas.drawNow();
   $("pbTime").textContent = new Date(t * 1000).toLocaleString() + " · " + items.length + " aircraft" +

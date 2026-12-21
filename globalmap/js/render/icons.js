@@ -207,70 +207,77 @@ function staleFadeOn() {
   const el = $("lStaleFade");
   return !el || el.checked;
 }
-function iconStaleBucket(ac, opts) {
+/* The Layers toggles a look depends on, read once per pass
+   (refreshIcons, playback) instead of once per aircraft: at world
+   view that was ~10 element lookups for each of 12k aircraft. */
+function markerFlags() {
+  const on = id => { const el = $(id); return !el || el.checked; };
+  return {paBadges: on("lPlaneAlertBadges"), ring: on("lWatchlistRing"),
+          interesting: !!$("lInterestingMarkers") && $("lInterestingMarkers").checked,
+          rare: !!$("lRareMarkers") && $("lRareMarkers").checked,
+          labels: labelsVisible(), fade: staleFadeOn()};
+}
+function iconStaleBucket(ac, opts, flags) {
   /* Emergencies never desaturate: a stale 7700 must stay
      unmissable. Its age is still shown in the detail panel and
      its extrapolation is still capped. opts.ageS is the live age
      (poll age + time since poll) so desaturation progresses
      between polls and if the merger stalls. Aircraft opacity
      is never reduced (always 100%). */
-  if (!staleFadeOn() || isEmergency(ac)) return 0;
+  const fade = flags ? flags.fade : staleFadeOn();
+  if (!fade || isEmergency(ac)) return 0;
   const age = (opts && typeof opts.ageS === "number")
     ? opts.ageS : ac.age_s;
   return staleBucket(age);
 }
 /* What one aircraft looks like, as plain data for the canvas
-   (drawAircraftItem): cached per entry and only recomputed when
-   iconKeyFor changes. Heading is not in it -- it is applied at
+   (drawAircraftItem): cached per entry and only replaced when its
+   key (lookKey) changes. Heading is not in it -- it is applied at
    draw time, so turning aircraft cost nothing extra. */
-function aircraftLook(ac, opts) {
+function aircraftLook(ac, opts, flags) {
   opts = opts || {};
+  flags = flags || markerFlags();
   const name = iconNameFor(ac);
   ensureIcon(name);
+  const hex = String(ac.hex || "").toLowerCase();
   return {
     name: name,
     size: iconSizeFor(name),
     color: colorFor(ac),
     local: ac.source === "local",
     emergency: isEmergency(ac),
-    pa: !!ac.pa && (!$("lPlaneAlertBadges") || $("lPlaneAlertBadges").checked),
-    watch: isWatchlisted(ac) &&
-      (!$("lWatchlistRing") || $("lWatchlistRing").checked),
-    interesting: interestingHexes.has(String(ac.hex || "").toLowerCase()) &&
-      !!$("lInterestingMarkers") && $("lInterestingMarkers").checked,
-    rare: rareHexes.has(String(ac.hex || "").toLowerCase()) &&
-      !!$("lRareMarkers") && $("lRareMarkers").checked,
-    bucket: iconStaleBucket(ac, opts),
-    label: labelsVisible() && !opts.labelHidden ? displayLabel(ac) : ""};
+    pa: !!ac.pa && flags.paBadges,
+    watch: flags.ring && isWatchlisted(ac),
+    interesting: flags.interesting && interestingHexes.has(hex),
+    rare: flags.rare && rareHexes.has(hex),
+    bucket: iconStaleBucket(ac, opts, flags),
+    label: flags.labels && !opts.labelHidden ? displayLabel(ac) : ""};
 }
-function iconKeyFor(ac, opts) {
-  opts = opts || {};
-  const name = iconNameFor(ac);
+/* Everything the drawn look depends on, including whether its SVG
+   has loaded and its size (the icon-size slider must redraw
+   existing markers). */
+function lookKey(look) {
+  const name = look.name;
   return [name, iconSvgCache.has(name) && iconSvgCache.get(name) ? 1 : 0,
-          iconSizeFor(name),
-          colorFor(ac), ac.source === "local", isEmergency(ac),
-          !!ac.pa && $("lPlaneAlertBadges").checked,
-          isWatchlisted(ac) && $("lWatchlistRing").checked,
-          interestingHexes.has(String(ac.hex || "").toLowerCase()) &&
-            $("lInterestingMarkers").checked,
-          rareHexes.has(String(ac.hex || "").toLowerCase()) &&
-            $("lRareMarkers").checked,
-          labelsVisible() && !opts.labelHidden ? displayLabel(ac) : "",
-          iconStaleBucket(ac, opts)].join("|");
+          look.size, look.color, look.local, look.emergency, look.pa,
+          look.watch, look.interesting, look.rare, look.label,
+          look.bucket].join("|");
 }
+/* One pass per poll (via refreshMarkerLayout) and per setting
+   change. New entries from the poll get their first look here. */
 function refreshIcons() {
+  const flags = markerFlags();
   for (const e of entries.values()) {
-    const opts = {labelHidden: !!e.labelHidden, ageS: liveAgeS(e)};
-    const k = iconKeyFor(e.ac, opts);
-    if (k !== e.iconKey) {
-      e.iconKey = k; e.look = aircraftLook(e.ac, opts);
-    }
+    const look = aircraftLook(e.ac, {labelHidden: !!e.labelHidden,
+                                     ageS: liveAgeS(e)}, flags);
+    const k = lookKey(look);
+    if (k !== e.iconKey) { e.iconKey = k; e.look = look; }
   }
   aircraftCanvas.redraw();
 }
 
 Object.assign(globalThis, {
   FALLBACK_GLYPH, iconNameFor, iconSizeFor, renderLegend, loadIcons,
-  staleFadeOn, aircraftLook, iconKeyFor, refreshIcons,
+  staleFadeOn, markerFlags, aircraftLook, refreshIcons,
 });
 })();

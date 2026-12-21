@@ -124,11 +124,15 @@ class FrontendPersistenceTest(unittest.TestCase):
                    / "style.css").read_text()
 
     def test_icon_key_includes_size_so_slider_resizes_existing_markers(self):
-        # Without the size in iconKeyFor, refreshIcons() saw an unchanged
-        # key and the icon-size slider did nothing to existing markers.
-        start = self.html.index("function iconKeyFor")
-        body = self.html[start:self.html.index("function refreshIcons", start)]
-        self.assertIn("iconSizeFor(name)", body)
+        # Without the size in the look's key, refreshIcons() saw an
+        # unchanged key and the icon-size slider did nothing to
+        # existing markers.
+        start = self.html.index("function aircraftLook")
+        look = self.html[start:self.html.index("function lookKey", start)]
+        self.assertIn("size: iconSizeFor(name)", look)
+        start = self.html.index("function lookKey")
+        key = self.html[start:self.html.index("function refreshIcons", start)]
+        self.assertIn("look.size", key)
 
     def test_restore_state_validates_saved_view_and_icon_scale(self):
         # A partial/corrupt saved view (missing lon, string zoom) used to
@@ -1077,8 +1081,10 @@ class WiringTest(unittest.TestCase):
         self.assertIn("planLabelDeclutter(labelItems)", HTML)
         # counts/nearest/PA list use passes, not marker presence,
         # so clustered aircraft are not lost from the UI
-        self.assertIn("filter(e => e.passes).length", HTML)
-        self.assertIn("filter(e => e.passes && e.ac.pa)", HTML)
+        self.assertIn("if (!e.passes) { e.visible = false; continue; }\n"
+                      "    shown++;", HTML)
+        self.assertIn("if (ac.pa) paRows.push(ac);", HTML)
+        self.assertIn("if (e.passes && e.ac.pa) listed.push(e.ac);", HTML)
         # badges are drawn on the aircraft canvas; click zooms in
         self.assertIn("function drawClusterBadge(", HTML)
         self.assertIn("click to zoom in", HTML)

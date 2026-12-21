@@ -58,8 +58,14 @@ function labelsVisible() {
   return $("lLabels").checked && map.getZoom() >= (isFinite(z) ? z : 9);
 }
 function isWatchlisted(ac) {
-  /* Ring/badge/cluster exemption: any enabled list or env. */
-  return !!watchState && starStateFor(ac).on;
+  /* Ring/badge/cluster exemption: any enabled list or env, i.e.
+     starStateFor(ac).on. Asked for every aircraft twice a poll, so
+     it checks only the two merged sets (watchState.mine is the
+     union of the enabled lists) and builds nothing else. */
+  if (!watchState || (!watchState.mine.size && !watchState.env.size))
+    return false;
+  return watchKeys(ac).some(k => watchState.mine.has(k) ||
+                                 watchState.env.has(k));
 }
 function matchesWatchlistFilter(ac) {
   /* Watchlist-only filter: all enabled lists + env, or the one

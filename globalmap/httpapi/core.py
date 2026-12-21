@@ -95,7 +95,10 @@ class Handler(StaticRoutes,
             self.close_connection = True
 
     def send_json(self, obj, code=200):
-        self.send_body(json.dumps(obj), "application/json", code)
+        # No spaces after , and : (the aircraft poll is up to 20k
+        # objects of ~17 fields every 5 s).
+        self.send_body(json.dumps(obj, separators=(",", ":")),
+                       "application/json", code)
 
     def reject_cross_site(self):
         """Refuse writes a browser sent on behalf of another site.

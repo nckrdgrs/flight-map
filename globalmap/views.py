@@ -18,7 +18,10 @@ logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------- snapshot/stats
-def snapshot(bbox=None, limit=3000):
+def snapshot(bbox=None, limit=3000, compact=False):
+    """Aircraft in `bbox`, most important first, at most `limit`.
+    compact=True is the map poll's form (see _public_aircraft);
+    exports use the full one."""
     merge.expire()
     with airspace.lock:
         rows = list(airspace.aircraft.values())
@@ -48,7 +51,7 @@ def snapshot(bbox=None, limit=3000):
     for r, pa in rows[:limit]:
         # Compact match info only for listed aircraft (a handful in
         # any viewport), so the 5 s poll payload barely grows.
-        out.append(_public_aircraft(r, pa=pa))
+        out.append(_public_aircraft(r, pa=pa, compact=compact))
     return {"now": time.time(), "total": total, "returned": len(out),
             "sources": status, "aircraft": out}
 
@@ -131,8 +134,16 @@ def detail_depth(hex_id, now=None):
 
 
 # ---------------------------------------------------------------- search
-def _public_aircraft(rec, pa=None, now=None):
-    """Snapshot-shaped aircraft dict (no private keys)."""
+# Fields the map never reads. The poll carries up to 20,000
+# aircraft every 5 s, so they are left out of it (compact); the
+# exports and search keep them.
+MAP_UNUSED = ("alt_geom",)
+
+
+def _public_aircraft(rec, pa=None, now=None, compact=False):
+    """Snapshot-shaped aircraft dict (no private keys). compact: the
+    map poll's form, without the MAP_UNUSED fields, a zero dbFlags
+    or a null source/age_s."""
     now = time.time() if now is None else now
     item = {k: v for k, v in rec.items() if not k.startswith("_")}
     item["source"] = rec.get("_source")
@@ -142,6 +153,20 @@ def _public_aircraft(rec, pa=None, now=None):
     if pa:
         item["pa"] = pa
     item["cls"] = classify.classify_aircraft(rec, pa=pa)
+    if compact:
+        # Edited in place: a second dict per aircraft cost ~8 ms
+        # per 12k-aircraft poll. Upstream fields are never null
+        # (merge._clean_fields drops bad ones); source/age_s can be.
+        # lat/lon stay at full precision: rounding to 5 decimals
+        # saved 3% of the gzip bytes for 5 ms of server time.
+        for k in MAP_UNUSED:
+            item.pop(k, None)
+        if not item.get("dbFlags"):
+            item.pop("dbFlags", None)
+        if item["source"] is None:
+            del item["source"]
+        if item["age_s"] is None:
+            del item["age_s"]
     return item
 
 

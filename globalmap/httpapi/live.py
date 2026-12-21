@@ -139,7 +139,7 @@ class LiveRoutes:
             limit = min(20000, max(1, int(qs.get("limit", ["3000"])[0])))
         except ValueError:
             limit = 3000
-        self.send_json(views.snapshot(bbox, limit))
+        self.send_json(views.snapshot(bbox, limit, compact=True))
 
     def get_search(self, path, qs):
         # GET /api/search
