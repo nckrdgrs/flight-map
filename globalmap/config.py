@@ -52,9 +52,17 @@ def _log_level(value):
     return "INFO"
 
 
-# Log verbosity: DEBUG (adds every HTTP request and swallowed
-# errors), INFO (default: startup, refreshes, compaction),
-# WARNING (problems only) or ERROR.
+# Log verbosity; each level adds to the one below it.
+#   ERROR:   errors only.
+#   WARNING: problems, plus bad .env values (_PROBLEMS).
+#   INFO:    (default) the startup settings dump (secrets masked),
+#            threads started, data loaded, refreshes and compaction,
+#            alerts fired, and writes from the UI.
+#   DEBUG:   every poll, recorder cycle and stage, outbound request,
+#            HTTP request, alert suppression, cache hit or miss, and
+#            tracebacks for background failures.
+# Lines read "time LEVEL [thread] logger: message"; LOG_LEVELS
+# (below) quiets or raises single modules.
 LOG_LEVEL = _log_level(os.environ.get("LOG_LEVEL"))
 
 

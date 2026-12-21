@@ -3,7 +3,7 @@
 - **Tag:** logging-924d
 - **Review:** [CODE_REVIEW-logging-924d.md](CODE_REVIEW-logging-924d.md)
 - **Base commit:** 717c4f7
-- **Status:** In progress (Phases 1–3 done)
+- **Status:** Done (Phases 1–4)
 
 **Test command used by every step:** `python -m pytest -q tests --deselect tests/test_e2e_smoke.py::E2ESmokeTest`, run from the repo root. CI runs the same command (`.github/workflows/tests.yml`).
 
@@ -281,7 +281,7 @@ The shared helper (S1) comes first, out of the usual order, because steps 1.5 an
 
 ## Phase 4: Documentation
 
-- [ ] **4.1** (D1) Rewrite the `LOG_LEVEL` descriptions
+- [x] **4.1** (D1) Rewrite the `LOG_LEVEL` descriptions
   - **Where:** `docs/env.md` (the `### LOG_LEVEL` section); `README.md` (the "Logs:" bullet in setup checks); `docker-compose.yml` (the comment above `LOG_LEVEL:`); `globalmap/config.py` (the comment above `LOG_LEVEL =`)
   - **Change:** State what each level adds:
     - **ERROR:** errors only.
@@ -326,3 +326,8 @@ The shared helper (S1) comes first, out of the usual order, because steps 1.5 an
   - 3.3: `load_cache` has one caller each (the `AirportDB` / `PlaneAlertDB` constructors), so the INFO lines are there; a missing or unusable cache logs `none usable (<reason>)`. Interesting tuning logs like alert tuning. `RequestLineLevelTest` added.
   - 3.4: the recorder's stage warnings go through one `_warn()` helper (same message text). `_thread_excepthook` ignores `SystemExit`, as the default hook does; tests for both.
   - 3.5: README and the compose comment above `LOG_LEVEL:` do not name `LOG_LEVELS` yet; that one-line mention is part of 4.1.
+- 2026-12-21, at 2a38f20: validation **Usable**. Since 717c4f7 only `reviews/` and Phases 1–3 changed; 4.1 Valid (the four places moved by a few lines: `docs/env.md:87-91`, `README.md:166-170`, `docker-compose.yml:138-139`, `config.py:55-57`). No new files in scope.
+- 2026-12-21: **Phase 4 done** (4.1). Tests: 572 passed, 3 skipped (before: same). The four places read side by side and agree on what each level adds. Notes:
+  - Work is on branch `claude/dreamy-mendel-nc0yg0` (the session's required branch), not `cleanup/logging-924d`.
+  - `docs/env.md` holds the full text: per-level list, line format, an example DEBUG poll line from `feeds.poller`, the compose-pass note and the `LOG_LEVELS` pointer. README gives the same levels in prose and links to it for the example; the compose and `config.py` comments are shorter and name `LOG_LEVELS` in one line.
+  - All phases done; manual docker checks from Phases 2–3 still pending (owner).

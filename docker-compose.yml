@@ -135,8 +135,12 @@ services:
       # The query is a 1000 km radius (the feeder API maximum)
       # centred on READSB_LAT/LON.
       FIA_API_KEY: ${FIA_API_KEY:-}
-      # DEBUG adds every HTTP request and swallowed lookup errors;
-      # WARNING shows problems only.
+      # ERROR: errors only. WARNING: problems + bad .env values.
+      # INFO (default): settings dump (secrets masked), threads,
+      # data loaded, refreshes, compaction, alerts, UI writes.
+      # DEBUG adds polls, recorder stages, outbound and HTTP
+      # requests, alert suppressions, cache hits/misses and
+      # tracebacks. LOG_LEVELS (below) tunes single modules.
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       # Per-logger overrides, e.g. httpapi.core=INFO,net=INFO (see docs/env.md).
       LOG_LEVELS: ${LOG_LEVELS:-}

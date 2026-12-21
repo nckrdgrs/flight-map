@@ -88,7 +88,20 @@ Global map port on the host.
 
 Default: `INFO`
 
-Global map log verbosity: DEBUG, INFO (default), WARNING or ERROR. DEBUG logs every HTTP request plus tracebacks for API errors.
+Global map log verbosity. Each level adds to the one below it:
+
+- **ERROR:** errors only.
+- **WARNING:** problems, plus bad `.env` values.
+- **INFO** (default): the startup settings dump (secrets masked), threads started, data loaded, refreshes and compaction, alerts fired, and writes from the UI.
+- **DEBUG:** every poll, recorder cycle and stage, outbound request, HTTP request, alert suppression, cache hit or miss, and tracebacks for background failures.
+
+Each line reads `time LEVEL [thread] logger: message`, for example:
+
+```
+2026-12-21 14:03:07 DEBUG   [poll-local] feeds: local poll ok: 212 records, 212 accepted, 3 expired, 18 ms
+```
+
+The settings dump lists the values in use. Values that compose does not pass (see the dump) cannot be changed from `.env`. To quiet or raise single modules, use `LOG_LEVELS` (below).
 
 ### `LOG_LEVELS`
 

@@ -164,8 +164,17 @@ Then open:
   storage layers fill in the background and history reads stay on
   SQLite until you flip `STORAGE_READS=true`.
 - Logs: `docker compose logs -f globalmap`. Set `LOG_LEVEL` in
-  `.env` to `DEBUG` (every HTTP request, plus a traceback for any
-  API error), `INFO` (default), `WARNING` (problems only) or `ERROR`.
+  `.env` to `ERROR` (errors only), `WARNING` (problems, plus bad
+  `.env` values), `INFO` (default: the startup settings dump with
+  secrets masked, threads started, data loaded, refreshes and
+  compaction, alerts fired, writes from the UI) or `DEBUG` (adds
+  every poll, recorder cycle and stage, outbound and HTTP request,
+  alert suppression, cache hit or miss, and tracebacks for
+  background failures). Lines read
+  `time LEVEL [thread] logger: message`; see
+  [docs/env.md](docs/env.md#log_level) for an example. Values that
+  compose does not pass (see the dump) cannot be changed from
+  `.env`. `LOG_LEVELS` quiets or raises single modules.
   An API route that answers `{"error": ...}` with a 502 always logs
   the cause at WARNING.
 
