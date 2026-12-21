@@ -134,7 +134,8 @@ list, `no-unused-vars` an unused private name, `no-redeclare` and
 `no-global-assign` a clash with a browser global or a write to a name
 not marked `:writable`. `tests/test_frontend_scope.py` checks the
 lists against each other (each shared name has one home and is used
-by another file).
+by another file). `tests/test_frontend_functions.py` fails on any
+named function in `globalmap/js` over 100 lines.
 
 ```sh
 npm install --no-save --no-package-lock eslint@10 globals@17

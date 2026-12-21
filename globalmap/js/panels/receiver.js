@@ -92,92 +92,17 @@ async function refreshCoverage() {
     const data = await getJSON("/api/coverage?" + q.toString());
     if (seq !== coverageSeq) return;
     drawCoverage(data);
-    /* Per-source selector: only sources with recorded positions
-       are offered (plus receiver/all); keep the current pick. */
-    if (sourceSel && Array.isArray(data.available_sources)) {
-      const keep = sourceSel.value;
-      sourceSel.innerHTML = "";
-      const addOpt = (value, label) => {
-        const opt = document.createElement("option");
-        opt.value = value; opt.textContent = label;
-        sourceSel.appendChild(opt);
-      };
-      addOpt("", "selected receiver" +
-             (data.receiver ? " (" + data.receiver + ")" : ""));
-      addOpt("all", "all sources");
-      for (const entry of data.available_sources) {
-        if (!entry || !entry.source || entry.source === data.receiver)
-          continue;
-        addOpt(entry.source, entry.source + " (" +
-               Number(entry.points || 0).toLocaleString() + " pts)");
-      }
-      sourceSel.value = [...sourceSel.options]
-        .some(o => o.value === keep) ? keep : "";
-    }
-    const prevPts = data.previous ? data.previous.points : null;
+    if (sourceSel && Array.isArray(data.available_sources))
+      fillCoverageSources(sourceSel, data);
     const covSettings = data.settings || {};
-    const rollup = data.rollup || {};
     if (data.error || covSettings.available === false) {
       drawCoverage(null);
-      $("coverageNote").textContent =
-        "Coverage polar unavailable: history is OFF or the " +
-        "receiver position is not set. Required: " +
-        ((covSettings.required || []).join("; ") ||
-         "HISTORY_ENABLE=true and READSB_LAT/READSB_LON set") +
-        ". Current: HISTORY_ENABLE=" +
-        (covSettings.history_enable ? "true" : "false") +
-        ", history.db " + (covSettings.history_open ? "open" : "not open") +
-        (covSettings.history_error
-          ? " (" + covSettings.history_error + ")" : "") +
-        ", receiver position " +
-        (covSettings.receiver_position_set ? "set" : "NOT set") + ".";
+      $("coverageNote").textContent = coverageUnavailableText(covSettings);
       if ($("coverageDead")) $("coverageDead").textContent = "";
       return;
     }
-    $("coverageNote").textContent =
-      "max range by bearing (hourly coverage rollup), last " +
-      days + " days" +
-      (data.receiver ? " \u00b7 receiver " + data.receiver : "") +
-      (data.source && data.source_is_receiver === false
-        ? " \u00b7 source " + data.source +
-          " (positions attributed to this source, plotted from " +
-          "the receiver \u2014 not receiver coverage)"
-        : data.source === "all"
-          ? " \u00b7 all sources (attributed positions, not " +
-            "receiver coverage)" : "") +
-      (data.points != null ? " \u00b7 " +
-        Number(data.points).toLocaleString() + " points" : "") +
-      (compare && prevPts != null ? " \u00b7 previous period " +
-        Number(prevPts).toLocaleString() + " points (amber outline)" +
-        (prevPts < 100 ? " \u2014 sparse: previous period may be " +
-          "pruned by history retention, not a dead antenna" : "")
-        : "") +
-      (data.max_nm != null ? " \u00b7 max " + fmtNum(data.max_nm, 0) + " nm" : "") +
-      (data.truncated ? " \u00b7 sampled (very large history)" : "") +
-      (rollup.backfill_pending
-        ? " \u00b7 backfilling recorded history into the rollup (" +
-          Number(rollup.pending_rows || 0).toLocaleString() +
-          " rows to go) \u2014 polar fills in as it progresses"
-        : "") +
-      (data.points === 0 && !rollup.backfill_pending
-        ? " \u00b7 no recorded positions for this source yet: " +
-          "history is on, so check feed health and that " +
-          "HISTORY_MILITARY_ENABLE/HISTORY_OTHER_ENABLE record " +
-          "positions (both default true)"
-        : "");
-    const dead = Array.isArray(data.dead_sectors)
-      ? data.dead_sectors : [];
-    $("coverageDead").textContent = dead.length
-      ? "Dead sector(s) (red): " + dead.map(d =>
-          fmtNum(d.bearing_deg, 0) + "\u00b0 " + d.kind +
-          (d.prev_max_nm != null
-            ? " " + fmtNum(d.prev_max_nm, 0) + "\u2192" +
-              fmtNum(d.max_nm, 0) + " nm" : "")).join(", ") +
-        (data.dead_sector_alert_enabled
-          ? " \u00b7 dead-sector webhook alert is ON"
-          : " \u00b7 webhook alert off " +
-            "(COVERAGE_DEAD_SECTOR_ALERT_ENABLE)")
-      : (compare ? "No dead sectors vs the previous period." : "");
+    $("coverageNote").textContent = coverageNoteText(data, days, compare);
+    $("coverageDead").textContent = coverageDeadText(data, compare);
   } catch (e) {
     if (seq !== coverageSeq) return;
     drawCoverage(null);
@@ -193,6 +118,90 @@ async function refreshCoverage() {
     coverageInFlight = false;
     if (coverageQueued) { coverageQueued = false; refreshCoverage(); }
   }
+}
+/* Per-source selector: only sources with recorded positions
+   are offered (plus receiver/all); keep the current pick. */
+function fillCoverageSources(sourceSel, data) {
+  const keep = sourceSel.value;
+  sourceSel.innerHTML = "";
+  const addOpt = (value, label) => {
+    const opt = document.createElement("option");
+    opt.value = value; opt.textContent = label;
+    sourceSel.appendChild(opt);
+  };
+  addOpt("", "selected receiver" +
+         (data.receiver ? " (" + data.receiver + ")" : ""));
+  addOpt("all", "all sources");
+  for (const entry of data.available_sources) {
+    if (!entry || !entry.source || entry.source === data.receiver)
+      continue;
+    addOpt(entry.source, entry.source + " (" +
+           Number(entry.points || 0).toLocaleString() + " pts)");
+  }
+  sourceSel.value = [...sourceSel.options]
+    .some(o => o.value === keep) ? keep : "";
+}
+function coverageUnavailableText(covSettings) {
+  return "Coverage polar unavailable: history is OFF or the " +
+    "receiver position is not set. Required: " +
+    ((covSettings.required || []).join("; ") ||
+     "HISTORY_ENABLE=true and READSB_LAT/READSB_LON set") +
+    ". Current: HISTORY_ENABLE=" +
+    (covSettings.history_enable ? "true" : "false") +
+    ", history.db " + (covSettings.history_open ? "open" : "not open") +
+    (covSettings.history_error
+      ? " (" + covSettings.history_error + ")" : "") +
+    ", receiver position " +
+    (covSettings.receiver_position_set ? "set" : "NOT set") + ".";
+}
+function coverageNoteText(data, days, compare) {
+  const prevPts = data.previous ? data.previous.points : null;
+  const rollup = data.rollup || {};
+  return "max range by bearing (hourly coverage rollup), last " +
+    days + " days" +
+    (data.receiver ? " \u00b7 receiver " + data.receiver : "") +
+    (data.source && data.source_is_receiver === false
+      ? " \u00b7 source " + data.source +
+        " (positions attributed to this source, plotted from " +
+        "the receiver \u2014 not receiver coverage)"
+      : data.source === "all"
+        ? " \u00b7 all sources (attributed positions, not " +
+          "receiver coverage)" : "") +
+    (data.points != null ? " \u00b7 " +
+      Number(data.points).toLocaleString() + " points" : "") +
+    (compare && prevPts != null ? " \u00b7 previous period " +
+      Number(prevPts).toLocaleString() + " points (amber outline)" +
+      (prevPts < 100 ? " \u2014 sparse: previous period may be " +
+        "pruned by history retention, not a dead antenna" : "")
+      : "") +
+    (data.max_nm != null ? " \u00b7 max " + fmtNum(data.max_nm, 0) + " nm" : "") +
+    (data.truncated ? " \u00b7 sampled (very large history)" : "") +
+    (rollup.backfill_pending
+      ? " \u00b7 backfilling recorded history into the rollup (" +
+        Number(rollup.pending_rows || 0).toLocaleString() +
+        " rows to go) \u2014 polar fills in as it progresses"
+      : "") +
+    (data.points === 0 && !rollup.backfill_pending
+      ? " \u00b7 no recorded positions for this source yet: " +
+        "history is on, so check feed health and that " +
+        "HISTORY_MILITARY_ENABLE/HISTORY_OTHER_ENABLE record " +
+        "positions (both default true)"
+      : "");
+}
+function coverageDeadText(data, compare) {
+  const dead = Array.isArray(data.dead_sectors)
+    ? data.dead_sectors : [];
+  return dead.length
+    ? "Dead sector(s) (red): " + dead.map(d =>
+        fmtNum(d.bearing_deg, 0) + "\u00b0 " + d.kind +
+        (d.prev_max_nm != null
+          ? " " + fmtNum(d.prev_max_nm, 0) + "\u2192" +
+            fmtNum(d.max_nm, 0) + " nm" : "")).join(", ") +
+      (data.dead_sector_alert_enabled
+        ? " \u00b7 dead-sector webhook alert is ON"
+        : " \u00b7 webhook alert off " +
+          "(COVERAGE_DEAD_SECTOR_ALERT_ENABLE)")
+    : (compare ? "No dead sectors vs the previous period." : "");
 }
 function sparkline(canvas, values, color) {
   const ctx = canvas.getContext("2d"), W = canvas.width, H = canvas.height;

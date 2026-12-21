@@ -112,6 +112,16 @@ function renderAlertTuning(data, opts) {
     alertTuningEditsKey(edits) !==
       alertTuningEditsKey(alertTuningRenderedEdits);
   alertTuningState = data;
+  const t = data.tuning || {};
+  renderAlertTuningFields(data);
+  renderAlertRules(t.rules || {});
+  renderAlertMutes(t.mutes || []);
+  alertTuningRenderedEdits = captureAlertTuningEdits();
+  if (dirty) restoreAlertTuningEdits(edits);
+}
+/* The four global numbers, their env-default placeholders and the
+   "In force" line. */
+function renderAlertTuningFields(data) {
   const t = data.tuning || {}, eff = data.effective || {};
   const env = data.env_defaults || {};
   const setNum = (id, v, scale) => {
@@ -134,10 +144,14 @@ function renderAlertTuning(data, opts) {
       ? "webhook configured" : "no webhook configured (alerts " +
         "are recorded in Recent alerts only)") +
     (data.error ? " · " + data.error : "");
+}
+/* One row per rule (enabled box + cooldown), and the mute form's
+   rule choices, filled once. */
+function renderAlertRules(rules) {
   const wrap = $("atRules");
   wrap.innerHTML = "";
   for (const [id, label] of ALERT_RULE_LABELS) {
-    const cfg = (t.rules && t.rules[id]) || {enabled: true};
+    const cfg = rules[id] || {enabled: true};
     const row = document.createElement("div");
     row.className = "alert-rule-row";
     const lab = document.createElement("label");
@@ -164,49 +178,49 @@ function renderAlertTuning(data, opts) {
       opt.value = id; opt.textContent = label;
       ruleSel.appendChild(opt);
     }
+}
+function renderAlertMutes(mutes) {
   const ul = $("atMutes");
   ul.innerHTML = "";
-  const mutes = t.mutes || [];
   if (!mutes.length)
     ul.appendChild(listItem("no mutes", null, "muted"));
-  mutes.forEach(m => {
-    const li = document.createElement("li");
-    li.className = "mute-row";
-    const span = document.createElement("span");
-    span.textContent =
-      (m.hex ? String(m.hex).toUpperCase() : "any hex") + " · " +
-      (m.rule || "any rule") + " · " +
-      (m.expires_at ? "until " + fmtDateTime(m.expires_at)
-                    : "no expiry");
-    const btn = document.createElement("button");
-    btn.type = "button"; btn.textContent = "✕";
-    btn.title = "Remove mute";
-    btn.addEventListener("click", async () => {
-      btn.disabled = true;
-      try {
-        await queueAlertTuning(async () => {
-          const doc = collectAlertTuning();
-          /* Match by value at execution time, not the render-time
-             index: a queued mute add/remove ahead of this one
-             shifts indices. Already gone = nothing to write. */
-          const idx = doc.mutes.findIndex(x =>
-            x.hex === m.hex && x.rule === m.rule &&
-            x.expires_at === m.expires_at);
-          if (idx < 0) return;
-          doc.mutes.splice(idx, 1);
-          await putAlertTuning(doc);
-        });
-        $("atMsg").textContent = "mute removed";
-      } catch (e) {
-        btn.disabled = false;
-        $("atMsg").textContent = "failed: " + e.message;
-      }
-    });
-    li.appendChild(span); li.appendChild(btn);
-    ul.appendChild(li);
+  for (const m of mutes) ul.appendChild(muteRow(m));
+}
+function muteRow(m) {
+  const li = document.createElement("li");
+  li.className = "mute-row";
+  const span = document.createElement("span");
+  span.textContent =
+    (m.hex ? String(m.hex).toUpperCase() : "any hex") + " · " +
+    (m.rule || "any rule") + " · " +
+    (m.expires_at ? "until " + fmtDateTime(m.expires_at)
+                  : "no expiry");
+  const btn = document.createElement("button");
+  btn.type = "button"; btn.textContent = "✕";
+  btn.title = "Remove mute";
+  btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    try {
+      await queueAlertTuning(async () => {
+        const doc = collectAlertTuning();
+        /* Match by value at execution time, not the render-time
+           index: a queued mute add/remove ahead of this one
+           shifts indices. Already gone = nothing to write. */
+        const idx = doc.mutes.findIndex(x =>
+          x.hex === m.hex && x.rule === m.rule &&
+          x.expires_at === m.expires_at);
+        if (idx < 0) return;
+        doc.mutes.splice(idx, 1);
+        await putAlertTuning(doc);
+      });
+      $("atMsg").textContent = "mute removed";
+    } catch (e) {
+      btn.disabled = false;
+      $("atMsg").textContent = "failed: " + e.message;
+    }
   });
-  alertTuningRenderedEdits = captureAlertTuningEdits();
-  if (dirty) restoreAlertTuningEdits(edits);
+  li.appendChild(span); li.appendChild(btn);
+  return li;
 }
 async function refreshAlertTuningNow() {
   const seq = ++alertTuningSeq;

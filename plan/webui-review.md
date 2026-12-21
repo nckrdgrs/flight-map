@@ -328,10 +328,16 @@ Phase 7 split only `fillDetail`, and `applyStateObject` and `restoreState` went 
 | `drawPrediction` | 110 | `layers/corridors-cone.js:50` |
 | `renderAlertTuning` | 103 | `panels/alert-tuning.js:108` |
 
-- [ ] Split each into one function per part it builds or draws, as `fillDetail` was. No behaviour change.
-- [ ] Keep every file under 400 lines; move helpers to a new file where needed.
-- [ ] Move any text check in `tests/` that names the old code to the new functions (T1).
+- [x] Split each into one function per part it builds or draws, as `fillDetail` was. No behaviour change.
+- [x] Keep every file under 400 lines; move helpers to a new file where needed.
+- [x] Move any text check in `tests/` that names the old code to the new functions (T1).
 - Done when: no function in `globalmap/js` is over 100 lines, and the full suite, ESLint and the browser smoke test pass.
+- Result: each function now calls one function per part, in the same file; no new file was needed, and the largest of the four files is 328 lines.
+  - `renderWatchlistList` (15 lines): `watchListBlock` (one named list), `watchListActions` (Default, Rename, Delete), `envListBlock` (the read-only `ALERT_WATCHLIST`), `watchEntryList` and `removeEntryButton`. `panels/watchlists.js` had no private names before, so it now has the `(() => { ... })()` wrapper like the other files; `watchState` and `watchlistSeq` stay at the top.
+  - `refreshCoverage` (47): keeps the one-request-at-a-time logic; `fillCoverageSources`, `coverageUnavailableText`, `coverageNoteText` and `coverageDeadText` build the rest.
+  - `drawPrediction` (15): `conePoints` (the geometry), `drawConeShape` (fill and centreline), `drawConeTicks` (ticks and the time text).
+  - `renderAlertTuning` (14): keeps the unsaved-edits logic; `renderAlertTuningFields`, `renderAlertRules`, `renderAlertMutes` and `muteRow`.
+  - The longest function is now `animate` (93 lines). New `tests/test_frontend_functions.py` fails on any named function over 100 lines. The Node test of the cone runs the three new cone functions, and the mute-removal checks now read `muteRow`. Checked in a browser: from the same data, the Watchlists section, the coverage notes and source menu (normal and unavailable), the Alert tuning section (including a kept unsaved edit) and three cones (one across the antimeridian) render byte-identical on `main` and on this branch.
 
 ## Decisions (answered 2026-12-21)
 
