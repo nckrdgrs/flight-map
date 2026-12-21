@@ -101,71 +101,74 @@ function toggleHelp(show) {
   const el = $("helpOverlay");
   el.classList.toggle("on", (show !== undefined) ? show : !el.classList.contains("on"));
 }
-document.addEventListener("keydown", ev => {
-  const t = ev.target;
-  const typing = t && (t.tagName === "INPUT" || t.tagName === "SELECT" ||
-                       t.tagName === "TEXTAREA" || t.isContentEditable);
-  if ((ev.ctrlKey || ev.metaKey) && String(ev.key).toLowerCase() === "k") {
-    ev.preventDefault(); togglePalette(); return;
-  }
-  if (ev.key === "Escape" && fenceMode) { cancelDrawing(); return; }
-  if (ev.key === "Escape") {
-    /* Topmost only: one Escape used to close palette, help,
-       Filters, Layers AND the aircraft detail (clearing its
-       trail) at once, yet never closed the settings panel. */
-    if ($("palette").classList.contains("on")) togglePalette(false);
-    else if ($("helpOverlay").classList.contains("on"))
-      toggleHelp(false);
-    else if ($("filtersPanel").classList.contains("open")) {
-      setMenuOpen("filters", false); $("railFilters").focus();
-    } else if ($("layersPanel").classList.contains("open")) {
-      setMenuOpen("layers", false); $("railLayers").focus();
-    } else if ($("detailPanel").classList.contains("open"))
-      closeAircraftDetail();
-    else if (!$("panel").classList.contains("collapsed")) {
-      togglePanel(true); $("panelToggle").focus();
+/* Command palette and help keyboard shortcuts. */
+function setupPalette() {
+  document.addEventListener("keydown", ev => {
+    const t = ev.target;
+    const typing = t && (t.tagName === "INPUT" || t.tagName === "SELECT" ||
+                         t.tagName === "TEXTAREA" || t.isContentEditable);
+    if ((ev.ctrlKey || ev.metaKey) && String(ev.key).toLowerCase() === "k") {
+      ev.preventDefault(); togglePalette(); return;
     }
-    return;
-  }
-  if ($("palette").classList.contains("on")) {
-    if (ev.key === "ArrowDown") { ev.preventDefault();
-      paletteIndex = Math.min(paletteIndex + 1, paletteFiltered.length - 1);
-      renderPalette();
-      const sel = $("paletteList").children[paletteIndex];
-      if (sel) sel.scrollIntoView({block: "nearest"}); }
-    else if (ev.key === "ArrowUp") { ev.preventDefault();
-      paletteIndex = Math.max(paletteIndex - 1, 0);
-      renderPalette();
-      const sel = $("paletteList").children[paletteIndex];
-      if (sel) sel.scrollIntoView({block: "nearest"}); }
-    else if (ev.key === "Enter") { ev.preventDefault(); runPalette(paletteIndex); }
-    return;
-  }
-  if (typing || ev.ctrlKey || ev.metaKey || ev.altKey) return;
-  if (fenceMode && ev.key === "Enter") { ev.preventDefault(); finishDrawing(); return; }
-  if (fenceMode && ev.key === "Backspace") { ev.preventDefault(); undoVertex(); return; }
-  switch (ev.key) {
-    case "/": ev.preventDefault();
-      togglePanel(false); $("searchBox").focus(); break;
-    case "m": toggleClass("military"); break;
-    case "e": toggleClass("emergency"); break;
-    case "t": toggleCheckbox("lTrails"); break;
-    case "l": toggleCheckbox("lLabels"); break;
-    case "r": toggleCheckbox("lRings"); break;
-    case "g": toggleCheckbox("lGeofences"); break;
-    case "G":
-      if (ev.shiftKey && featureOn("geofences")) {
-        openFenceEditor(null); startDrawing(false);
+    if (ev.key === "Escape" && fenceMode) { cancelDrawing(); return; }
+    if (ev.key === "Escape") {
+      /* Topmost only: one Escape used to close palette, help,
+         Filters, Layers AND the aircraft detail (clearing its
+         trail) at once, yet never closed the settings panel. */
+      if ($("palette").classList.contains("on")) togglePalette(false);
+      else if ($("helpOverlay").classList.contains("on"))
+        toggleHelp(false);
+      else if ($("filtersPanel").classList.contains("open")) {
+        setMenuOpen("filters", false); $("railFilters").focus();
+      } else if ($("layersPanel").classList.contains("open")) {
+        setMenuOpen("layers", false); $("railLayers").focus();
+      } else if ($("detailPanel").classList.contains("open"))
+        closeAircraftDetail();
+      else if (!$("panel").classList.contains("collapsed")) {
+        togglePanel(true); $("panelToggle").focus();
       }
-      break;
-    case "v":
-      if (sectionOpen("eventsSection") &&
-          !$("infoPanel").classList.contains("collapsed"))
-        $("eventsSection").open = false;
-      else openEventLog();
-      break;
-    case "f": toggleMenu("filters"); break;
-    case "y": toggleMenu("layers"); break;
-    case "?": toggleHelp(); break;
-  }
-});
+      return;
+    }
+    if ($("palette").classList.contains("on")) {
+      if (ev.key === "ArrowDown") { ev.preventDefault();
+        paletteIndex = Math.min(paletteIndex + 1, paletteFiltered.length - 1);
+        renderPalette();
+        const sel = $("paletteList").children[paletteIndex];
+        if (sel) sel.scrollIntoView({block: "nearest"}); }
+      else if (ev.key === "ArrowUp") { ev.preventDefault();
+        paletteIndex = Math.max(paletteIndex - 1, 0);
+        renderPalette();
+        const sel = $("paletteList").children[paletteIndex];
+        if (sel) sel.scrollIntoView({block: "nearest"}); }
+      else if (ev.key === "Enter") { ev.preventDefault(); runPalette(paletteIndex); }
+      return;
+    }
+    if (typing || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (fenceMode && ev.key === "Enter") { ev.preventDefault(); finishDrawing(); return; }
+    if (fenceMode && ev.key === "Backspace") { ev.preventDefault(); undoVertex(); return; }
+    switch (ev.key) {
+      case "/": ev.preventDefault();
+        togglePanel(false); $("searchBox").focus(); break;
+      case "m": toggleClass("military"); break;
+      case "e": toggleClass("emergency"); break;
+      case "t": toggleCheckbox("lTrails"); break;
+      case "l": toggleCheckbox("lLabels"); break;
+      case "r": toggleCheckbox("lRings"); break;
+      case "g": toggleCheckbox("lGeofences"); break;
+      case "G":
+        if (ev.shiftKey && featureOn("geofences")) {
+          openFenceEditor(null); startDrawing(false);
+        }
+        break;
+      case "v":
+        if (sectionOpen("eventsSection") &&
+            !$("infoPanel").classList.contains("collapsed"))
+          $("eventsSection").open = false;
+        else openEventLog();
+        break;
+      case "f": toggleMenu("filters"); break;
+      case "y": toggleMenu("layers"); break;
+      case "?": toggleHelp(); break;
+    }
+  });
+}

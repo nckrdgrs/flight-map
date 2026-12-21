@@ -268,10 +268,11 @@ the full suite plus the browser smoke test before each merge.
 
 ### Phase 3: shared plumbing (`refactor/webui-api-and-scheduler`)
 
-- [ ] C4 + C5: one `api()` helper in `core/helpers.js`; move `apiJSON` callers to it; remove the `AbortController` fallbacks.
-- [ ] O3: `schedule()` helper in `core/`; move all 16 intervals to it, listed in one place in `main.js`.
-- [ ] C3: turn top-level wiring into `setupX()` functions, called in order from `main.js`; remove the 3 `typeof … === "function"` guards.
+- [x] C4 + C5: one `api()` helper in `core/helpers.js`; move `apiJSON` callers to it; remove the `AbortController` fallbacks.
+- [x] O3: `schedule()` helper in `core/`; move all 16 intervals to it, listed in one place in `main.js`.
+- [x] C3: turn top-level wiring into `setupX()` functions, called in order from `main.js`; remove the 3 `typeof … === "function"` guards.
 - Done when: `grep setInterval globalmap/js` only matches `core/`, and no file has top-level side effects except declarations.
+- Result: `api()` replaces `apiJSON`, `watchApi`'s own fetch and the raw SVG fetches (`getJSON` stays as its GET shorthand). `core/schedule.js` holds `schedule()`; `setupSchedules()` in `main.js` lists all 14 timers (the playback step is one, gated on `playback.playing`). 17 files gained a `setupX()`, called in load order from `main.js`. The only top-level code left outside `main.js` is the `module.exports` footers of the 4 `js/logic/` files, which do nothing in the browser. `tests/test_frontend_plumbing.py` guards all of this.
 
 ### Phase 4: split and de-duplicate (`refactor/webui-detail-and-state`)
 

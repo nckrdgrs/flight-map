@@ -33,5 +33,7 @@ function drawTerminator() {
     fillColor: "#0d1440", fillOpacity: 0.35, interactive: false
   }).addTo(terminatorLayer);
 }
-$("lTerminator").addEventListener("change", drawTerminator);
-pollEvery(drawTerminator, 5 * 60 * 1000);
+/* Day/night terminator toggle. */
+function setupTerminator() {
+  $("lTerminator").addEventListener("change", drawTerminator);
+}

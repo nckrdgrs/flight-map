@@ -30,7 +30,10 @@ async function refreshMetar() {
     }
   } catch (e) { /* keep old layer on error */ }
 }
-$("lMetar").addEventListener("change", () => {
-  if ($("lMetar").checked) refreshMetar();
-  else { metarSeq++; metarLayer.clearLayers(); }
-});
+/* METAR layer toggle. */
+function setupMetar() {
+  $("lMetar").addEventListener("change", () => {
+    if ($("lMetar").checked) refreshMetar();
+    else { metarSeq++; metarLayer.clearLayers(); }
+  });
+}

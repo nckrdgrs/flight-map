@@ -135,17 +135,12 @@ async function watchApi(method, url, body) {
      reload. A stale response now triggers a refetch so the UI
      converges on server truth either way. */
   const seq = ++watchlistSeq;
-  const r = await fetch(url, {method: method,
-    headers: body ? {"Content-Type": "application/json"} : undefined,
-    body: body ? JSON.stringify(body) : undefined});
-  const data = await r.json().catch(() => null);
-  if (!r.ok)
-    throw new Error((data && data.error) || ("HTTP " + r.status));
+  const data = await api(method, url, body);
   if (data) {
     if (seq === watchlistSeq) {
       watchState = parseWatchData(data);
       renderWatchlistList();
-    } else if (typeof refreshWatchlist === "function") {
+    } else {
       refreshWatchlist();
     }
   }
@@ -521,7 +516,6 @@ let trailScrubMarker = null, trailScrubTooltip = null;
    selectedTrailPoints order, i.e. time order; -1 clears), and
    listen for the event to move its profile cursor. */
 const trailScrubState = {hex: null, index: -1, point: null};
-window.flightMapTrailScrub = trailScrubState;
 function trailScrubText(p) {
   const when = (typeof p.ts === "number" && isFinite(p.ts))
     ? fmtTime(p.ts) : "time —";
@@ -563,7 +557,6 @@ function setTrailScrub(index, source) {
                point: p, source: source || "map"}}));
   } catch (e) { /* CustomEvent unsupported: state object still live */ }
 }
-window.flightMapSetTrailScrub = index => setTrailScrub(index, "profile");
 function drawSelectedTrail(points) {
   /* Segments coloured by altitude (green low -> red high, see
      altitudeColor) when the Layers toggle is on; own vs adsb.lol
@@ -719,7 +712,11 @@ function clearSelectedTrail(hex) {
   drawPrediction();
   scheduleUrlUpdate();
 }
-pollEvery(refreshSelectedTrail, 15000);
-$("lTrailAltColor").addEventListener("change", () => {
-  if (selectedTrailPoints.length) drawSelectedTrail(selectedTrailPoints);
-});
+/* Selected-trail hooks for the altitude profile, and its colour toggle. */
+function setupSelectedTrail() {
+  window.flightMapTrailScrub = trailScrubState;
+  window.flightMapSetTrailScrub = index => setTrailScrub(index, "profile");
+  $("lTrailAltColor").addEventListener("change", () => {
+    if (selectedTrailPoints.length) drawSelectedTrail(selectedTrailPoints);
+  });
+}

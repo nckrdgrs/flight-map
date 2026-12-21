@@ -126,41 +126,45 @@ function renderPlayback() {
     (playback.sampled ? " (sampled)" : "");
   setStatus("PLAYBACK — live polling paused");
 }
+/* One playback step: 15 s of history every 250 ms (60x speed),
+   run by the "playback step" schedule while playback.playing. */
+function playbackStep() {
+  const scrub = $("pbScrub");
+  scrub.value = Math.min(parseFloat(scrub.max), parseFloat(scrub.value) + 15);
+  renderPlayback();
+  if (parseFloat(scrub.value) >= parseFloat(scrub.max)) stopPlaybackTimer();
+}
 function stopPlaybackTimer() {
   playback.playing = false;
-  if (playback.timer) { clearInterval(playback.timer); playback.timer = null; }
   $("pbPlay").textContent = "▶ Play";
 }
-$("pbToggle").addEventListener("change", async () => {
-  playback.active = $("pbToggle").checked;
-  drawPrediction();   // clears the live cone in playback, restores after
-  $("pbScrub").disabled = !playback.active;
-  $("pbPlay").disabled = !playback.active;
-  if (playback.active) {
-    applyFilters();               // hides live markers + clusters
-    await fetchHistory();
-  } else {
-    playbackSeq++;  // in-flight history must not land after off
-    stopPlaybackTimer();
-    pbItems = []; aircraftCanvas.redraw();
-    $("pbTime").textContent = "live";
-    applyFilters();               // shows live markers again
-    refreshAircraft();
-  }
-});
-$("pbWindow").addEventListener("change", () => {
-  if (!playback.active) return;
-  fetchHistory();
-});
-$("pbScrub").addEventListener("input", renderPlayback);
-$("pbPlay").addEventListener("click", () => {
-  if (playback.playing) { stopPlaybackTimer(); return; }
-  playback.playing = true;
-  $("pbPlay").textContent = "⏸ Pause";
-  playback.timer = setInterval(() => {          // 60x speed
-    const scrub = $("pbScrub");
-    scrub.value = Math.min(parseFloat(scrub.max), parseFloat(scrub.value) + 15);
-    renderPlayback();
-    if (parseFloat(scrub.value) >= parseFloat(scrub.max)) stopPlaybackTimer();
-  }, 250);
-});
+/* Playback controls. */
+function setupPlayback() {
+  $("pbToggle").addEventListener("change", async () => {
+    playback.active = $("pbToggle").checked;
+    drawPrediction();   // clears the live cone in playback, restores after
+    $("pbScrub").disabled = !playback.active;
+    $("pbPlay").disabled = !playback.active;
+    if (playback.active) {
+      applyFilters();               // hides live markers + clusters
+      await fetchHistory();
+    } else {
+      playbackSeq++;  // in-flight history must not land after off
+      stopPlaybackTimer();
+      pbItems = []; aircraftCanvas.redraw();
+      $("pbTime").textContent = "live";
+      applyFilters();               // shows live markers again
+      refreshAircraft();
+    }
+  });
+  $("pbWindow").addEventListener("change", () => {
+    if (!playback.active) return;
+    fetchHistory();
+  });
+  $("pbScrub").addEventListener("input", renderPlayback);
+  $("pbPlay").addEventListener("click", () => {
+    if (playback.playing) { stopPlaybackTimer(); return; }
+    playback.playing = true;
+    $("pbPlay").textContent = "⏸ Pause";
+  });
+}

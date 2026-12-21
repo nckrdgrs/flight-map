@@ -41,14 +41,16 @@ async function refreshTrails() {
     }
   } catch (e) { /* keep old trails on error */ }
 }
-$("lTrails").addEventListener("change", () => {
-  if ($("lTrails").checked) refreshTrails();
-  else { trailsSeq++; trailLayer.clearLayers(); }
-});
-["lTrailLength", "lTrailFade"].forEach(id =>
-  $(id).addEventListener("change", refreshTrails));
-$("lTrailOpacity").addEventListener("input", () => {
-  $("lTrailOpacityVal").textContent = $("lTrailOpacity").value + "%";
-});
-$("lTrailOpacity").addEventListener("change", refreshTrails);
-pollEvery(refreshTrails, 15000);
+/* All-aircraft trail controls. */
+function setupTrails() {
+  $("lTrails").addEventListener("change", () => {
+    if ($("lTrails").checked) refreshTrails();
+    else { trailsSeq++; trailLayer.clearLayers(); }
+  });
+  ["lTrailLength", "lTrailFade"].forEach(id =>
+    $(id).addEventListener("change", refreshTrails));
+  $("lTrailOpacity").addEventListener("input", () => {
+    $("lTrailOpacityVal").textContent = $("lTrailOpacity").value + "%";
+  });
+  $("lTrailOpacity").addEventListener("change", refreshTrails);
+}

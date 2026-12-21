@@ -23,26 +23,6 @@
    /api/config features gains geofences/events/storage booleans.
    Every loader here fails soft: a missing endpoint or feature-off
    shows "unavailable" in its section and never breaks the map. */
-async function apiJSON(method, url, body) {
-  const ctl = (typeof AbortController !== "undefined")
-    ? new AbortController() : null;
-  const timer = ctl ? setTimeout(() => ctl.abort(), 20000) : null;
-  try {
-    const opts = {method: method};
-    if (ctl) opts.signal = ctl.signal;
-    if (body !== undefined) {
-      opts.headers = {"Content-Type": "application/json"};
-      opts.body = JSON.stringify(body);
-    }
-    const r = await fetch(url, opts);
-    const data = await r.json().catch(() => null);
-    if (!r.ok) {
-      const msg = data && (data.error || data.message);
-      throw new Error(msg ? String(msg) : "HTTP " + r.status);
-    }
-    return data;
-  } finally { if (timer) clearTimeout(timer); }
-}
 function featureOn(name) { return !config.features || config.features[name] !== false; }
 function validColor(c) {
   return (typeof c === "string" && /^#[0-9a-fA-F]{6}$/.test(c))
@@ -262,7 +242,7 @@ async function duplicateFence(f) {
   if (f.id === null || fenceBusy) return;
   fenceBusy = true;
   try {
-    const data = await apiJSON("POST",
+    const data = await api("POST",
       "/api/geofences/" + encodeURIComponent(f.id) + "/duplicate", {});
     await refreshGeofences();
     $("gfMsg").textContent = "duplicated as “" +
@@ -277,7 +257,7 @@ async function renameFence(f) {
   if (name === null || !name.trim() || name.trim() === f.name) return;
   fenceBusy = true;
   try {
-    await apiJSON("POST",
+    await api("POST",
       "/api/geofences/" + encodeURIComponent(f.id) + "/rename",
       {name: name.trim().slice(0, 120)});
     await refreshGeofences();
@@ -297,7 +277,7 @@ async function testFenceWebhook(f) {
         "aircraft entered or left.")) return;
   fenceBusy = true;
   try {
-    const data = await apiJSON("POST",
+    const data = await api("POST",
       "/api/geofences/" + encodeURIComponent(f.id) +
       "/test-webhook", {});
     $("gfMsg").textContent = data.ok
@@ -315,7 +295,7 @@ async function toggleFenceEnabled(f, box) {
     /* Send the stored geometry/rules back unchanged: rebuilding
        from vertices stripped holes/MultiPolygons and truncated
        names on a mere enable/disable toggle. */
-    await apiJSON("PUT", "/api/geofences/" + encodeURIComponent(f.id),
+    await api("PUT", "/api/geofences/" + encodeURIComponent(f.id),
                   {name: f.name, geojson: f.geojson,
                    rules: {classes: f.rules.classes.slice(),
                            flags: f.rules.flags.slice(),

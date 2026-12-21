@@ -183,14 +183,63 @@ async function init() {
   refreshGeofences();
   if (sectionOpen("eventsSection") || !featureOn("events")) refreshEvents();
   refreshStorage();
-  refreshStats();  pollEvery(refreshStats, 10000);
-  refreshFeedHealth();  pollEvery(refreshFeedHealth, 60000);
-  refreshAlerts(); pollEvery(refreshAlerts, 15000);
+  refreshStats();
+  refreshFeedHealth();
+  refreshAlerts();
   refreshAlertTuning();
   refreshAircraft();   // chains itself every 5 s (data/poll.js)
 }
+/* Every background refresh of the page, in one place (see
+   core/schedule.js). All pause while the tab is hidden and skip a
+   tick while the previous run is still going; the last argument
+   limits a refresh to while it is on screen or switched on. The
+   aircraft poll chains itself instead (data/poll.js). */
+function setupSchedules() {
+  schedule("stats", refreshStats, 10000);
+  schedule("alerts", refreshAlerts, 15000);
+  schedule("feed health", refreshFeedHealth, 60000);
+  schedule("aircraft icons", refreshIcons, 15000, () => !playback.active);
+  schedule("trails", refreshTrails, 15000);
+  schedule("selected trail", refreshSelectedTrail, 15000);
+  schedule("marker sets", () => refreshMarkerSets(false), 60000);
+  schedule("terminator", drawTerminator, 5 * 60 * 1000);
+  schedule("receiver section", refreshReceiverSection, 60000,
+           () => sectionOpen("receiverSection"));
+  schedule("analysis", refreshAnalysis, 60000,
+           () => sectionOpen("analysisSection"));
+  schedule("corridors", refreshCorridors, 5 * 60 * 1000,
+           () => $("lCorridors").checked);
+  schedule("event log", refreshEvents, 15000,
+           () => sectionOpen("eventsSection") &&
+                 !$("infoPanel").classList.contains("collapsed") &&
+                 featureOn("events"));
+  schedule("storage", refreshStorage, 60000, () => featureOn("storage"));
+  schedule("playback step", playbackStep, 250, () => playback.playing);
+}
+/* Start-up, in order: every file's wiring (in script load order, so
+   DOM built by one file exists for the next), then saved and shared
+   state, then the first data loads. Script files only declare. */
+setupMap();
+setupPanes();
+setupScheduler();
+setupFilters();
+requestAnimationFrame(animate);
+setupFollow();
+setupSelectedTrail();
+setupAircraftPoll();
+setupSearch();
+setupReceiverLayer();
+setupTerminator();
+setupTrails();
+setupAirports();
+setupMetar();
+setupPlayback();
+setupControls();
+setupProfile();
+setupPalette();
 setupRearrange();
 wireNewSections();
+setupSchedules();
 restoreState();
 parseUrlState();
 init();

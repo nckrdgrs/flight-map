@@ -7,7 +7,7 @@ function bboxParam() {
           Math.min(90, b.getNorth()), b.getEast()]
     .map(v => v.toFixed(5)).join(",");
 }
-/* Chained, not setInterval: the next poll is scheduled 5 s after
+/* Chained, not a fixed schedule: the next poll is scheduled 5 s after
    this one finishes, so a slow world-wide response never stacks
    requests. A new call (map move, tab shown, playback exit) aborts
    the one in flight. The chain stops while the tab is hidden or
@@ -81,6 +81,9 @@ async function refreshAircraft() {
     }
   }
 }
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) refreshAircraft();
-});
+/* Restart the aircraft poll when the tab is shown again. */
+function setupAircraftPoll() {
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) refreshAircraft();
+  });
+}

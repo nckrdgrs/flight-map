@@ -221,7 +221,7 @@ function refreshAlertTuning() {
 }
 async function putAlertTuning(doc) {
   const seq = ++alertTuningSeq;  // a write beats any in-flight GET
-  const data = await apiJSON("PUT", "/api/alert-tuning", doc);
+  const data = await api("PUT", "/api/alert-tuning", doc);
   if (seq === alertTuningSeq) renderAlertTuning(data);
   return data;
 }
@@ -258,7 +258,7 @@ function wireAlertTuning() {
     try {
       await queueAlertTuning(async () => {
         const seq = ++alertTuningSeq;
-        const data = await apiJSON(
+        const data = await api(
           "POST", "/api/alert-tuning/reset", {});
         if (seq === alertTuningSeq)
           renderAlertTuning(data, {force: true});

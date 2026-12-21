@@ -17,20 +17,33 @@ function safeUrl(u) {
     return (x.protocol === "http:" || x.protocol === "https:") ? x.href : "";
   } catch (e) { return ""; }
 }
-/* signal (optional): the caller's AbortSignal; aborting it cancels
-   the request and rethrows the AbortError as is. */
-async function getJSON(url, signal) {
-  const ctl = (typeof AbortController !== "undefined")
-    ? new AbortController() : null;
-  const timer = ctl ? setTimeout(() => ctl.abort(), 20000) : null;
-  if (ctl && signal) {
+/* ---------- API requests ----------
+   api(method, url, body, opts): the one fetch wrapper. body (any
+   JSON value) is sent as JSON; the response is parsed as JSON, or
+   returned as text with opts.text. Every request times out after
+   20 s. A non-2xx answer throws the server's {error|message} text,
+   else "HTTP <status>". opts.signal: the caller's AbortSignal;
+   aborting it cancels the request and rethrows the AbortError as is. */
+const API_TIMEOUT_MS = 20000;
+async function api(method, url, body, opts) {
+  const signal = opts && opts.signal;
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), API_TIMEOUT_MS);
+  if (signal) {
     if (signal.aborted) ctl.abort();
     else signal.addEventListener("abort", () => ctl.abort(), {once: true});
   }
+  const init = {method: method, signal: ctl.signal};
+  if (body !== undefined) {
+    init.headers = {"Content-Type": "application/json"};
+    init.body = JSON.stringify(body);
+  }
   try {
-    const r = await fetch(url, ctl ? {signal: ctl.signal} : undefined);
-    if (!r.ok) throw new Error("HTTP " + r.status);
-    return await r.json();
+    const r = await fetch(url, init);
+    if (r.ok) return await (opts && opts.text ? r.text() : r.json());
+    const data = await r.json().catch(() => null);
+    const msg = data && (data.error || data.message);
+    throw new Error(msg ? String(msg) : "HTTP " + r.status);
   } catch (e) {
     if (signal && signal.aborted) throw e;
     // A bare "signal is aborted without reason" tells the user
@@ -39,27 +52,9 @@ async function getJSON(url, signal) {
               /aborted/i.test(String(e.message || ""))))
       throw new Error("timed out after 20 s (server busy?)");
     throw e;
-  } finally { if (timer) clearTimeout(timer); }
+  } finally { clearTimeout(timer); }
 }
-/* ---------- background polling ----------
-   pollEvery(fn, ms): setInterval that skips its ticks while the tab
-   is hidden. A timer that skipped at least one tick runs once when
-   the tab is shown again, so the page is current without a burst
-   of every timer. (The aircraft poll is chained instead; see
-   data/poll.js.) */
-const pollers = [];
-function pollEvery(fn, ms) {
-  const p = {fn, missed: false};
-  pollers.push(p);
-  setInterval(() => {
-    if (document.hidden) { p.missed = true; return; }
-    fn();
-  }, ms);
-}
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden) return;
-  for (const p of pollers) if (p.missed) { p.missed = false; p.fn(); }
-});
+function getJSON(url, signal) { return api("GET", url, undefined, {signal: signal}); }
 function fmtNum(v, digits) {
   return (typeof v === "number" && isFinite(v)) ? v.toFixed(digits || 0) : "—";
 }

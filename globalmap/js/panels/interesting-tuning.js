@@ -116,7 +116,7 @@ function wireInterestingTuning() {
   $("itSave").addEventListener("click", async () => {
     try {
       const seq = ++interestingTuningSeq;
-      const data = await apiJSON(
+      const data = await api(
         "PUT", "/api/interesting-tuning", collectInterestingTuning());
       if (seq === interestingTuningSeq) renderInterestingTuning(data);
       $("itPreset").value = "";
@@ -128,7 +128,7 @@ function wireInterestingTuning() {
     if (!window.confirm("Reset detector tuning to the defaults?")) return;
     try {
       const seq = ++interestingTuningSeq;
-      const data = await apiJSON(
+      const data = await api(
         "POST", "/api/interesting-tuning/reset", {});
       if (seq === interestingTuningSeq) renderInterestingTuning(data);
       $("itPreset").value = "";

@@ -31,5 +31,8 @@ function drawReceiver() {
     }
   }
 }
-$("lRings").addEventListener("change", drawReceiver);
-$("lReceiverMarkers").addEventListener("change", drawReceiver);
+/* Receiver rings and markers toggles. */
+function setupReceiverLayer() {
+  $("lRings").addEventListener("change", drawReceiver);
+  $("lReceiverMarkers").addEventListener("change", drawReceiver);
+}

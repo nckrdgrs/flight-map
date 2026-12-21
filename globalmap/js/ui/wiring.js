@@ -69,10 +69,6 @@ function wireNewSections() {
       toggleInfoPanel();
   });
   renderSavedViews();
-  /* 60 s refresh, only while the section is open (cheap otherwise) */
-  pollEvery(() => { if (sectionOpen("receiverSection")) refreshReceiverSection(); }, 60000);
-  pollEvery(() => { if (sectionOpen("analysisSection")) refreshAnalysis(); }, 60000);
-  pollEvery(() => { if ($("lCorridors").checked) refreshCorridors(); }, 300000);
 }
 function applyReceiversFromConfig(cfg) {
   receiversList = [];
