@@ -101,9 +101,15 @@ The global map (`:8081`) includes:
   and clears the selected trail) — no popup covers the map. Live
   status is a **Status** section in the left menu. On small screens
   the right window becomes a bottom sheet.
-- **Rearrangeable menu:** remaining left-menu categories are dragged
-  by their ⠿ dots (mouse or touch); the order is saved in the
-  browser. Filters, layers, settings, panel/menu open-closed
+- **Section groups and rearranging:** both side panels group their
+  sections under small headings: the left menu has **Live** (Status,
+  Search), **Explore** (Playback) and **Configure** (Watchlists,
+  Geofences, Alert tuning, Settings, Saved views/share/export); the
+  right Info window has **Live** (Nearest, Stats, Recent alerts),
+  **Explore** (Receiver, Analysis, Event log) and **Help** (Legend).
+  Every section is dragged by its ⠿ dots (mouse or touch) within its
+  own group; each panel's order is saved in the browser, and an order
+  saved before the groups still applies inside them. Filters, layers, settings, panel/menu open-closed
   state, category order, and map position/zoom are
   saved in the browser (`localStorage`) and restored on reload;
   "Reset saved settings" clears them.
@@ -406,9 +412,10 @@ history DB and degrades gracefully if history is disabled.
   report. Export buttons download the tracked missing-icon list
   (`/api/icon-coverage/export?days=7&format=csv|txt`: typecode,
   sightings, last seen, resolution, current icon). Analysis
-  sub-items (Interesting, Rare/first-seen, Overhead passes,
-  Deviations, Plane-Alert in view, Icon coverage) are each
-  collapsible with persisted open state; entries show a primary
+  views (Interesting, Visitors (rare/first-seen), Passes,
+  Deviations, Plane-Alert in view, Icons (coverage)) are tabs inside
+  the section (click, or arrow/Home/End keys); only the shown tab
+  loads, and the chosen tab is saved in the browser; entries show a primary
   line, detail line, and their timestamp. Long entry lists use a
   standard scroll box (320 px cap, 38dvh on mobile): each Analysis
   category list, the Event log, Nearest, Recent alerts, Watchlist,

@@ -413,6 +413,67 @@ function expect(cond, msg) { if (!cond) throw new Error(msg); }
     } finally { await ctx.close(); }
   });
 
+  await check("panel groups: an old saved order loads, right panel drags, Analysis tabs", async () => {
+    /* A state saved before the groups: one flat leftOrder (reversed,
+       plus an unknown id) and per-sub analysisOpen flags. */
+    const old = {
+      leftOrder: ["bogus", "playback", "settings", "views", "alerts",
+                  "watchlist", "geofences", "search", "status"],
+      analysisOpen: {analysisInteresting: false, analysisPasses: true},
+    };
+    const ctx = await browser.newContext({viewport: {width: 1400, height: 900}});
+    try {
+      await ctx.addInitScript(s => {
+        if (!sessionStorage.getItem("seeded")) {
+          sessionStorage.setItem("seeded", "1");
+          localStorage.setItem("flightmap-state-v1", s);
+        }
+      }, JSON.stringify(old));
+      const p2 = await ctx.newPage();
+      const errs = [];
+      p2.on("pageerror", e => errs.push(String(e)));
+      await p2.route("**/*", r => r.request().url().startsWith(BASE) &&
+        !STUBBED.test(r.request().url()) ? r.continue() : r.abort());
+      await p2.goto(BASE + "/");
+      await p2.waitForFunction(() => typeof entries !== "undefined" &&
+        document.querySelector("#statsSection .cat-handle"), null, {timeout: 15000});
+      const groups = await p2.evaluate(() => Object.fromEntries(
+        [...document.querySelectorAll(".panel-group")].map(g =>
+          [g.closest(".side-body").id + "/" + g.dataset.group,
+           [...g.querySelectorAll(":scope > details[data-cat]")].map(d => d.dataset.cat).join()])));
+      expect(groups["panelBody/live"] === "search,status" &&
+             groups["panelBody/explore"] === "playback" &&
+             groups["panelBody/configure"] === "settings,views,alerts,watchlist,geofences" &&
+             groups["infoBody/live"] === "nearest,stats,recentAlerts" &&
+             groups["infoBody/explore"] === "receiver,analysis,events" &&
+             groups["infoBody/help"] === "legend", JSON.stringify(groups));
+      const tab = await p2.evaluate(() => ANALYSIS_SUB_IDS.filter(id => !$(id).hidden).join());
+      expect(tab === "analysisPasses", "old analysisOpen -> tab: " + tab);
+      /* Drag Stats above Nearest by its handle. */
+      const h = await p2.locator("#statsSection .cat-handle").boundingBox();
+      const n = await p2.locator("#nearestSection").boundingBox();
+      await p2.mouse.move(h.x + h.width / 2, h.y + h.height / 2);
+      await p2.mouse.down();
+      await p2.mouse.move(h.x + h.width / 2, n.y + 2, {steps: 5});
+      await p2.mouse.up();
+      await p2.locator("#analysisSection > summary").click();
+      await p2.locator("#analysisDeviationsTab").click();
+      await p2.locator("#analysisDeviationsTab").press("ArrowRight");
+      const got = await p2.evaluate(() => ({
+        saved: JSON.parse(localStorage.getItem(STATE_KEY)),
+        shown: ANALYSIS_SUB_IDS.filter(id => !$(id).hidden).join(),
+        focus: document.activeElement.id}));
+      expect(got.saved.rightOrder.join() ===
+             "stats,nearest,recentAlerts,receiver,analysis,events,legend",
+             "rightOrder " + got.saved.rightOrder);
+      expect(got.saved.analysisTab === "analysisPlaneAlert" &&
+             got.shown === "analysisPlaneAlert" &&
+             got.focus === "analysisPlaneAlertTab", JSON.stringify(
+               {tab: got.saved.analysisTab, shown: got.shown, focus: got.focus}));
+      expect(!errs.length, errs.join(" / "));
+    } finally { await ctx.close(); }
+  });
+
   await check("no page errors", async () => {
     expect(!pageErrors.length, pageErrors.join(" / "));
   });

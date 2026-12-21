@@ -23,32 +23,55 @@ function applyWheelZoomPx(v) {
   const label = $("sWheelZoomVal");
   if (label) label.textContent = settings.wheelZoomPx + " px/level";
 }
-/* Left-menu categories are rearrangeable; the order persists in the
-   saved state. Unknown/missing ids fall back to the default (DOM)
-   order -- a corrupt order must never break init. */
-function leftCategories() {
-  return [...document.querySelectorAll("#panelBody > details[data-cat]")];
+/* Both side panels group their sections (Live / Explore / Configure /
+   Help) and every section is rearrangeable inside its own group; the
+   order persists in the saved state as one flat list per panel
+   (leftOrder, rightOrder). A section moves only within its group, so
+   an order saved before the groups still applies there. Unknown/
+   missing ids fall back to the default (DOM) order -- a corrupt order
+   must never break init. */
+const PANEL_BODIES = {leftOrder: "panelBody", rightOrder: "infoBody"};
+function panelCategories(bodyId) {
+  return [...document.querySelectorAll(
+    "#" + bodyId + " > .panel-group > details[data-cat]")];
 }
-function leftCategoryOrder() {
-  return leftCategories().map(el => el.dataset.cat);
+function categoryOrder(bodyId) {
+  return panelCategories(bodyId).map(el => el.dataset.cat);
 }
-function applyLeftOrder(order) {
+function applyCategoryOrder(bodyId, order) {
   if (!Array.isArray(order)) return;
-  const body = $("panelBody");
-  const byCat = new Map(leftCategories().map(el => [el.dataset.cat, el]));
+  const byCat = new Map(panelCategories(bodyId).map(el => [el.dataset.cat, el]));
   const seen = new Set();
   for (const cat of order) {
     if (typeof cat !== "string" || seen.has(cat) || !byCat.has(cat)) continue;
     seen.add(cat);
-    body.appendChild(byCat.get(cat));
+    const el = byCat.get(cat);
+    el.parentNode.appendChild(el);
   }
-  for (const el of leftCategories())  // anything the saved order omitted
-    if (!seen.has(el.dataset.cat)) body.appendChild(el);
+  for (const el of panelCategories(bodyId))  // anything the order omitted
+    if (!seen.has(el.dataset.cat)) el.parentNode.appendChild(el);
+}
+/* Analysis views are tabs; exactly one panel shows. */
+function analysisTab() {
+  return ANALYSIS_SUB_IDS.find(id => $(id) && !$(id).hidden) ||
+         ANALYSIS_SUB_IDS[0];
+}
+function selectAnalysisTab(id) {
+  if (!ANALYSIS_SUB_IDS.includes(id)) return false;
+  for (const sub of ANALYSIS_SUB_IDS) {
+    const panel = $(sub), tab = $(sub + "Tab"), on = sub === id;
+    if (panel) panel.hidden = !on;
+    if (tab) {
+      tab.setAttribute("aria-selected", on ? "true" : "false");
+      tab.tabIndex = on ? 0 : -1;
+    }
+  }
+  return true;
 }
 function setupRearrange() {
   /* Dots-only drag handle, pointer events so mouse and touch both
      work (HTML5 drag-and-drop does not fire for touch). */
-  for (const el of leftCategories()) {
+  for (const el of Object.values(PANEL_BODIES).flatMap(panelCategories)) {
     const summary = el.querySelector("summary");
     if (!summary || summary.querySelector(".cat-handle")) continue;
     const title = document.createElement("span");
@@ -68,8 +91,9 @@ function setupRearrange() {
       const dragNext = el.nextElementSibling;
       el.classList.add("cat-dragging");
       try { handle.setPointerCapture(ev.pointerId); } catch (e) {}
+      const group = el.parentNode;
       const onMove = mv => {
-        for (const sib of leftCategories()) {
+        for (const sib of group.querySelectorAll(":scope > details[data-cat]")) {
           if (sib === el) continue;
           const r = sib.getBoundingClientRect();
           if (mv.clientY < r.top + r.height / 2) {
@@ -78,7 +102,7 @@ function setupRearrange() {
             return;
           }
         }
-        el.parentNode.appendChild(el);
+        group.appendChild(el);
       };
       const onUp = ev2 => {
         handle.removeEventListener("pointermove", onMove);
@@ -223,10 +247,10 @@ function saveState() {
         : $("panel").classList.contains("collapsed"),
       infoCollapsed: mobile ? prevBool("infoCollapsed", false)
         : $("infoPanel").classList.contains("collapsed"),
-      leftOrder: leftCategoryOrder(),
+      leftOrder: categoryOrder(PANEL_BODIES.leftOrder),
+      rightOrder: categoryOrder(PANEL_BODIES.rightOrder),
       paCatsOpen: $("paCatsDetails").open,
-      analysisOpen: Object.fromEntries(ANALYSIS_SUB_IDS.map(
-        id => [id, !!($(id) && $(id).open)])),
+      analysisTab: analysisTab(),
       filtersOpen: mobile ? prevBool("filtersOpen", false)
         : $("filtersPanel").classList.contains("open"),
       layersOpen: mobile ? prevBool("layersOpen", false)
@@ -248,11 +272,12 @@ function restoreState() {
   try {
     if (typeof state.paCatsOpen === "boolean")
       $("paCatsDetails").open = state.paCatsOpen;
-    if (state.analysisOpen && typeof state.analysisOpen === "object" &&
-        !Array.isArray(state.analysisOpen))
-      for (const id of ANALYSIS_SUB_IDS)
-        if (typeof state.analysisOpen[id] === "boolean" && $(id))
-          $(id).open = state.analysisOpen[id];
+    /* States saved before the tabs hold analysisOpen (one flag per
+       sub-section): its first open one becomes the tab. */
+    const oldOpen = state.analysisOpen;
+    if (!selectAnalysisTab(state.analysisTab) && oldOpen &&
+        typeof oldOpen === "object" && !Array.isArray(oldOpen))
+      selectAnalysisTab(ANALYSIS_SUB_IDS.find(id => oldOpen[id] === true));
     if (typeof state.panelCollapsed === "boolean" &&
         window.innerWidth > 700)
       $("panel").classList.toggle("collapsed", state.panelCollapsed);
@@ -260,7 +285,8 @@ function restoreState() {
     if (typeof state.infoCollapsed === "boolean" && window.innerWidth > 700)
       $("infoPanel").classList.toggle("collapsed", state.infoCollapsed);
     syncRightDock();
-    applyLeftOrder(state.leftOrder);
+    for (const [key, bodyId] of Object.entries(PANEL_BODIES))
+      applyCategoryOrder(bodyId, state[key]);
     /* Same mobile guard as panel/info above: a desktop-saved open
        filters/layers menu must not reopen as a bottom sheet (and
        force-close the other sheets) on a phone. */
@@ -315,7 +341,7 @@ function setupPanes() {
 }
 
 Object.assign(globalThis, {
-  settings, STATE_KEY, ANALYSIS_SUB_IDS, applyWheelZoomPx,
+  settings, STATE_KEY, ANALYSIS_SUB_IDS, selectAnalysisTab, applyWheelZoomPx,
   setupRearrange, syncRightDock, closeMobileSheets, toggleInfoPanel,
   closeRailMenus, setMenuOpen, toggleMenu, setStatus, saveState,
   restoreState, corridorRenderer, trailRenderer, selectedTrailRenderer,

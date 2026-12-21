@@ -171,8 +171,11 @@ class FrontendPersistenceTest(unittest.TestCase):
                      "statsSection", "alertsSection", "legendSection"):
             self.assertIn('id="%s"' % sect, right)
             self.assertNotIn('id="%s"' % sect, left)
-        self.assertIn("leftOrder: leftCategoryOrder()", html)
-        self.assertIn("applyLeftOrder(state.leftOrder)", html)
+        # Both panels' orders persist (Phase 6 groups: tests in
+        # test_frontend_layout.py).
+        self.assertIn("leftOrder: categoryOrder(PANEL_BODIES.leftOrder)", html)
+        self.assertIn("rightOrder: categoryOrder(PANEL_BODIES.rightOrder)", html)
+        self.assertIn("applyCategoryOrder(bodyId, state[key])", html)
         # status lives in the left menu; no top-right status box
         self.assertIn('id="statusText"', left)
         self.assertNotIn('id="statusToggle"', html)
@@ -1289,12 +1292,13 @@ class AnalysisUiStaticTest(unittest.TestCase):
         self.assertIn("left: 10px; top: 60px; "
                       "max-height: calc(100% - 70px);", CSS_AnalysisUi)
 
-    def test_analysis_subitems_collapsible_and_persisted(self):
+    def test_analysis_subitems_tabbed_and_persisted(self):
         for cid in ("analysisInteresting", "analysisVisitors",
                     "analysisPasses", "analysisDeviations",
                     "analysisPlaneAlert", "analysisIconCoverage"):
-            self.assertIn('class="analysis-sub" id="%s"' % cid, HTML_AnalysisUi)
-        self.assertIn("analysisOpen", HTML_AnalysisUi)
+            self.assertIn('class="analysis-sub" id="%s" role="tabpanel"' % cid,
+                          HTML_AnalysisUi)
+        self.assertIn("analysisTab: analysisTab()", HTML_AnalysisUi)
         self.assertIn("ANALYSIS_SUB_IDS", HTML_AnalysisUi)
 
     def test_event_log_scrollable(self):
