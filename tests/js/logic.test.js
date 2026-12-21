@@ -185,3 +185,45 @@ test("class filters: hide/only semantics for classes, flags, Plane-Alert", () =>
   onlyFlags=new Set();classOff=new Set(["military"]);paOff=new Set();
   assert(!classPasses(milHeli)&&classPasses(plain),"hide military");
 });
+
+test("state values: saved state, saved views and share links", () => {
+  const {checkboxValue, controlValue, validView, validIconScale,
+         validWheelZoomPx, SOURCE_NAME_RE, sourcesFromSrcOff} = load("state-values");
+  /* checkboxes: strict, "false" must not restore as checked */
+  for (const v of [true, 1, "1", "true"]) assert(checkboxValue(v) === true, "on " + v);
+  for (const v of [false, 0, "0", "false", "", null, undefined, {}, "yes"])
+    assert(checkboxValue(v) === false, "off " + JSON.stringify(v));
+  /* selects: only an existing option */
+  assert(controlValue("select-one", "dark", ["osm", "dark"]) === "dark", "select ok");
+  assert(controlValue("select-one", "nope", ["osm", "dark"]) === null, "select unknown");
+  assert(controlValue("select-one", 6, ["6", "12"]) === "6", "select number");
+  /* text: strings capped at 80, finite numbers, nothing else */
+  assert(controlValue("text", "x".repeat(200)) === "x".repeat(80), "text cap");
+  assert(controlValue("text", 42) === "42", "text number");
+  assert(controlValue("text", NaN) === null && controlValue("text", {}) === null, "text junk");
+  /* number/range inputs: finite numbers or numeric strings, "" clears */
+  assert(controlValue("number", 1500) === "1500", "number");
+  assert(controlValue("number", "2.5") === "2.5" && controlValue("number", "") === "", "numeric str");
+  assert(controlValue("number", "abc") === null && controlValue("range", Infinity) === null, "number junk");
+  /* view: a partial/corrupt view (missing lon, string zoom) used to
+     throw before init(); zoom clamps to 0-20 */
+  assert(validView({lat: 1, lon: 2, zoom: 7}, 3).zoom === 7, "view ok");
+  assert(validView({lat: 1, lon: 2, zoom: "7"}, 3).zoom === 3, "string zoom falls back");
+  assert(validView({lat: 1, lon: 2, zoom: 25}, 3).zoom === 20, "zoom 20 max");
+  assert(validView({lat: 1, lon: 2, zoom: -1}, 3).zoom === 0, "zoom 0 min");
+  assert(validView({lat: 1}, 3) === null && validView(null, 3) === null, "partial view");
+  assert(validView({lat: 91, lon: 0}, 3) === null && validView({lat: 0, lon: 181}, 3) === null, "range");
+  assert(validView({lat: NaN, lon: 0}, 3) === null && validView({lat: "1", lon: 0}, 3) === null, "types");
+  /* icon scale: an out-of-range value produced 2800 px icons */
+  assert(validIconScale(28) === 2.5 && validIconScale(0.1) === 0.5, "icon clamp");
+  assert(validIconScale(1.2) === 1.2 && validIconScale("1") === null, "icon ok/junk");
+  /* wheel zoom: 60-240 in 10s, 120 default */
+  assert(validWheelZoomPx(undefined) === 120 && validWheelZoomPx(500) === 240, "wheel");
+  assert(validWheelZoomPx(10) === 60 && validWheelZoomPx(134) === 130, "wheel steps");
+  /* srcOff: known sources on, listed off, junk names ignored */
+  const s = sourcesFromSrcOff("adsbfi,bad<name>,__proto__", ["local", "adsbfi"]);
+  assert(s.local === true && s.adsbfi === false, "srcOff");
+  assert(!("bad<name>" in s), "junk name");
+  assert(Object.getPrototypeOf(s) === null && s.__proto__ === false, "plain key");
+  assert(SOURCE_NAME_RE.test("rx-2 north") && !SOURCE_NAME_RE.test(""), "name re");
+});

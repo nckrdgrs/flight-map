@@ -9,16 +9,6 @@ function setPendingSelected(hex) {
   pendingSelectedUntil = Date.now() + 120000;
 }
 const VIEWS_KEY = "flightmap-views-v1";
-const CONTROL_IDS = ["fWatchlist","fWatchlistList","fInteresting","fRare","fType","fCallsign","fReg","fHex",
-  "fSquawk","fEmitter","fGround","fAltMin","fAltMax","fGsMin","fGsMax",
-  "fVertical","fDistMax","fAgeMax",
-  "lTrails","lLabels","lRings","lReceiverMarkers","lTerminator","lAirports",
-  "lAirportLarge","lAirportMedium","lAirportSmall","lAirportHeliport","lAirportSeaplane","lMetar",
-  "lCorridors","lPrediction","lGeofences",
-  "lPlaneAlertBadges","lWatchlistRing","lInterestingMarkers","lRareMarkers",
-  "lColorMode","lLabelMode","lLabelZoom","lTrailLength","lTrailFade",
-  "lTrailOpacity","lStaleFade","lLabelDeclutter","lCluster",
-  "lTrailAltColor","lFollowFrameTrail","pbWindow"];
 function numOrNull(v) { const n = (typeof v === "number") ? v : parseFloat(v);
   return isFinite(n) ? n : null; }
 function sectionOpen(id) { const el = $(id); return !!(el && el.open); }
@@ -94,7 +84,7 @@ function showingRow(ul, shown, total) {
 const savedSourceState = Object.create(null);
 function ensureSourceBox(name) {
   if (!name || typeof name !== "string" || sourceBoxes[name]) return;
-  if (!/^[A-Za-z0-9 _.-]{1,40}$/.test(name)) return;
+  if (!SOURCE_NAME_RE.test(name)) return;
   const lab = document.createElement("label");
   lab.className = "inline";
   const cb = document.createElement("input");
@@ -105,6 +95,5 @@ function ensureSourceBox(name) {
   lab.appendChild(document.createTextNode(" " + name));
   $("sourceFilters").appendChild(lab);
   sourceBoxes[name] = cb;
-  if (!SOURCES.includes(name)) SOURCES.push(name);
   cb.addEventListener("change", () => { applyFilters(); saveState(); });
 }

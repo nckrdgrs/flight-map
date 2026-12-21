@@ -23,7 +23,6 @@
    /api/config features gains geofences/events/storage booleans.
    Every loader here fails soft: a missing endpoint or feature-off
    shows "unavailable" in its section and never breaks the map. */
-function featureOn(name) { return !config.features || config.features[name] !== false; }
 function validColor(c) {
   return (typeof c === "string" && /^#[0-9a-fA-F]{6}$/.test(c))
     ? c.toLowerCase() : "#ff9100";

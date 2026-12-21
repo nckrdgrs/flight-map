@@ -32,7 +32,7 @@ async function refreshStats() {
   } catch (e) { $("statsBox").textContent = "stats unavailable"; }
 }
 async function refreshAlerts() {
-  if (!config.features.alerts) {
+  if (!featureOn("alerts")) {
     $("alertsList").innerHTML = '<li class="muted">alerts off</li>';
     return;
   }

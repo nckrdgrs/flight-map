@@ -25,3 +25,15 @@ def read_frontend(index_path):
         if not _SCRIPT_TAG.match(nxt):
             out.append("</script>")
     return "\n".join(out)
+
+
+_CONTROL_ROW = re.compile(r'^\s*\["(\w+)", (?:"(\w+)"|null)\],', re.M)
+
+
+def state_controls(gm_dir):
+    """The settings schema's plain controls (js/core/state-schema.js,
+    STATE_CONTROLS): element id -> share-link key, None if the control
+    is saved but not shared."""
+    src = (Path(gm_dir) / "js" / "core" / "state-schema.js").read_text()
+    table = src.split("const STATE_CONTROLS = [", 1)[1].split("\n];", 1)[0]
+    return {m.group(1): m.group(2) for m in _CONTROL_ROW.finditer(table)}

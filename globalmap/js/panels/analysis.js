@@ -38,7 +38,7 @@ async function refreshInteresting() {
 }
 const visitorPhotoCache = new Map();
 async function fillVisitorPhoto(hex, img) {
-  if (!hex || !config.features.photo) return;
+  if (!hex || !featureOn("photo")) return;
   if (visitorPhotoCache.has(hex)) {
     const u = visitorPhotoCache.get(hex); if (u) img.src = u; else img.remove();
     return;
