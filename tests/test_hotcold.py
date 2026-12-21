@@ -382,5 +382,32 @@ class LogThrottleTest(unittest.TestCase):
         self.assertEqual(len(logs.output), 1)
 
 
+
+class CompactionResultLogTest(unittest.TestCase):
+    """_compact_hot reports failures in its return value; the guard
+    must log them (they used to be thrown away)."""
+
+    def test_failed_result_logged_as_warning(self):
+        from unittest import mock
+        with mock.patch.object(hotcold, "_compact_hot",
+                               lambda now: {"ok": False, "error": "boom",
+                                            "days": []}), \
+                self.assertLogs("hotcold", "DEBUG") as logs:
+            hotcold._compact_hot_guarded(time.time())
+        self.assertEqual(len(logs.records), 1)
+        self.assertEqual(logs.records[0].levelname, "WARNING")
+        self.assertIn("boom", logs.output[0])
+
+    def test_days_moved_logged_as_info(self):
+        from unittest import mock
+        with mock.patch.object(hotcold, "_compact_hot",
+                               lambda now: {"ok": True, "error": "",
+                                            "days": ["2026-01-01"]}), \
+                self.assertLogs("hotcold", "DEBUG") as logs:
+            hotcold._compact_hot_guarded(time.time())
+        self.assertEqual([r.levelname for r in logs.records], ["INFO"])
+        self.assertIn("1 day(s) moved", logs.output[0])
+
+
 if __name__ == "__main__":
     unittest.main()

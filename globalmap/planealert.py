@@ -143,7 +143,9 @@ class PlaneAlertDB:
             pia_entries = parse_plane_alert_csv(
                 texts.get("pia", ""), self.categories,
                 default_category="PIA")
-        except Exception:
+        except Exception as exc:
+            logger.warning("plane-alert PIA list ignored: %s: %s",
+                           type(exc).__name__, exc)
             pia_entries = {}
         pia_added = 0
         for hex_id, entry in pia_entries.items():
@@ -153,7 +155,9 @@ class PlaneAlertDB:
                 pia_added += 1
         try:
             images = parse_plane_images_csv(texts.get("images", ""))
-        except Exception:
+        except Exception as exc:
+            logger.warning("plane-alert images list ignored: %s: %s",
+                           type(exc).__name__, exc)
             images = {}
         attached = 0
         for hex_id, url in images.items():

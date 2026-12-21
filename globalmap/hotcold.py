@@ -15,6 +15,7 @@ import values
 import config
 import geo
 import historydb
+import logutil
 import stores
 
 logger = logging.getLogger(__name__)
@@ -219,26 +220,13 @@ def _allocate_limit(limit, counts):
     return alloc
 
 
-_log_throttle = {}
-_log_throttle_lock = threading.Lock()
+# The throttle state lives in logutil; the alias keeps
+# hotcold._log_throttle.clear() working for tests.
+_log_throttle = logutil._throttle
 
 
 def _log_throttled(key, msg, interval=300.0):
-    """Print msg at most once per interval per key, with a
-    suppressed-count suffix. Routed-storage fallback used to
-    log on every browser refresh (trail 15 s),
-    burying the actual cause under identical lines."""
-    now = time.time()
-    with _log_throttle_lock:
-        last, suppressed = _log_throttle.get(key, (0.0, 0))
-        if now - last < interval:
-            _log_throttle[key] = (last, suppressed + 1)
-            return
-        _log_throttle[key] = (now, 0)
-    if suppressed:
-        msg = "%s (+%d suppressed in last %ds)" % (
-            msg, suppressed, int(interval))
-    logger.warning(msg)
+    logutil.log_throttled(logger, key, msg, interval=interval)
 
 
 # Routed QuestDB queries are heavy full-partition scans at
@@ -725,7 +713,20 @@ def _rotate_pg_backups():
 
 def _compact_hot_guarded(now):
     try:
-        _compact_hot(now)
+        result = _compact_hot(now)
+        if result is None:
+            pass                            # compaction disabled
+        elif not result.get("ok"):
+            if result.get("error") == "compaction already running":
+                logger.debug("cold compaction already running")
+            else:
+                logger.warning("cold compaction stopped: %s (days done: %s)",
+                               result.get("error"), result.get("days") or [])
+        elif result.get("days"):
+            logger.info("cold compaction: %d day(s) moved to parquet",
+                        len(result["days"]))
+        else:
+            logger.debug("cold compaction: nothing due")
     except Exception as exc:
         logger.warning("cold compaction failed: %s" % exc)
 

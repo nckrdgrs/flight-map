@@ -73,5 +73,30 @@ class ApiErrorLogTest(unittest.TestCase):
                             for line in logs.output), logs.output)
 
 
+class CorruptTuningLogTest(unittest.TestCase):
+    """A corrupt tuning file falls back to defaults and says so in
+    the log, not only in the UI."""
+
+    def test_corrupt_alert_tuning_warns_once(self):
+        import tempfile
+        import alerts
+        saved = alerts._alert_tuning, alerts._alert_tuning_error
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "alert_tuning.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("{not json")
+            try:
+                alerts._alert_tuning = None
+                with mock.patch.object(config, "ALERT_TUNING_FILE", path), \
+                        self.assertLogs("alerts", "WARNING") as logs:
+                    alerts.alert_radius_nm()
+                    alerts.alert_radius_nm()    # cached: no second line
+            finally:
+                alerts._alert_tuning, alerts._alert_tuning_error = saved
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn(path, logs.output[0])
+        self.assertIn("defaults apply", logs.output[0])
+
+
 if __name__ == "__main__":
     unittest.main()

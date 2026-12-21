@@ -1,11 +1,14 @@
 """Named watchlists: validation, JSON persistence, CRUD and
 the lookup alerts use (watchlist_all)."""
 import json
+import logging
 import os
 import re
 import threading
 
 import config
+
+logger = logging.getLogger(__name__)
 
 
 # Multiple named watchlists (2026-12-18). On-disk format v2:
@@ -125,11 +128,15 @@ def _load_watchlists():
                 raise ValueError("unusable watchlist file")
         except FileNotFoundError:
             state = None
-        except Exception:
+        except Exception as exc:
             # Remember: the next save would otherwise overwrite
             # the only copy of whatever was in the file.
             _watchlist_load_failed = True
             state = None
+            logger.warning("watchlist file %s unreadable, defaults "
+                           "loaded; saves blocked until the file is "
+                           "fixed or removed: %s: %s",
+                           config.WATCHLIST_FILE, type(exc).__name__, exc)
         _watchlists = state or _default_watchlist_state()
     return _watchlists
 

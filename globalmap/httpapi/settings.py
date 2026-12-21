@@ -1,5 +1,6 @@
 """User-editable settings and their reads: watchlists, alert
 and interesting-detector tuning, geofences, the event log."""
+import logging
 import re
 try:
     import storage as _storage
@@ -14,11 +15,19 @@ import analysis
 
 from . import common
 
+logger = logging.getLogger(__name__)
+
 
 class SettingsRoutes:
     """Settings routes, mixed into server.core.Handler
     (handlers take (self, path, qs) for GET/DELETE and
     (self, path, body) for POST/PUT; see Handler.dispatch)."""
+
+    def _save_failed(self, exc):
+        # A 500 the browser shows; the cause goes in the log too.
+        logger.warning("%s %s save failed: %s: %s", self.command,
+                       self.path.split("?", 1)[0], type(exc).__name__, exc)
+        self.send_json({"error": "save failed: %s" % exc}, 500)
 
     def get_geofences(self, path, qs):
         # GET /api/geofences
@@ -71,7 +80,7 @@ class SettingsRoutes:
             self.send_json({"error": str(exc)}, 400)
             return
         except Exception as exc:
-            self.send_json({"error": "save failed: %s" % exc}, 500)
+            self._save_failed(exc)
             return
         self.send_json(watchlists.watchlist_payload())
 
@@ -144,8 +153,7 @@ class SettingsRoutes:
                 self.send_json({"error": str(exc)}, 400)
                 return
             except Exception as exc:
-                self.send_json(
-                    {"error": "save failed: %s" % exc}, 500)
+                self._save_failed(exc)
                 return
             self.send_json(watchlists.watchlist_payload())
         elif len(parts) == 5 and parts[4] == "entries":
@@ -185,7 +193,7 @@ class SettingsRoutes:
             self.send_json({"error": str(exc)}, 400)
             return
         except Exception as exc:
-            self.send_json({"error": "save failed: %s" % exc}, 500)
+            self._save_failed(exc)
             return
         self.send_json(watchlists.watchlist_payload())
 
@@ -199,7 +207,7 @@ class SettingsRoutes:
             self.send_json({"error": str(exc)}, 400)
             return
         except Exception as exc:
-            self.send_json({"error": "save failed: %s" % exc}, 500)
+            self._save_failed(exc)
             return
         self.send_json(watchlists.watchlist_payload())
 
@@ -231,7 +239,7 @@ class SettingsRoutes:
             self.send_json({"error": str(exc)}, 400)
             return
         except Exception as exc:
-            self.send_json({"error": "save failed: %s" % exc}, 500)
+            self._save_failed(exc)
             return
         self.send_json(watchlists.watchlist_payload())
 
@@ -244,7 +252,7 @@ class SettingsRoutes:
             self.send_json({"error": str(exc)}, 400)
             return
         except Exception as exc:
-            self.send_json({"error": "save failed: %s" % exc}, 500)
+            self._save_failed(exc)
             return
         self.send_json(alerts.alert_tuning_payload())
 
@@ -256,7 +264,7 @@ class SettingsRoutes:
             self.send_json({"error": str(exc)}, 400)
             return
         except Exception as exc:
-            self.send_json({"error": "save failed: %s" % exc}, 500)
+            self._save_failed(exc)
             return
         self.send_json(analysis.interesting_tuning_payload())
 

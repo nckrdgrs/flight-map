@@ -1,8 +1,13 @@
 """Hot/cold query router: which layer serves a time range, and the
 merge of both."""
+import logging
+
+import logutil
 
 from .cold import hot_cutoff_ts
 from .common import normalize_record
+
+logger = logging.getLogger(__name__)
 
 
 # ------------------------------------------------------------- query router
@@ -59,12 +64,18 @@ def routed_history(start, end, hot_fn=None, cold_fn=None, now=None,
             and cold_seg[0] <= cold_seg[1]:
         try:
             cold_rows = cold_fn(*cold_seg) or []
-        except Exception:
+        except Exception as exc:
+            logutil.log_throttled(logger, "router-cold",
+                                  "cold read failed, serving hot only: "
+                                  "%s: %s", type(exc).__name__, exc)
             cold_rows = []
     if route["hot"] and hot_fn is not None \
             and hot_seg[0] <= hot_seg[1]:
         try:
             hot_rows = hot_fn(*hot_seg) or []
-        except Exception:
+        except Exception as exc:
+            logutil.log_throttled(logger, "router-hot",
+                                  "hot read failed, serving cold only: "
+                                  "%s: %s", type(exc).__name__, exc)
             hot_rows = []
     return merge_hot_cold(hot_rows, cold_rows), route

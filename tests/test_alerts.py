@@ -221,6 +221,31 @@ class WebhookSanitizeTest(unittest.TestCase):
             self.assertNotIn("<@&999>", text, fmt)
 
 
+class WebhookFailureLogTest(unittest.TestCase):
+    """A failed delivery logs its cause, never the (secret) URL."""
+
+    def test_http_error_cause_logged_without_url(self):
+        import urllib.error
+        from unittest import mock
+        hook = "https://hooks.example/T000/SECRETPATH"
+
+        def refuse(req, timeout=None):
+            raise urllib.error.HTTPError(req.full_url, 404, "Not Found",
+                                         {}, None)
+        alert = {"ts": 0, "hex": "abc123", "rule": "squawk",
+                 "flight": "", "message": "7700"}
+        with mock.patch.object(config, "ALERT_WEBHOOK_URL", hook), \
+                mock.patch.object(alerts.urllib.request, "urlopen",
+                                  refuse), \
+                self.assertLogs("alerts", "WARNING") as logs:
+            self.assertFalse(alerts.send_webhook(alert))
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn("HTTP 404", logs.output[0])
+        self.assertIn("abc123/squawk", logs.output[0])
+        self.assertNotIn("SECRETPATH", logs.output[0])
+        self.assertNotIn("hooks.example", logs.output[0])
+
+
 class ShortHexWatchMuteTest(Isolation):
     def test_watchlist_short_hex_alias(self):
         watchlists._watchlists = watchlists._default_watchlist_state({"ABC12"})
