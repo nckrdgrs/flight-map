@@ -3,7 +3,7 @@
 - **Tag:** logging-924d
 - **Review:** [CODE_REVIEW-logging-924d.md](CODE_REVIEW-logging-924d.md)
 - **Base commit:** 717c4f7
-- **Status:** In progress (Phase 1 done)
+- **Status:** In progress (Phases 1–2 done)
 
 **Test command used by every step:** `python -m pytest -q tests --deselect tests/test_e2e_smoke.py::E2ESmokeTest`, run from the repo root. CI runs the same command (`.github/workflows/tests.yml`).
 
@@ -116,7 +116,7 @@ The shared helper (S1) comes first, out of the usual order, because steps 1.5 an
 
 ## Phase 2: Settings dump and readable lines
 
-- [ ] **2.1** (G1) Move the logging functions to the end of `config.py`
+- [x] **2.1** (G1) Move the logging functions to the end of `config.py`
   - **Where:** `globalmap/config.py` `_log_level()`, `LOG_LEVEL`, `setup_logging()`
   - **Change:**
     - Keep `_log_level` and `LOG_LEVEL` where they are.
@@ -126,7 +126,7 @@ The shared helper (S1) comes first, out of the usual order, because steps 1.5 an
   - **Verify:** test command, including `tests/test_config.py` and `tests/test_logging.py`
   - **Effort:** S
 
-- [ ] **2.2** (F6) Record bad `.env` values instead of ignoring them silently
+- [x] **2.2** (F6) Record bad `.env` values instead of ignoring them silently
   - **Where:** `globalmap/config.py` `_env_bool()`, `_env_float()`, `_log_level()`, `_receiver()`, `_extra_receivers()`
   - **Change:**
     - Add `_PROBLEMS = []` above the helpers.
@@ -141,7 +141,7 @@ The shared helper (S1) comes first, out of the usual order, because steps 1.5 an
   - **Verify:** test command
   - **Effort:** S
 
-- [ ] **2.3** (A1) Log the settings in use at startup
+- [x] **2.3** (A1) Log the settings in use at startup
   - **Where:** `globalmap/config.py` (new `log_settings()` at the end); `globalmap/app.py` `main()`; `globalmap/stores.py` `init_storage()` (the INFO `"storage: questdb=..."` line)
   - **Change:**
     - `def log_settings():`
@@ -165,7 +165,7 @@ The shared helper (S1) comes first, out of the usual order, because steps 1.5 an
     - Manual check: `docker compose up -d --build globalmap && docker compose logs globalmap | head -150`. The block starts with `settings in use`, lists every setting, shows no key, password or webhook path, and ends with any WARNING lines about bad values.
   - **Effort:** M
 
-- [ ] **2.4** (A2) Add thread names to the log format and name every thread
+- [x] **2.4** (A2) Add thread names to the log format and name every thread
   - **Where:** `globalmap/config.py` `setup_logging()` (format string); `globalmap/app.py` `main()` (every `threading.Thread(`); `globalmap/alerts.py` `evaluate_alerts()`; `globalmap/stores.py` `init_storage()` and `_fire_event_alert()`
   - **Change:**
     - Use the format `"%(asctime)s %(levelname)-7s [%(threadName)s] %(name)s: %(message)s"`.
@@ -313,3 +313,8 @@ The shared helper (S1) comes first, out of the usual order, because steps 1.5 an
   - 1.6: Postgres errors are logged through `_scrub()`, which replaces the DSN password with `***`, because libpq can echo part of a malformed DSN. The DEBUG and throttled lines print the SQL head on one line (whitespace collapsed).
   - `logutil` is listed in `docs/development.md` and the `app.py` docstring; `Server` too.
   - For 2.3: `mask_value("postgres_dsn", ...)` masks URL-form DSNs only. A keyword-form DSN (`host=... password=...`) comes back unchanged, so 2.3 must mask that form (e.g. with `storage.postgres._scrub`) before logging it.
+- 2026-12-21, at 760b2c7: validation **Usable**. Since 717c4f7 only `reviews/` and Phase 1 changed; 2.1–2.4 all Valid. 2.4: `stores.init_storage`'s thread was already named `storage-init`. No new files in scope.
+- 2026-12-21: **Phase 2 done** (2.1–2.4). Tests: 562 passed, 3 skipped (before: 556 passed, 3 skipped); `tests/test_e2e_smoke.py` passed too. Manual docker checks for 2.3 and 2.4 still pending (owner). Notes:
+  - Work is on branch `claude/charming-meitner-lk9vzg` (the session's required branch), not `cleanup/logging-924d`.
+  - 2.2: `_extra_receivers` problems name the entry by number and sanitized name, never its text, because the URL may hold credentials. An invalid lat/lon keeps the entry (as before) and is reported as "no rings/coverage". Empty entries (trailing `;`) are not reported. The `tests/test_config.py` reload helper restores `vars(config)` afterwards, so later tests see the original settings.
+  - 2.3: `mask_value` now returns a bool unchanged, because `INTERESTING_WEBHOOK` matches the secret-name pattern and printed `set (4 chars)`; test added in `tests/test_logutil.py`. `postgres_dsn` goes through `storage.postgres._scrub` before `mask_value`, so keyword-form DSNs are masked too (tested). The `stores.init_storage` line is now `"storage: layers starting (see settings above)"`.

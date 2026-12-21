@@ -63,12 +63,7 @@ def init_storage():
             fn()
         threading.Thread(target=_storage_init_retry,
                          name="storage-init", daemon=True).start()
-        logger.info("storage: questdb=%s postgres=%s cold=%s reads=%s "
-                    "hot_retention=%dd" % (
-                        storage_cfg.questdb_enable,
-                        bool(pg_store), storage_cfg.cold_enable,
-                        storage_cfg.storage_reads,
-                        storage_cfg.hot_retention_days))
+        logger.info("storage: layers starting (see settings above)")
     except Exception as exc:
         logger.warning("storage init failed (continuing SQLite-only): %s"
                        % exc)
@@ -328,7 +323,7 @@ def _fire_event_alert(ev, test=False, sync=False):
             alert["delivered"] = alerts.send_webhook(alert)
         else:
             threading.Thread(target=alerts.send_webhook, args=(alert,),
-                             daemon=True).start()
+                             name="webhook", daemon=True).start()
     elif sync:
         alert["delivered"] = False
     return alert
