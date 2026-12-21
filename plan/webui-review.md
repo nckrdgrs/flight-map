@@ -289,7 +289,7 @@ the full suite plus the browser smoke test before each merge.
 - [x] T2: ESLint in CI (`no-undef`, `no-unused-vars`, `no-redeclare`).
 - [x] C8: palette as CSS variables plus one JS colour table.
 - Done when: CI lint is green, and the top-level global count is down from 452 to the names files actually share.
-- Result: by the end of Phase 4 there were 492 top-level names; 302 are used by another file, 190 were private. 40 of the 53 files now hold their private names in a `(() => { ... })()` wrapper (the other 13 have none) and give out shared functions and constants with a closing `Object.assign(globalThis, {...})`. Shared `let` state stays at the top, because other files reassign it. Each file's header lists its imports (`/* global */`, with `:writable` on the 54 cross-file writes) and its top-level exports (`/* exported */`). Top-level names: 305, which is the 302 shared plus `airportItems`, `metarRenderer` and `updateUrl` for the smoke test. ESLint 10 runs in a new CI job "lint" (`eslint.config.mjs`), with `no-global-assign` as well as the three planned rules. `no-unused-vars` is set to `vars: "local"`, because a file that only writes shared state would otherwise be reported. `tests/test_frontend_scope.py` checks that each shared name has one home and is used elsewhere, and that no import is stale. Lint found 3 unused locals, now removed. The palette: `js/logic/colors.js` has 41 colours in one `COLORS` table, and `style.css` opens with 25 `:root` variables. The 14 colours both use have the same name in both. No hex literal is left anywhere else, and every value is unchanged. `tests/test_frontend_colors.py` guards this. The smoke test's filter-click count now wraps `updateNearest`, because `applyFilters` is private.
+- Result: by the end of Phase 4 there were 492 top-level names; 302 are used by another file, 190 were private. 40 of the 53 files now hold their private names in a `(() => { ... })()` wrapper (the other 13 have none) and give out shared functions and constants with a closing `Object.assign(globalThis, {...})`. Shared `let` state stays at the top, because other files reassign it. Each file's header lists its imports (`/* global */`, with `:writable` on the 54 cross-file writes) and its top-level exports (`/* exported */`). Top-level names: 305, which is the 302 shared plus `airportItems`, `metarRenderer` and `updateUrl` for the smoke test. (After Phase 7 the count is 316: Phases 6 and 7 added shared names, such as `filterSpec` and `lookKey`, and the new files `panels/filter-match.js` and `panels/detail-sections.js`. `tests/test_frontend_scope.py` still holds for all of them.) ESLint 10 runs in a new CI job "lint" (`eslint.config.mjs`), with `no-global-assign` as well as the three planned rules. `no-unused-vars` is set to `vars: "local"`, because a file that only writes shared state would otherwise be reported. `tests/test_frontend_scope.py` checks that each shared name has one home and is used elsewhere, and that no import is stale. Lint found 3 unused locals, now removed. The palette: `js/logic/colors.js` has 41 colours in one `COLORS` table, and `style.css` opens with 25 `:root` variables. The 14 colours both use have the same name in both. No hex literal is left anywhere else, and every value is unchanged. `tests/test_frontend_colors.py` guards this. The smoke test's filter-click count now wraps `updateNearest`, because `applyFilters` is private.
 
 ### Phase 6: UI layout (`feat/webui-panel-groups`), after you choose
 
@@ -316,6 +316,22 @@ the full suite plus the browser smoke test before each merge.
   | Server, one world response | 99–102 ms | 105–113 ms |
 
   A CPU profile showed where the 51 ms of poll-path work went, and the changes follow it. `applyFilters` makes one pass: pass/fail, class counts, the shown count, the Nearest rows (an insert into a top 10, only while the list is shown) and the Plane-Alert rows, which `updateNearest(rows)` and `updatePlaneAlertList(listed)` take (called alone, they still collect their own). `filterSpec()` reads the ~20 filter controls once per run; `passes(ac, f)` reads none (it moved to `panels/filter-match.js` to keep `filters.js` under 400 lines). `markerFlags()` reads the Layers toggles once per `refreshIcons` and playback render, and the key is derived from the look (`lookKey`), so the look is built once per aircraft instead of twice (the poll loop no longer builds one). `isWatchlisted` checks the merged watchlist sets instead of building the full star state three times per aircraft. On the server, `/api/aircraft` uses `snapshot(compact=True)`: no `alt_geom` (the map never reads it), no zero `dbFlags`, no null `source`/`age_s`; the exports keep every field. All JSON responses drop the spaces after `,` and `:`. Rounding lat/lon to 5 decimals was tried and dropped: 3% fewer gzip bytes for 5 ms of server time. The server's build time is up a few ms (the in-place trim); the spread between runs is about as large. C9: `fillDetail` is now 20 lines calling one function per section, in `panels/detail-sections.js` (route stays in `detail.js`, which owns its state). None of the other long functions in C9 was touched. `tests/test_poll_path.py` guards all of this, and the smoke test checks the one-pass Nearest list against a full sort.
+
+### Phase 8: the remaining long functions (`refactor/webui-long-functions`)
+
+Phase 7 split only `fillDetail`, and `applyStateObject` and `restoreState` went away with C6. Measured after Phase 7, these four from C9 are still over 100 lines:
+
+| Function | Lines | File |
+|---|---|---|
+| `renderWatchlistList` | 141 | `panels/watchlists.js:126` |
+| `refreshCoverage` | 122 | `panels/receiver.js:75` |
+| `drawPrediction` | 110 | `layers/corridors-cone.js:50` |
+| `renderAlertTuning` | 103 | `panels/alert-tuning.js:108` |
+
+- [ ] Split each into one function per part it builds or draws, as `fillDetail` was. No behaviour change.
+- [ ] Keep every file under 400 lines; move helpers to a new file where needed.
+- [ ] Move any text check in `tests/` that names the old code to the new functions (T1).
+- Done when: no function in `globalmap/js` is over 100 lines, and the full suite, ESLint and the browser smoke test pass.
 
 ## Decisions (answered 2026-12-21)
 
