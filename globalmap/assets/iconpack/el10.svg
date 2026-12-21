@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>ELA Eclipse 10 (EL10) top-down silhouette</title>
+  <g fill="currentColor" stroke="none">
+    <path d="M252.0,228.6 L36.0,214.6 L30.0,222.6 L260.0,234.6 Z"/>
+    <path d="M260.0,228.6 L476.0,214.6 L482.0,222.6 L252.0,234.6 Z"/>
+    <path d="M256.0,118.8 L272.0,173.7 L265.6,365.7 L281.6,393.2 L230.4,393.2 L246.4,365.7 L240.0,173.7 Z"/>
+    <path d="M212.1,261.5 L299.9,261.5 L299.9,268.5 L212.1,268.5 Z"/>
+  </g>
+</svg>

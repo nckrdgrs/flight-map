@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>Sunward SA70 Aurora (AURA) top-down silhouette</title>
+  <g fill="currentColor" stroke="none">
+    <path d="M252.0,234.0 L36.0,220.0 L30.0,228.0 L260.0,240.0 Z"/>
+    <path d="M260.0,234.0 L476.0,220.0 L482.0,228.0 L252.0,240.0 Z"/>
+    <path d="M256.0,146.0 L272.0,190.0 L265.6,344.0 L281.6,366.0 L230.4,366.0 L246.4,344.0 L240.0,190.0 Z"/>
+    <path d="M220.8,260.4 L291.2,260.4 L291.2,267.4 L220.8,267.4 Z"/>
+  </g>
+</svg>

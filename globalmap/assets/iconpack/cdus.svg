@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>AutoGyro Calidus (CDUS) top-down silhouette</title>
+  <g fill="currentColor" stroke="none">
+    <path d="M252.0,230.3 L36.0,216.3 L30.0,224.3 L260.0,236.3 Z"/>
+    <path d="M260.0,230.3 L476.0,216.3 L482.0,224.3 L252.0,236.3 Z"/>
+    <path d="M256.0,127.7 L272.0,179.0 L265.6,358.7 L281.6,384.3 L230.4,384.3 L246.4,358.7 L240.0,179.0 Z"/>
+    <path d="M214.9,261.1 L297.1,261.1 L297.1,268.1 L214.9,268.1 Z"/>
+  </g>
+</svg>

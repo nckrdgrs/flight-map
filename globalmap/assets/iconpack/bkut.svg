@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>Experimental Aviation Berkut (BKUT) top-down silhouette</title>
+  <g fill="currentColor" stroke="none">
+    <path d="M256.0,105.8 L278.5,153.8 L278.5,376.2 L265.0,406.2 L247.0,406.2 L233.5,376.2 L233.5,153.8 Z"/>
+    <path d="M163.6,157.8 L163.6,171.8 L348.4,171.8 L348.4,157.8 L278.5,147.8 L233.5,147.8 Z"/>
+    <path d="M233.5,316.1 L36.0,346.1 L36.0,375.0 L233.5,364.2 L278.5,364.2 L476.0,375.0 L476.0,346.1 L278.5,316.1 Z"/>
+    <path d="M216.9,408.2 L295.1,408.2 L295.1,415.2 L216.9,415.2 Z"/>
+  </g>
+</svg>

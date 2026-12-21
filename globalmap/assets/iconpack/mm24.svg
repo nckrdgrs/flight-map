@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>Magni M24 Orion (MM24) top-down silhouette</title>
+  <g fill="currentColor" stroke="none">
+    <path d="M252.0,229.4 L36.0,215.4 L30.0,223.4 L260.0,235.4 Z"/>
+    <path d="M260.0,229.4 L476.0,215.4 L482.0,223.4 L252.0,235.4 Z"/>
+    <path d="M256.0,123.0 L272.0,176.2 L265.6,362.4 L281.6,389.0 L230.4,389.0 L246.4,362.4 L240.0,176.2 Z"/>
+    <path d="M213.4,261.3 L298.6,261.3 L298.6,268.3 L213.4,268.3 Z"/>
+  </g>
+</svg>

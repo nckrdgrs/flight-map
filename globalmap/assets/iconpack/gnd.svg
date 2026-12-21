@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>Ground vehicle (GND) top-down silhouette</title>
+  <g fill="currentColor" stroke="none">
+    <path d="M206.0,116.0 L306.0,116.0 L306.0,396.0 L206.0,396.0 Z"/>
+    <path d="M222.0,150.0 L290.0,150.0 L290.0,220.0 L222.0,220.0 Z"/>
+    <path d="M196.0,150.0 L208.0,150.0 L208.0,202.0 L196.0,202.0 Z"/>
+    <path d="M304.0,150.0 L316.0,150.0 L316.0,202.0 L304.0,202.0 Z"/>
+    <path d="M196.0,318.0 L208.0,318.0 L208.0,370.0 L196.0,370.0 Z"/>
+    <path d="M304.0,318.0 L316.0,318.0 L316.0,370.0 L304.0,370.0 Z"/>
+  </g>
+</svg>

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>American Autogyro SparrowHawk (SPHA) top-down silhouette</title>
+  <g fill="currentColor" stroke="none">
+    <path d="M252.0,238.1 L36.0,224.1 L30.0,232.1 L260.0,244.1 Z"/>
+    <path d="M260.0,238.1 L476.0,224.1 L482.0,232.1 L252.0,244.1 Z"/>
+    <path d="M256.0,166.5 L272.0,202.3 L265.6,327.6 L281.6,345.5 L230.4,345.5 L246.4,327.6 L240.0,202.3 Z"/>
+    <path d="M227.4,259.6 L284.6,259.6 L284.6,266.6 L227.4,266.6 Z"/>
+  </g>
+</svg>
