@@ -2,6 +2,7 @@
 order). Guards: every tag has a file and every file a tag, each file
 is strict, no inline script is left, the server serves /js/ safely,
 and the image ships js/."""
+import http.client
 import pathlib
 import re
 import sys
@@ -66,7 +67,52 @@ class ScriptRouteTest(unittest.TestCase):
             self.assertEqual(status, 200, rel)
             self.assertEqual(headers["Content-Type"], "application/javascript; charset=utf-8")
             self.assertEqual(headers["Cache-Control"], "no-cache")
+            self.assertTrue(headers["ETag"].startswith('W/"'), rel)
             self.assertEqual(body, (GM / rel).read_bytes(), rel)
+
+    def test_reload_revalidates_with_304(self):
+        # A reload sends If-None-Match: the scripts and the stylesheet
+        # come back as bodiless 304s, all over one keep-alive
+        # connection; a stale tag gets the full file again.
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            for path in ["/" + rel for rel in TAGS] + ["/style.css"]:
+                conn.request("GET", path)
+                r = conn.getresponse()
+                full = r.read()
+                self.assertEqual(r.status, 200, path)
+                self.assertEqual(r.version, 11, path)
+                etag = r.getheader("ETag")
+                for gzip in (False, True):
+                    hdrs = {"If-None-Match": etag}
+                    if gzip:
+                        hdrs["Accept-Encoding"] = "gzip"
+                    conn.request("GET", path, headers=hdrs)
+                    r = conn.getresponse()
+                    self.assertEqual(r.status, 304, path)
+                    self.assertEqual(r.read(), b"", path)
+                    self.assertEqual(r.getheader("ETag"), etag, path)
+                conn.request("GET", path, headers={"If-None-Match": 'W/"stale"'})
+                r = conn.getresponse()
+                self.assertEqual(r.status, 200, path)
+                self.assertEqual(r.read(), full, path)
+        finally:
+            conn.close()
+
+    def test_unread_body_closes_connection(self):
+        # A refused cross-site POST leaves its body unread: the server
+        # must close rather than parse it as the next request.
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            conn.request("POST", "/api/watchlists", body=b'{"x": 1}',
+                         headers={"Sec-Fetch-Site": "cross-site",
+                                  "Content-Type": "application/json"})
+            r = conn.getresponse()
+            r.read()
+            self.assertEqual(r.status, 403)
+            self.assertTrue(r.will_close)
+        finally:
+            conn.close()
 
     def test_rejects_anything_else(self):
         for path in ("/js/../app.py", "/js/core/../../app.py.js", "/js/%2e%2e/app.js",

@@ -507,7 +507,7 @@ function refreshDetailLive() {
   }
   renderRouteProgress();
 }
-setInterval(() => { if (detailHex) refreshDetailLive(); }, 5000);
+/* No timer of its own: refreshAircraft calls this after every poll. */
 let selectedHex = null;   // aircraft whose trail is shown on click
 let selectedTrailSeq = 0;
 let selectedTrailPoints = [];  // normalised {ts,lat,lon,alt,gs,src}
@@ -719,7 +719,7 @@ function clearSelectedTrail(hex) {
   drawPrediction();
   scheduleUrlUpdate();
 }
-setInterval(refreshSelectedTrail, 15000);
+pollEvery(refreshSelectedTrail, 15000);
 $("lTrailAltColor").addEventListener("change", () => {
   if (selectedTrailPoints.length) drawSelectedTrail(selectedTrailPoints);
 });

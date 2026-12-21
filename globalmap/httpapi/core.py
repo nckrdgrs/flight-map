@@ -32,6 +32,15 @@ class Handler(StaticRoutes,
     check, do_* entry points, dispatch and the route tables at the
     bottom); the route handlers come from one class per area."""
 
+    # Keep-alive: the page loads ~50 scripts and then polls; HTTP/1.0
+    # opened a new TCP connection for each. Every response goes
+    # through send_body (Content-Length set) or a bodiless 304, and a
+    # request whose body is left unread closes the connection (see
+    # reject_cross_site, do_POST/do_PUT, do_DELETE). timeout: an idle
+    # keep-alive connection releases its thread after 2 minutes.
+    protocol_version = "HTTP/1.1"
+    timeout = 120
+
     def log_message(self, fmt, *args):
         # Every request at DEBUG; the map polls several endpoints a
         # second, so INFO stays quiet.
@@ -69,6 +78,9 @@ class Handler(StaticRoutes,
             if content_type.split(";")[0].strip() in _GZIP_TYPES:
                 self.send_header("Vary", "Accept-Encoding")
             self.send_header("Content-Length", str(len(body)))
+            if getattr(self, "close_connection", False):
+                # Tell the client too (see protocol_version).
+                self.send_header("Connection", "close")
             for key, value in (headers or {}).items():
                 self.send_header(key, value)
             self.end_headers()
@@ -104,6 +116,9 @@ class Handler(StaticRoutes,
                 urlparse(origin).netloc.lower()
                 != (self.headers.get("Host") or "").lower())
         if blocked:
+            # The body is never read: drop the connection, or its
+            # bytes would be parsed as the next request.
+            self.close_connection = True
             self.send_json({"error": "cross-site write refused"}, 403)
         return blocked
 
@@ -146,6 +161,7 @@ class Handler(StaticRoutes,
             if not isinstance(body, dict):
                 raise ValueError("body")
         except Exception:
+            self.close_connection = True   # body may be partly unread
             self.send_json({"error": "bad JSON body"}, 400)
             return
         self.dispatch(self.POST_ROUTES, self.POST_PREFIX_ROUTES,
@@ -164,6 +180,7 @@ class Handler(StaticRoutes,
             if not isinstance(body, dict):
                 raise ValueError("body")
         except Exception:
+            self.close_connection = True   # body may be partly unread
             self.send_json({"error": "bad JSON body"}, 400)
             return
         self.dispatch(self.PUT_ROUTES, self.PUT_PREFIX_ROUTES,
@@ -189,6 +206,10 @@ class Handler(StaticRoutes,
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         qs = parse_qs(parsed.query)
+        # DELETE bodies are never read; one would be parsed as the
+        # next request on this keep-alive connection.
+        if (self.headers.get("Content-Length") or "0").strip() != "0":
+            self.close_connection = True
         self.dispatch(self.DELETE_ROUTES, self.DELETE_PREFIX_ROUTES,
                       path, qs)
 

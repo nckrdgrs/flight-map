@@ -322,6 +322,50 @@ function expect(cond, msg) { if (!cond) throw new Error(msg); }
     expect(live.pb === 0 && live.live > 0, "after exit: " + JSON.stringify(live));
   });
 
+  await check("one filter click runs one applyFilters; typing is debounced", async () => {
+    const n = await page.evaluate(async () => {
+      const real = applyFilters;
+      let calls = 0;
+      window.applyFilters = () => { calls++; real(); };
+      try {
+        const box = $("fWatchlist");
+        box.click(); box.click();            // on, off: two runs
+        const clicks = calls;
+        calls = 0;
+        const t = $("fType");
+        for (const ch of "B738") { t.value += ch; t.dispatchEvent(new Event("input")); }
+        await new Promise(r => setTimeout(r, 400));
+        const typed = calls;
+        t.value = ""; t.dispatchEvent(new Event("input"));
+        await new Promise(r => setTimeout(r, 400));
+        return {clicks, typed};
+      } finally { window.applyFilters = real; }
+    });
+    expect(n.clicks === 2 && n.typed === 1, JSON.stringify(n));
+  });
+
+  await check("a hidden tab makes no requests; showing it refreshes", async () => {
+    await setView(40.7, -74, 9); await settle(1500);
+    const seen = [];
+    const onReq = r => { if (r.url().startsWith(BASE)) seen.push(r.url().slice(BASE.length)); };
+    const setHidden = h => page.evaluate(h => {
+      Object.defineProperty(document, "hidden", {configurable: true, get: () => h});
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, h);
+    await setHidden(true);
+    await settle(300);                       // let an in-flight poll land
+    page.on("request", onReq);
+    await settle(11000);                     // > aircraft (5 s) and stats (10 s)
+    const hidden = seen.splice(0);
+    await setHidden(false);
+    await settle(1500);
+    page.off("request", onReq);
+    expect(!hidden.length, "requests while hidden: " + hidden.join(", "));
+    expect(seen.some(u => u.startsWith("/api/aircraft?")), "no aircraft poll on show");
+    expect(seen.some(u => u.startsWith("/api/stats")), "missed stats poll not run on show");
+    return seen.length + " requests on show";
+  });
+
   await check("map image export downloads a PNG", async () => {
     const dl = page.waitForEvent("download", {timeout: 15000});
     await page.evaluate(() => { takeScreenshot(); });

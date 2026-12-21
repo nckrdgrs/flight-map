@@ -17,15 +17,22 @@ function safeUrl(u) {
     return (x.protocol === "http:" || x.protocol === "https:") ? x.href : "";
   } catch (e) { return ""; }
 }
-async function getJSON(url) {
+/* signal (optional): the caller's AbortSignal; aborting it cancels
+   the request and rethrows the AbortError as is. */
+async function getJSON(url, signal) {
   const ctl = (typeof AbortController !== "undefined")
     ? new AbortController() : null;
   const timer = ctl ? setTimeout(() => ctl.abort(), 20000) : null;
+  if (ctl && signal) {
+    if (signal.aborted) ctl.abort();
+    else signal.addEventListener("abort", () => ctl.abort(), {once: true});
+  }
   try {
     const r = await fetch(url, ctl ? {signal: ctl.signal} : undefined);
     if (!r.ok) throw new Error("HTTP " + r.status);
     return await r.json();
   } catch (e) {
+    if (signal && signal.aborted) throw e;
     // A bare "signal is aborted without reason" tells the user
     // nothing; name the actual cause (our own 20 s timeout).
     if (e && (e.name === "AbortError" ||
@@ -34,6 +41,25 @@ async function getJSON(url) {
     throw e;
   } finally { if (timer) clearTimeout(timer); }
 }
+/* ---------- background polling ----------
+   pollEvery(fn, ms): setInterval that skips its ticks while the tab
+   is hidden. A timer that skipped at least one tick runs once when
+   the tab is shown again, so the page is current without a burst
+   of every timer. (The aircraft poll is chained instead; see
+   data/poll.js.) */
+const pollers = [];
+function pollEvery(fn, ms) {
+  const p = {fn, missed: false};
+  pollers.push(p);
+  setInterval(() => {
+    if (document.hidden) { p.missed = true; return; }
+    fn();
+  }, ms);
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  for (const p of pollers) if (p.missed) { p.missed = false; p.fn(); }
+});
 function fmtNum(v, digits) {
   return (typeof v === "number" && isFinite(v)) ? v.toFixed(digits || 0) : "—";
 }

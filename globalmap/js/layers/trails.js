@@ -51,4 +51,4 @@ $("lTrailOpacity").addEventListener("input", () => {
   $("lTrailOpacityVal").textContent = $("lTrailOpacity").value + "%";
 });
 $("lTrailOpacity").addEventListener("change", refreshTrails);
-setInterval(refreshTrails, 15000);
+pollEvery(refreshTrails, 15000);
