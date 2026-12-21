@@ -5,6 +5,7 @@ import math
 import os
 import re
 import sys
+import threading
 import types
 
 # Bad .env values the helpers below replaced with a default. Logging
@@ -55,6 +56,28 @@ def _log_level(value):
 # errors), INFO (default: startup, refreshes, compaction),
 # WARNING (problems only) or ERROR.
 LOG_LEVEL = _log_level(os.environ.get("LOG_LEVEL"))
+
+
+def _log_levels(value):
+    """LOG_LEVELS 'logger=LEVEL,...' -> {logger: LEVEL}. Bad entries
+    are skipped and recorded in _PROBLEMS."""
+    out = {}
+    for entry in (value or "").split(","):
+        if not entry.strip():
+            continue
+        name, sep, level = (x.strip() for x in entry.partition("="))
+        if sep and name and level.upper() in (
+                "DEBUG", "INFO", "WARNING", "ERROR"):
+            out[name] = level.upper()
+        else:
+            _PROBLEMS.append("LOG_LEVELS entry %r ignored: expected"
+                             " logger=DEBUG|INFO|WARNING|ERROR" % entry)
+    return out
+
+
+# Per-logger overrides on top of LOG_LEVEL, e.g.
+# httpapi.core=INFO,net=INFO (see docs/env.md).
+LOG_LEVELS = _log_levels(os.environ.get("LOG_LEVELS"))
 
 LOCAL_URL = os.environ.get("LOCAL_AIRCRAFT_URL",
                            "http://ultrafeeder/data/aircraft.json")
@@ -326,12 +349,29 @@ VOLATILE_CARRY_S = _env_float("VOLATILE_CARRY_S", 60)
 
 # ---- logging (after every setting, so log_settings sees them all)
 def setup_logging():
-    """One stdout handler on the root logger, at LOG_LEVEL."""
+    """One stdout handler on the root logger, at LOG_LEVEL, plus the
+    LOG_LEVELS per-logger overrides."""
     logging.basicConfig(
         level=LOG_LEVEL, stream=sys.stdout, force=True,
         format="%(asctime)s %(levelname)-7s [%(threadName)s] "
                "%(name)s: %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S")
+    # The root handler has no level of its own, so an override
+    # works both ways: quieter or louder than LOG_LEVEL.
+    for name, level in LOG_LEVELS.items():
+        logging.getLogger(name).setLevel(level)
+    threading.excepthook = _thread_excepthook
+
+
+def _thread_excepthook(args):
+    """An uncaught exception in a thread goes through logging (with
+    the thread's name), not raw stderr. SystemExit stays silent,
+    as with the default hook."""
+    if issubclass(args.exc_type, SystemExit):
+        return
+    logging.getLogger("thread").error(
+        "thread %s died", getattr(args.thread, "name", "?"),
+        exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
 
 
 def log_settings():

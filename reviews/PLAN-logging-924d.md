@@ -3,7 +3,7 @@
 - **Tag:** logging-924d
 - **Review:** [CODE_REVIEW-logging-924d.md](CODE_REVIEW-logging-924d.md)
 - **Base commit:** 717c4f7
-- **Status:** In progress (Phases 1–2 done)
+- **Status:** In progress (Phases 1–3 done)
 
 **Test command used by every step:** `python -m pytest -q tests --deselect tests/test_e2e_smoke.py::E2ESmokeTest`, run from the repo root. CI runs the same command (`.github/workflows/tests.yml`).
 
@@ -183,7 +183,7 @@ The shared helper (S1) comes first, out of the usual order, because steps 1.5 an
 
 ## Phase 3: Follow the program at DEBUG
 
-- [ ] **3.1** (A3) Log each poll, each recorder cycle and each outbound request
+- [x] **3.1** (A3) Log each poll, each recorder cycle and each outbound request
   - **Where:** `globalmap/feeds.py` `poller()` and `adsbhub_stream()`; `globalmap/recorder.py` `recorder()`; `globalmap/net.py` `fetch_json()` and `fetch_text()`
   - **Change:**
     - **`poller`:** `accepted = merge.merge(records)` and `expired = merge.expire()` (both already return counts). After a success, log `logger.debug("%s poll ok: %d records, %d accepted, %d expired, %.0f ms", name, len(records), accepted, expired, (time.time() - started) * 1000)`. Keep the INFO recovery line.
@@ -199,7 +199,7 @@ The shared helper (S1) comes first, out of the usual order, because steps 1.5 an
     - Manual check: with `LOG_LEVEL=DEBUG`, `docker compose logs -f globalmap` shows a `[poll-local] feeds: local poll ok: …` line every second and a `[recorder] recorder: recorder cycle: …` line every 5 s.
   - **Effort:** M
 
-- [ ] **3.2** (A4) Log alert and detector decisions
+- [x] **3.2** (A4) Log alert and detector decisions
   - **Where:** `globalmap/alerts.py` `evaluate_alerts()`; `globalmap/stores.py` `_fire_event_alert()`; `globalmap/geofences.py` `_geofence_scan()`; `globalmap/analysis.py` `interesting_aircraft()`, `overhead_passes()`, `coverage_dead_sector_check()`; `globalmap/trail.py` `_adsblol_trace_points()`; `globalmap/photos.py` `PhotoCache.get()`
   - **Change:**
     - **`evaluate_alerts`:**
@@ -217,7 +217,7 @@ The shared helper (S1) comes first, out of the usual order, because steps 1.5 an
   - **Verify:** test command, especially `tests/test_alerts.py`, `test_geofences.py`, `test_analysis.py`, `test_trail.py`, `test_photos.py` and `test_plane_alert.py`. Manual check: with `LOG_LEVEL=DEBUG`, add a watchlist entry for a hex that's currently visible. An `alert fired … watchlist` INFO line appears, then cooldown DEBUG lines.
   - **Effort:** M
 
-- [ ] **3.3** (A5) Log startup, shutdown, loaded data and UI writes at INFO
+- [x] **3.3** (A5) Log startup, shutdown, loaded data and UI writes at INFO
   - **Where:** `globalmap/app.py` `main()` (before `for t in threads: t.start()`, and `_shutdown`); `globalmap/httpapi/core.py` `Handler.log_message()`; `globalmap/watchlists.py` `_load_watchlists()`; `globalmap/alerts.py` `_alert_tuning_state()`; `globalmap/analysis.py` `_interesting_tuning_state()`; `globalmap/airports.py` `AirportDB.load_cache()`; `globalmap/planealert.py` `PlaneAlertDB.load_cache()`
   - **Change:**
     - **`app.main`:** INFO `"starting %d threads: %s"` with `", ".join(t.name for t in threads)`. In `_shutdown`, INFO `"signal %d: shutting down"` before stopping the writer.
@@ -227,7 +227,7 @@ The shared helper (S1) comes first, out of the usual order, because steps 1.5 an
   - **Verify:** test command. Manual check: `docker compose restart globalmap && docker compose logs globalmap | head -200` shows the thread list and the load lines. Saving a watchlist in the UI gives one INFO `POST /api/watchlists … 200` line.
   - **Effort:** S
 
-- [ ] **3.4** (A6) Show tracebacks at DEBUG for background warnings, and log uncaught thread exceptions
+- [x] **3.4** (A6) Show tracebacks at DEBUG for background warnings, and log uncaught thread exceptions
   - **Where:** `globalmap/recorder.py` `recorder()` (every `logger.warning(... failed ...)`); `globalmap/planealert.py` `plane_alert_refresher()`; `globalmap/airports.py` `airports_refresher()`; `globalmap/hotcold.py` `_compact_hot_guarded()`; `globalmap/feeds.py` `adsbhub_stream()`; `globalmap/config.py` `setup_logging()`
   - **Change:**
     - Add `exc_info=logger.isEnabledFor(logging.DEBUG)` to each of those warning calls, as `httpapi/core.py` `do_GET` already does.
@@ -245,7 +245,7 @@ The shared helper (S1) comes first, out of the usual order, because steps 1.5 an
   - **Verify:** test command. One new test in `tests/test_logging.py` calls `config.setup_logging()`, starts a thread whose target raises `RuntimeError("x")`, joins it, and asserts an ERROR record from logger `thread` (`assertLogs("thread", "ERROR")`). Restore `threading.excepthook` and the root handlers in `tearDown`.
   - **Effort:** S
 
-- [ ] **3.5** (C1, approved 2026-12-21) Per-logger level overrides through `LOG_LEVELS`
+- [x] **3.5** (C1, approved 2026-12-21) Per-logger level overrides through `LOG_LEVELS`
   - **Where:** `globalmap/config.py` (next to `_log_level()` / `LOG_LEVEL`, and in `setup_logging()`); `docker-compose.yml` (globalmap `environment:`, under `LOG_LEVEL:`); `.env.example` (under `#LOG_LEVEL=INFO`); `docs/env.md` (new section after `### LOG_LEVEL`); `tests/test_config.py`; `tests/test_logging.py`
   - **Change:**
     - **Format:** a comma-separated list of `logger=LEVEL` pairs, for example `LOG_LEVELS=httpapi.core=INFO,net=INFO`. Empty or unset means no overrides.
@@ -318,3 +318,11 @@ The shared helper (S1) comes first, out of the usual order, because steps 1.5 an
   - Work is on branch `claude/charming-meitner-lk9vzg` (the session's required branch), not `cleanup/logging-924d`.
   - 2.2: `_extra_receivers` problems name the entry by number and sanitized name, never its text, because the URL may hold credentials. An invalid lat/lon keeps the entry (as before) and is reported as "no rings/coverage". Empty entries (trailing `;`) are not reported. The `tests/test_config.py` reload helper restores `vars(config)` afterwards, so later tests see the original settings.
   - 2.3: `mask_value` now returns a bool unchanged, because `INTERESTING_WEBHOOK` matches the secret-name pattern and printed `set (4 chars)`; test added in `tests/test_logutil.py`. `postgres_dsn` goes through `storage.postgres._scrub` before `mask_value`, so keyword-form DSNs are masked too (tested). The `stores.init_storage` line is now `"storage: layers starting (see settings above)"`.
+- 2026-12-21, at 01bc7f8: validation **Usable**. Since 717c4f7 only `reviews/` and Phases 1–2 changed; 3.1–3.5 all Valid (locations re-read). No new files in scope.
+- 2026-12-21: **Phase 3 done** (3.1–3.5). Tests: 572 passed, 3 skipped (before: 562 passed, 3 skipped); `tests/test_e2e_smoke.py` passed too. Manual docker checks for 3.1, 3.2, 3.3 and 3.5 still pending (owner). Notes:
+  - Work is on branch `claude/affectionate-sagan-hna0ds` (the session's required branch), not `cleanup/logging-924d`.
+  - 3.1: `fetch_json` and `fetch_text` share one `net._get()` helper that times and logs the request; only `fetch_json` sniffs gzip magic bytes, as before. The adsbhub DEBUG line counts lines since the previous report ("in the last N s"), not the connection total. `PollerLogTest` updated as planned; `NetLogTest` added (URL masked, header value never logged, failure re-raised).
+  - 3.2: `coverage_dead_sector_check` logs through `_dead_sector_done()` on each of its seven exits (count, fired, reason, now). `PhotoCache.get` also labels the "stale image", "no photo" (after revalidation) and "cache off" paths. `evaluate_alerts` reads `alert_cooldown_s(rule)` once per rule.
+  - 3.3: `load_cache` has one caller each (the `AirportDB` / `PlaneAlertDB` constructors), so the INFO lines are there; a missing or unusable cache logs `none usable (<reason>)`. Interesting tuning logs like alert tuning. `RequestLineLevelTest` added.
+  - 3.4: the recorder's stage warnings go through one `_warn()` helper (same message text). `_thread_excepthook` ignores `SystemExit`, as the default hook does; tests for both.
+  - 3.5: README and the compose comment above `LOG_LEVEL:` do not name `LOG_LEVELS` yet; that one-line mention is part of 4.1.

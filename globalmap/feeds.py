@@ -34,8 +34,11 @@ def poller(name, url, interval, headers=None):
         try:
             payload = net.fetch_json(url, headers=headers)
             records = list(merge.normalize(payload, name, started))
-            merge.merge(records)
-            merge.expire()
+            accepted = merge.merge(records)
+            expired = merge.expire()
+            logger.debug("%s poll ok: %d records, %d accepted, %d expired,"
+                         " %.0f ms", name, len(records), accepted,
+                         expired, (time.time() - started) * 1000)
             if last_error is not None:
                 logger.info("%s poll recovered (%d aircraft)",
                             name, len(records))
@@ -126,8 +129,12 @@ def adsbhub_stream():
             with socket.create_connection((config.ADSBHUB_HOST, config.ADSBHUB_PORT),
                                           timeout=30) as sock:
                 sock.settimeout(120)
+                logger.info("adsbhub connected to %s:%d",
+                            config.ADSBHUB_HOST, config.ADSBHUB_PORT)
                 backoff = 5
                 count = 0
+                last_report = time.time()
+                reported = 0
                 buf = b""
                 with airspace.lock:
                     prev = airspace.source_status.get("adsbhub") or {}
@@ -151,6 +158,11 @@ def adsbhub_stream():
                                           "adsbhub", time.time())
                             count += 1
                     merge.expire()
+                    if time.time() - last_report >= 60:
+                        logger.debug("adsbhub: %d lines parsed in the last"
+                                     " %.0f s", count - reported,
+                                     time.time() - last_report)
+                        last_report, reported = time.time(), count
                     with airspace.lock:
                         airspace.source_status["adsbhub"] = {
                             "ok": True, "count": count, "error": None,
@@ -164,7 +176,8 @@ def adsbhub_stream():
                     "error": "%s (account + IP whitelist required)" % exc,
                     "at": time.time(),
                     "last_ok_at": prev.get("last_ok_at")}
-            logger.warning("adsbhub stream failed: %s; retry in %ds"
-                           % (exc, backoff))
+            logger.warning("adsbhub stream failed: %s; retry in %ds",
+                           exc, backoff,
+                           exc_info=logger.isEnabledFor(logging.DEBUG))
             time.sleep(backoff)
             backoff = min(300, backoff * 2)

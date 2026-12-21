@@ -27,6 +27,13 @@ logger = logging.getLogger(__name__)
 _coverage_alert_last = 0.0
 
 
+def _dead_sector_done(status, now):
+    logger.debug("dead-sector check: %d regressed sector(s), fired %s,"
+                 " reason %r (now=%.0f)", len(status["dead_sectors"]),
+                 status["fired"], status["reason"], now)
+    return status
+
+
 def coverage_dead_sector_check(now=None, force=False):
     """Opt-in dead-sector webhook check (item 13).
 
@@ -47,20 +54,20 @@ def coverage_dead_sector_check(now=None, force=False):
               "dead_sectors": [], "fired": False, "reason": ""}
     if not config.COVERAGE_DEAD_SECTOR_ALERT_ENABLE:
         status["reason"] = "COVERAGE_DEAD_SECTOR_ALERT_ENABLE=false"
-        return status
+        return _dead_sector_done(status, now)
     if historydb.history is None or not historydb.history.enabled:
         status["reason"] = "history disabled"
-        return status
+        return _dead_sector_done(status, now)
     if config.RECEIVER_LAT is None or config.RECEIVER_LON is None:
         status["reason"] = "receiver position not set"
-        return status
+        return _dead_sector_done(status, now)
     cooldown = alerts.alert_cooldown_s("coverage", explicit_only=True)
     if cooldown is None:
         cooldown = config.COVERAGE_DEAD_SECTOR_COOLDOWN_S
     if not force and cooldown \
             and now - _coverage_alert_last < cooldown:
         status["reason"] = "cooldown"
-        return status
+        return _dead_sector_done(status, now)
     data = historydb.history.coverage(config.RECEIVER_LAT, config.RECEIVER_LON,
                             source="local",
                             days=config.COVERAGE_DEAD_SECTOR_DAYS,
@@ -72,7 +79,7 @@ def coverage_dead_sector_check(now=None, force=False):
     status["previous_points"] = (data["previous"] or {}).get("points")
     if not dead:
         status["reason"] = "no regressed sectors"
-        return status
+        return _dead_sector_done(status, now)
     bearings = ", ".join("%.0f° (%.0f→%.0f nm)" % (
         d["bearing_deg"], d["prev_max_nm"], d["max_nm"])
         for d in dead[:8])
@@ -84,10 +91,10 @@ def coverage_dead_sector_check(now=None, force=False):
         "lat": config.RECEIVER_LAT, "lon": config.RECEIVER_LON})
     if alert is None:
         status["reason"] = "suppressed by alert tuning/mute"
-        return status
+        return _dead_sector_done(status, now)
     _coverage_alert_last = now
     status["fired"] = True
-    return status
+    return _dead_sector_done(status, now)
 
 
 # ---------------------------------------------------------------- analysis
@@ -191,10 +198,13 @@ def _interesting_tuning_state():
                         _interesting_tuning = \
                             validate_interesting_tuning(json.load(fh))
                     _interesting_tuning_error = ""
+                    logger.info("interesting tuning: loaded %s",
+                                config.INTERESTING_TUNING_FILE)
                 except FileNotFoundError:
                     _interesting_tuning = \
                         _default_interesting_tuning()
                     _interesting_tuning_error = ""
+                    logger.info("interesting tuning: no file, defaults")
                 except Exception as exc:
                     _interesting_tuning = \
                         _default_interesting_tuning()
@@ -445,6 +455,8 @@ def interesting_aircraft(now=None):
         item.pop("_detail_by_kind", None)
     items.sort(key=lambda i: (-i["score"], -len(i["kinds"]),
                               i["hex"]))
+    logger.debug("interesting: %d aircraft found (now=%.0f)",
+                 len(items), now)
     return {"items": items[:500], "total": len(items),
             "truncated": len(items) > 500,
             "settings": dict(cfg, repeat_suppression_s=
@@ -520,6 +532,7 @@ def overhead_passes(now=None):
                     "lat": rec["lat"], "lon": rec["lon"]})
                 if fired is not None:
                     _interesting_last[key] = now
+    logger.debug("overhead passes: %d predicted (now=%.0f)", len(out), now)
     return {"passes": sorted(out, key=lambda e: e["eta_s"])}
 
 

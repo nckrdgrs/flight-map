@@ -138,6 +138,13 @@ def _load_watchlists():
                            "fixed or removed: %s: %s",
                            config.WATCHLIST_FILE, type(exc).__name__, exc)
         _watchlists = state or _default_watchlist_state()
+        if state is not None:
+            logger.info("watchlists: %d lists, %d entries from %s",
+                        len(state["lists"]),
+                        sum(len(lst["entries"]) for lst in state["lists"]),
+                        config.WATCHLIST_FILE)
+        elif not _watchlist_load_failed:
+            logger.info("watchlists: no file, defaults")
     return _watchlists
 
 

@@ -18,6 +18,12 @@ import analysis
 logger = logging.getLogger(__name__)
 
 
+def _warn(what, exc):
+    """WARNING for a failed stage; the traceback too at DEBUG."""
+    logger.warning("%s failed: %s", what, exc,
+                   exc_info=logger.isEnabledFor(logging.DEBUG))
+
+
 def recorder():
     last_prune = 0
     last_sample = 0
@@ -40,11 +46,12 @@ def recorder():
             stores._storage_enqueue(recs)
             geofences._geofence_scan(recs, time.time())
         except Exception as exc:
-            logger.warning("storage stage failed: %s" % exc)
+            _warn("storage stage", exc)
         # NOTE: no early continue when SQLite history is disabled:
         # cold compaction and the Postgres backup below must still
         # run (they were silently disabled by HISTORY_ENABLE=false).
         hist_on = historydb.history is not None and historydb.history.enabled
+        events = []
         # Each stage isolated, timestamps set on attempt: one
         # failing stage must not starve the others or retry a full
         # scan/copy every 5 s.
@@ -74,51 +81,58 @@ def recorder():
                     stores._fire_event_alert(ev)
                 if len(events) > 20:
                     logger.warning("visitor alerts capped: %d events, "
-                                   "20 sent" % len(events))
+                                   "20 sent", len(events))
         except hotcold._SkipStage:
             pass
         except Exception as exc:
-            logger.warning("history record failed: %s" % exc)
+            _warn("history record", exc)
+        logger.debug("recorder cycle: %d aircraft, history %s, %d events",
+                     len(recs), "on" if hist_on else "off", len(events))
         now = time.time()
         if hist_on and now - last_sample >= 60:
             last_sample = now
             try:
+                logger.debug("stage: coverage/rhythm rollup")
                 # Keep the coverage sector rollup fresh (and a
                 # legacy backfill progressing) without a browser
                 # open; bounded per minute, resumable by watermark.
                 historydb.history.build_coverage_rollup(max_rows=100000)
                 historydb.history.build_rhythm_rollup(max_hours=48)
             except Exception as exc:
-                logger.warning("coverage rollup failed: %s" % exc)
+                _warn("coverage rollup", exc)
             try:
+                logger.debug("stage: history sample")
                 st = feedhealth.stats()
                 historydb.history.sample(status, st["messages_rate"],
                                st["local_count"], st["tracked"],
                                st["max_range_nm"], now=now)
             except Exception as exc:
-                logger.warning("history sample failed: %s" % exc)
+                _warn("history sample", exc)
         if (config.INTERESTING_WEBHOOK or config.PASS_ALERT_ENABLE) \
                 and now - last_scan >= 60:
             # Webhook detection must run without a browser open;
             # these were previously only reached via the UI polls.
             last_scan = now
             try:
+                logger.debug("stage: alert scan")
                 if config.INTERESTING_WEBHOOK:
                     analysis.interesting_aircraft(now=now)
                 if config.PASS_ALERT_ENABLE:
                     analysis.overhead_passes(now=now)
             except Exception as exc:
-                logger.warning("alert scan failed: %s" % exc)
+                _warn("alert scan", exc)
         if config.COVERAGE_DEAD_SECTOR_ALERT_ENABLE \
                 and now - last_coverage_check \
                 >= config.COVERAGE_CHECK_INTERVAL_H * 3600:
             last_coverage_check = now
             try:
+                logger.debug("stage: dead-sector check")
                 analysis.coverage_dead_sector_check(now=now)
             except Exception as exc:
-                logger.warning("coverage dead-sector check failed: %s" % exc)
+                _warn("coverage dead-sector check", exc)
         if now - last_prune > 3600:
             last_prune = now
+            logger.debug("stage: compact/prune")
             # Own thread: compaction exports whole partitions and
             # must not stall recording/ILP enqueue for its duration.
             threading.Thread(target=hotcold._compact_hot_guarded,
@@ -127,17 +141,20 @@ def recorder():
             try:
                 if hist_on:
                     historydb.history.compact(now=now)
-                    historydb.history.prune(now=now)
+                    logger.debug("pruned %d rows",
+                                 historydb.history.prune(now=now))
             except Exception as exc:
-                logger.warning("history compact/prune failed: %s" % exc)
+                _warn("history compact/prune", exc)
         if config.HISTORY_BACKUP_ENABLE and \
                 now - last_backup >= config.HISTORY_BACKUP_INTERVAL_H * 3600:
             last_backup = now
+            logger.debug("stage: backup")
             try:
                 if hist_on:
-                    historydb.history.backup(now=now)
+                    logger.info("history backup: %s",
+                                historydb.history.backup(now=now))
             except Exception as exc:
-                logger.warning("history backup failed: %s" % exc)
+                _warn("history backup", exc)
             # Separate try: a SQLite backup failure must not skip
             # the Postgres dump for a whole interval.
             if stores.pg_store is not None:
@@ -153,4 +170,4 @@ def recorder():
                     if result.get("ok"):
                         hotcold._rotate_pg_backups()
                 except Exception as exc:
-                    logger.warning("postgres backup failed: %s" % exc)
+                    _warn("postgres backup", exc)

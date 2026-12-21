@@ -285,14 +285,20 @@ def _fire_event_alert(ev, test=False, sync=False):
     category = alerts.alert_rule_category(ev.get("kind"))
     if not test:
         if not alerts.alert_rule_enabled(category):
+            logger.debug("event alert %s/%s: rule disabled",
+                         ev.get("hex"), ev.get("kind"))
             return None
         if alerts.alert_muted(ev.get("hex"), ev.get("kind"), now=now):
+            logger.debug("event alert %s/%s: muted",
+                         ev.get("hex"), ev.get("kind"))
             return None
         cooldown = alerts.alert_cooldown_s(category, explicit_only=True)
         if cooldown:
             key = (str(ev.get("hex") or "").lower(), category)
             with airspace.lock:
                 if now - alerts._event_alert_last.get(key, -1e18) < cooldown:
+                    logger.debug("event alert %s/%s: cooldown",
+                                 ev.get("hex"), ev.get("kind"))
                     return None
                 alerts._event_alert_last[key] = now
     alert = {"ts": now, "hex": ev["hex"],
@@ -303,6 +309,8 @@ def _fire_event_alert(ev, test=False, sync=False):
         alert["test"] = True
     with airspace.lock:
         alerts.recent_alerts.appendleft(alert)
+    logger.info("event alert %s/%s: %s%s", alert["hex"], alert["rule"],
+                alert["message"], " (test)" if test else "")
     if pg_store is not None and not ev.get("_event_persisted"):
         # Geofence/visitor callers already stored the event;
         # inserting again here would double-count geofence

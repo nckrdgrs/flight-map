@@ -146,11 +146,14 @@ def main():
         threads.append(threading.Thread(
             target=feeds.poller, args=(name, url, interval, headers),
             name="poll-%s" % name, daemon=True))
+    logger.info("starting %d threads: %s", len(threads),
+                ", ".join(t.name for t in threads))
     for t in threads:
         t.start()
     import signal as _signal
 
     def _shutdown(signum, frame):
+        logger.info("signal %d: shutting down", signum)
         if stores.quest_writer is not None:
             stores.quest_writer.stop()
         raise SystemExit(0)

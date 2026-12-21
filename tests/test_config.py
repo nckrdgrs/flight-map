@@ -105,5 +105,34 @@ class EnvProblemsTest(unittest.TestCase):
         self.assertNotIn("pw", text)  # URLs never appear
 
 
+class LogLevelsParseTest(unittest.TestCase):
+    """LOG_LEVELS 'logger=LEVEL,...' parsing; bad entries go to
+    _PROBLEMS."""
+
+    def setUp(self):
+        self._problems = list(config._PROBLEMS)
+
+    def tearDown(self):
+        config._PROBLEMS[:] = self._problems
+
+    def test_valid(self):
+        self.assertEqual(config._log_levels(" httpapi.core=info , net=WARNING "),
+                         {"httpapi.core": "INFO", "net": "WARNING"})
+
+    def test_bad_entries(self):
+        self.assertEqual(config._log_levels("bad,feeds=LOUD,=DEBUG"), {})
+        self.assertEqual(len(config._PROBLEMS) - len(self._problems), 3)
+        self.assertIn("LOG_LEVELS entry 'feeds=LOUD' ignored",
+                      config._PROBLEMS[-2])
+
+    def test_unset(self):
+        self.assertEqual(config._log_levels(None), {})
+        self.assertEqual(config._PROBLEMS, self._problems)
+
+    def test_from_env(self):
+        _, cfg = _reload_config({"LOG_LEVELS": "storage=WARNING"})
+        self.assertEqual(cfg["LOG_LEVELS"], {"storage": "WARNING"})
+
+
 if __name__ == "__main__":
     unittest.main()

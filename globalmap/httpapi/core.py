@@ -59,10 +59,12 @@ class Handler(StaticRoutes,
     timeout = 120
 
     def log_message(self, fmt, *args):
-        # Every request at DEBUG; the map polls several endpoints a
-        # second, so INFO stays quiet.
-        if logger.isEnabledFor(logging.DEBUG):
-            logger.debug("%s %s", self.address_string(), fmt % args)
+        # Reads at DEBUG (the map polls several endpoints a second);
+        # writes from the UI (POST/PUT/DELETE) at INFO.
+        level = logging.DEBUG if self.command in ("GET", "HEAD") \
+            else logging.INFO
+        if logger.isEnabledFor(level):
+            logger.log(level, "%s %s", self.address_string(), fmt % args)
 
     def send_body(self, body, content_type, code=200, headers=None):
         if isinstance(body, str):
