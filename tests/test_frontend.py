@@ -623,10 +623,12 @@ const mute = hex => queueAlertTuning(async () => {
         self.assertGreaterEqual(wire.count("queueAlertTuning(async"), 2)
         self.assertIn("renderAlertTuning(data, {force: true})", wire)
         # mute-remove matches by value inside the queue, not index
-        render = extract_function("renderAlertTuning")
-        self.assertIn("queueAlertTuning(async", render)
-        self.assertIn("doc.mutes.findIndex", render)
-        self.assertNotIn("doc.mutes.splice(i, 1)", render)
+        # (renderAlertTuning -> renderAlertMutes -> muteRow)
+        self.assertIn("muteRow(m)", extract_function("renderAlertMutes"))
+        row = extract_function("muteRow")
+        self.assertIn("queueAlertTuning(async", row)
+        self.assertIn("doc.mutes.findIndex", row)
+        self.assertNotIn("doc.mutes.splice(i, 1)", row)
 
     def test_render_preserves_dirty_edits(self):  # 22
         render = extract_function("renderAlertTuning")
@@ -873,7 +875,9 @@ let followHex = "abc", selectedHex = null;
 let entries = new Map();
 """ + extract_function("normLon") + "\n" \
             + extract_function("destinationPoint") + "\n" \
-            + extract_function("drawPrediction") + r"""
+            + "\n".join(extract_function(n) for n in (
+                "drawPrediction", "conePoints", "drawConeShape",
+                "drawConeTicks")) + r"""
 function assert(cond, msg) { if (!cond) throw new Error(msg); }
 function run(lat, lon, track, gs, z) {
   zoom = z; centre = {lat: lat, lon: ((lon + 540) % 360) - 180};

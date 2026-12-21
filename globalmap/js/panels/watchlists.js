@@ -2,9 +2,7 @@
 /* global $, api, applyFilters, detailHex, entries, getJSON,
    historyOffNote, listItem, mutedNote, paintStar, refreshIcons,
    savedWatchlistFilter:writable */
-/* exported watchState, watchKeys, parseWatchData, defaultWatchlist,
-   watchlistSeq, watchApi, renderWatchlistFilterOptions,
-   renderWatchlistList, refreshWatchlist, addWatchlist, createWatchlist */
+/* exported watchState, watchlistSeq */
 
 /* ----- named watchlists: data, API and the Watchlists section ----- */
 /* watchState: {lists: [{id,name,enabled,entries:Set}], defaultId,
@@ -14,6 +12,9 @@
    airframe (by hex; removal clears hex/reg/callsign matches)
    in specific lists. */
 let watchState = null;
+let watchlistSeq = 0;
+
+(() => {
 function watchKeys(ac) {
   const keys = [ac.hex, ac.r, String(ac.flight || "").trim()]
     .filter(v => typeof v === "string" && v.trim())
@@ -60,7 +61,6 @@ function defaultWatchlist() {
   return watchState.lists.find(l => l.id === watchState.defaultId)
     || watchState.lists[0] || null;
 }
-let watchlistSeq = 0;
 async function watchApi(method, url, body) {
   /* Claim the seq at issue time, not on response: two quick
      mutations whose responses arrive out of order used to apply
@@ -135,134 +135,145 @@ function renderWatchlistList() {
     box.appendChild(listItem("watchlists unavailable", null, "muted"));
     return;
   }
-  const renderEntries = (entries, listId) => {
-    const ul = document.createElement("ul");
-    ul.className = "list scroll-box watch-entries";
-    if (!entries.length)
-      ul.appendChild(listItem("empty — add a hex, registration or callsign",
-                              null, "muted"));
-    for (const entry of entries) {
-      const li = document.createElement("li");
-      li.className = "watch-row";
-      const span = document.createElement("span");
-      span.textContent = String(entry);
-      li.appendChild(span);
-      if (listId) {
-        const btn = document.createElement("button");
-        btn.type = "button"; btn.textContent = "✕";
-        btn.title = "Remove " + entry;
-        btn.addEventListener("click", async () => {
-          btn.disabled = true;
-          try {
-            await watchApi("DELETE", "/api/watchlists/" +
-              encodeURIComponent(listId) + "/entries?entry=" +
-              encodeURIComponent(entry));
-          } catch (e) {
-            btn.disabled = false;
-            $("watchMsg").textContent = "delete failed: " + e.message;
-          }
-        });
-        li.appendChild(btn);
-      }
-      ul.appendChild(li);
+  for (const lst of watchState.lists) box.appendChild(watchListBlock(lst));
+  if (watchState.env.size) box.appendChild(envListBlock());
+}
+/* One list's entries; listId null for the read-only env list (no
+   remove buttons). */
+function watchEntryList(items, listId) {
+  const ul = document.createElement("ul");
+  ul.className = "list scroll-box watch-entries";
+  if (!items.length)
+    ul.appendChild(listItem("empty — add a hex, registration or callsign",
+                            null, "muted"));
+  for (const entry of items) {
+    const li = document.createElement("li");
+    li.className = "watch-row";
+    const span = document.createElement("span");
+    span.textContent = String(entry);
+    li.appendChild(span);
+    if (listId) li.appendChild(removeEntryButton(listId, entry));
+    ul.appendChild(li);
+  }
+  return ul;
+}
+function removeEntryButton(listId, entry) {
+  const btn = document.createElement("button");
+  btn.type = "button"; btn.textContent = "✕";
+  btn.title = "Remove " + entry;
+  btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    try {
+      await watchApi("DELETE", "/api/watchlists/" +
+        encodeURIComponent(listId) + "/entries?entry=" +
+        encodeURIComponent(entry));
+    } catch (e) {
+      btn.disabled = false;
+      $("watchMsg").textContent = "delete failed: " + e.message;
     }
-    return ul;
+  });
+  return btn;
+}
+/* A named list: enabled box, name, size, actions, then its entries. */
+function watchListBlock(lst) {
+  const block = document.createElement("div");
+  block.className = "watch-list-block";
+  const head = document.createElement("div");
+  head.className = "watch-list-head";
+  const lab = document.createElement("label");
+  lab.className = "inline";
+  const cb = document.createElement("input");
+  cb.type = "checkbox"; cb.checked = lst.enabled;
+  cb.title = "Enabled lists drive rings, filter and alerts";
+  cb.addEventListener("change", async () => {
+    cb.disabled = true;
+    try {
+      await watchApi("POST", "/api/watchlists/" +
+        encodeURIComponent(lst.id), {enabled: cb.checked});
+    } catch (e) {
+      cb.disabled = false; cb.checked = lst.enabled;
+      $("watchMsg").textContent = "update failed: " + e.message;
+    }
+  });
+  lab.appendChild(cb);
+  const name = document.createElement("b");
+  name.textContent = " " + lst.name;
+  lab.appendChild(name);
+  head.appendChild(lab);
+  const meta = document.createElement("span");
+  meta.className = "muted";
+  meta.textContent = lst.entries.size + " entries" +
+    (lst.id === watchState.defaultId ? " · default" : "") +
+    (lst.enabled ? "" : " · disabled");
+  head.appendChild(meta);
+  head.appendChild(watchListActions(lst));
+  block.appendChild(head);
+  block.appendChild(watchEntryList([...lst.entries].sort(), lst.id));
+  return block;
+}
+/* Default (when it is not already), Rename and Delete. */
+function watchListActions(lst) {
+  const actions = document.createElement("span");
+  actions.className = "watch-list-actions";
+  const mkBtn = (text, title, fn) => {
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = text; b.title = title;
+    b.addEventListener("click", fn);
+    actions.appendChild(b);
+    return b;
   };
-  for (const lst of watchState.lists) {
-    const block = document.createElement("div");
-    block.className = "watch-list-block";
-    const head = document.createElement("div");
-    head.className = "watch-list-head";
-    const lab = document.createElement("label");
-    lab.className = "inline";
-    const cb = document.createElement("input");
-    cb.type = "checkbox"; cb.checked = lst.enabled;
-    cb.title = "Enabled lists drive rings, filter and alerts";
-    cb.addEventListener("change", async () => {
-      cb.disabled = true;
+  if (lst.id !== watchState.defaultId)
+    mkBtn("Default", "Make " + lst.name +
+          " the default list (star button target)", async () => {
       try {
         await watchApi("POST", "/api/watchlists/" +
-          encodeURIComponent(lst.id), {enabled: cb.checked});
+          encodeURIComponent(lst.id), {default: true});
       } catch (e) {
-        cb.disabled = false; cb.checked = lst.enabled;
         $("watchMsg").textContent = "update failed: " + e.message;
       }
     });
-    lab.appendChild(cb);
-    const name = document.createElement("b");
-    name.textContent = " " + lst.name;
-    lab.appendChild(name);
-    head.appendChild(lab);
-    const meta = document.createElement("span");
-    meta.className = "muted";
-    meta.textContent = lst.entries.size + " entries" +
-      (lst.id === watchState.defaultId ? " · default" : "") +
-      (lst.enabled ? "" : " · disabled");
-    head.appendChild(meta);
-    const actions = document.createElement("span");
-    actions.className = "watch-list-actions";
-    const mkBtn = (text, title, fn) => {
-      const b = document.createElement("button");
-      b.type = "button"; b.textContent = text; b.title = title;
-      b.addEventListener("click", fn);
-      actions.appendChild(b);
-      return b;
-    };
-    if (lst.id !== watchState.defaultId)
-      mkBtn("Default", "Make " + lst.name +
-            " the default list (star button target)", async () => {
-        try {
-          await watchApi("POST", "/api/watchlists/" +
-            encodeURIComponent(lst.id), {default: true});
-        } catch (e) {
-          $("watchMsg").textContent = "update failed: " + e.message;
-        }
-      });
-    mkBtn("Rename", "Rename " + lst.name, async () => {
-      const name2 = window.prompt("Rename watchlist", lst.name);
-      if (name2 === null || !name2.trim() || name2.trim() === lst.name)
-        return;
-      try {
-        await watchApi("POST", "/api/watchlists/" +
-          encodeURIComponent(lst.id), {name: name2.trim()});
-        $("watchMsg").textContent = "";
-      } catch (e) {
-        $("watchMsg").textContent = "rename failed: " + e.message;
-      }
-    });
-    mkBtn("Delete", "Delete " + lst.name, async () => {
-      if (!window.confirm("Delete watchlist " + lst.name + " (" +
-          lst.entries.size + " entries)?")) return;
-      try {
-        await watchApi("DELETE", "/api/watchlists/" +
-          encodeURIComponent(lst.id));
-        $("watchMsg").textContent = "";
-      } catch (e) {
-        $("watchMsg").textContent = "delete failed: " + e.message;
-      }
-    });
-    head.appendChild(actions);
-    block.appendChild(head);
-    block.appendChild(renderEntries([...lst.entries].sort(), lst.id));
-    box.appendChild(block);
-  }
-  if (watchState.env.size) {
-    const block = document.createElement("div");
-    block.className = "watch-list-block";
-    const head = document.createElement("div");
-    head.className = "watch-list-head";
-    const b = document.createElement("b");
-    b.textContent = "Server env";
-    head.appendChild(b);
-    const meta = document.createElement("span");
-    meta.className = "muted";
-    meta.textContent = watchState.env.size +
-      " entries · read-only (ALERT_WATCHLIST)";
-    head.appendChild(meta);
-    block.appendChild(head);
-    block.appendChild(renderEntries([...watchState.env].sort(), null));
-    box.appendChild(block);
-  }
+  mkBtn("Rename", "Rename " + lst.name, async () => {
+    const name2 = window.prompt("Rename watchlist", lst.name);
+    if (name2 === null || !name2.trim() || name2.trim() === lst.name)
+      return;
+    try {
+      await watchApi("POST", "/api/watchlists/" +
+        encodeURIComponent(lst.id), {name: name2.trim()});
+      $("watchMsg").textContent = "";
+    } catch (e) {
+      $("watchMsg").textContent = "rename failed: " + e.message;
+    }
+  });
+  mkBtn("Delete", "Delete " + lst.name, async () => {
+    if (!window.confirm("Delete watchlist " + lst.name + " (" +
+        lst.entries.size + " entries)?")) return;
+    try {
+      await watchApi("DELETE", "/api/watchlists/" +
+        encodeURIComponent(lst.id));
+      $("watchMsg").textContent = "";
+    } catch (e) {
+      $("watchMsg").textContent = "delete failed: " + e.message;
+    }
+  });
+  return actions;
+}
+/* The server's ALERT_WATCHLIST: read-only. */
+function envListBlock() {
+  const block = document.createElement("div");
+  block.className = "watch-list-block";
+  const head = document.createElement("div");
+  head.className = "watch-list-head";
+  const b = document.createElement("b");
+  b.textContent = "Server env";
+  head.appendChild(b);
+  const meta = document.createElement("span");
+  meta.className = "muted";
+  meta.textContent = watchState.env.size +
+    " entries · read-only (ALERT_WATCHLIST)";
+  head.appendChild(meta);
+  block.appendChild(head);
+  block.appendChild(watchEntryList([...watchState.env].sort(), null));
+  return block;
 }
 
 async function refreshWatchlist() {
@@ -303,3 +314,10 @@ async function createWatchlist() {
     $("watchMsg").textContent = "create failed: " + e.message;
   }
 }
+
+Object.assign(globalThis, {
+  watchKeys, parseWatchData, defaultWatchlist, watchApi,
+  renderWatchlistFilterOptions, renderWatchlistList, refreshWatchlist,
+  addWatchlist, createWatchlist,
+});
+})();

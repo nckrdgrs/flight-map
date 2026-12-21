@@ -58,6 +58,13 @@ function drawPrediction() {
   if (typeof ac.gs !== "number" || ac.gs <= 0 || typeof ac.track !== "number" ||
       typeof ac.lat !== "number" || typeof ac.lon !== "number") return;
   const origin = e.marker.getLatLng();
+  const pts = conePoints(ac, origin);
+  drawConeShape(origin, pts);
+  drawConeTicks(origin, pts);
+}
+/* The cone at +1, +5 and +10 min: for each horizon its edge points
+   l/r and the centreline crossing c. */
+function conePoints(ac, origin) {
   /* Unwrap longitudes against the origin so a cone crossing the
      antimeridian draws the short way (destinationPoint normalizes
      to [-180,180), which would stretch the polygon/ticks across
@@ -75,7 +82,6 @@ function drawPrediction() {
      conePx*(1-cos(16deg)) px, e.g. ~39 px on a 1000 px cone; the
      +10 glyph crossed its tick once the cone passed ~440 px). */
   const pts = [1, 5, 10].map(min => ({min: min}));
-  const left = [], right = [];
   for (const pt of pts) {
     const dist = ac.gs * pt.min / 60, half = 4 + pt.min * 1.2;   // degrees
     pt.l = unwrap(destinationPoint(origin.lat, origin.lng,
@@ -84,8 +90,11 @@ function drawPrediction() {
                                    ac.track + half, dist));
     pt.c = unwrap(destinationPoint(origin.lat, origin.lng, ac.track,
                                    dist * Math.cos(half * Math.PI / 180)));
-    left.push(pt.l); right.push(pt.r);
   }
+  return pts;
+}
+function drawConeShape(origin, pts) {
+  const left = pts.map(pt => pt.l), right = pts.map(pt => pt.r);
   L.polygon([[origin.lat, origin.lng]].concat(left, right.slice().reverse()), {
     color: COLORS.orange, weight: 1, opacity: 0.7,
     fillColor: COLORS.orange, fillOpacity: 0.12, interactive: false
@@ -93,6 +102,9 @@ function drawPrediction() {
   L.polyline([[origin.lat, origin.lng]].concat(pts.map(x => x.c)), {
     color: COLORS.orange, weight: 2, dashArray: "5 5", interactive: false
   }).addTo(predictionLayer);
+}
+/* One tick per horizon, and its time as text on the cone. */
+function drawConeTicks(origin, pts) {
   /* Horizon times are text on the cone itself (rotated along its
      centreline), not boxed labels, anchored at the tick crossing
      c and shifted 40 px along the centreline clear of the tick --
