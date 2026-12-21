@@ -1,4 +1,6 @@
 "use strict";
+/* exported checkboxValue, controlValue, validView, validIconScale,
+   validWheelZoomPx, SOURCE_NAME_RE, sourcesFromSrcOff */
 
 /* Validation for saved state, saved views and share links. All three
    are untrusted (an older version, a hand edit, a crafted link), so

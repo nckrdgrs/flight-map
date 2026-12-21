@@ -1,4 +1,5 @@
 "use strict";
+/* exported EMERGENCY, isMilitary, isEmergency */
 
 /* Aircraft flags shared by the map and the pure logic files: the
    emergency squawks, military (dbFlags bit 0) and emergency checks. */

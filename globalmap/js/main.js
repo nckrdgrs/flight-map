@@ -1,5 +1,27 @@
 "use strict";
+/* global $, AIRPORT_TYPE_BOXES, aircraftCanvas, airportCanvas,
+   airportsSeq:writable, animate, applyReceiversFromConfig,
+   cancelDrawing, cartoApiKey:writable, classBoxes, clearAirports,
+   config, corridorItems, corridorRenderer, drawLayer, drawPrediction,
+   drawReceiver, drawTerminator, ensureSourceBox, esc, featureOn,
+   fenceMode, geofenceLayer, getJSON, loadIcons, map, metarLayer,
+   openAircraftDetail, openPlaybackDetail, parseUrlState, playback,
+   playbackStep, receiver:writable, receiversList, refreshAircraft,
+   refreshAirports, refreshAlertTuning, refreshAlerts, refreshAnalysis,
+   refreshCorridors, refreshEvents, refreshFeedHealth, refreshGeofences,
+   refreshIcons, refreshMarkerSets, refreshMetar,
+   refreshPlaneAlertStatus, refreshReceiverSection,
+   refreshSelectedTrail, refreshStats, refreshStorage, refreshTrails,
+   refreshWatchlist, restoreState, savedView, schedule, sectionOpen,
+   selectedTrailRenderer, setBasemap, settings, setupAircraftPoll,
+   setupAirports, setupControls, setupFilters, setupFollow, setupMap,
+   setupMetar, setupPalette, setupPanes, setupPlayback, setupProfile,
+   setupRearrange, setupReceiverLayer, setupScheduler, setupSearch,
+   setupSelectedTrail, setupTerminator, setupTrails,
+   suppressMove:writable, syncPanelToggle, trailRenderer,
+   updateFilterBadge, updateNearest, wireNewSections */
 
+(() => {
 /* ---------- init ---------- */
 function applyFeatures() {
   const airportsOn = featureOn("airports");
@@ -248,3 +270,4 @@ setupSchedules();
 restoreState();
 parseUrlState();
 init();
+})();

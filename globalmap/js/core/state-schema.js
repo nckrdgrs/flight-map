@@ -1,5 +1,13 @@
 "use strict";
+/* global $, AIRPORT_TYPE_BOXES, AIRPORT_TYPE_LABELS, BASEMAPS,
+   applyClassState, applyWheelZoomPx, checkboxValue, classOff,
+   controlValue, map, numOrNull, onlyFlags, paOff,
+   renderWatchlistFilterOptions, savedSourceState, savedView:writable,
+   savedWatchlistFilter:writable, selectedAirportTypes, setBasemap,
+   settings, sourceBoxes, sourcesFromSrcOff, suppressMove:writable,
+   validIconScale, validView */
 
+(() => {
 /* ---------- one schema for saved state, saved views and share links ----------
    Every map setting is declared once, here. saveState/restoreState
    (core/settings.js), saved views (panels/saved-views.js) and share
@@ -254,3 +262,8 @@ function setViewQuietly(v) {
   try { map.setView([v.lat, v.lon], v.zoom); }
   finally { setTimeout(clearSuppress, 700); }
 }
+
+Object.assign(globalThis, {
+  collectState, loadState, stateToUrl, stateFromUrl,
+});
+})();

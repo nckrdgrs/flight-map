@@ -1,11 +1,22 @@
 "use strict";
+/* global $, AIRCRAFT_CLASSES, CLASS_IDS, FLAG_CLASS_IDS, altOf,
+   classPasses, drawPrediction, entries, getJSON, haversineNm,
+   interestingHexes:writable, interestingLoadedAt:writable, isEmergency,
+   isMilitary, map, matchesWatchlistFilter, onlyClassState,
+   onlyPaCategoryState, playback, rareHexes:writable,
+   rareLoadedAt:writable, receiver, refreshIcons, refreshMarkerLayout,
+   renderPlayback, saveState, savedWatchlistFilter:writable,
+   scheduleMarkerLayout, updateNearest, updatePlaneAlertList */
+/* exported classOff, paOff, onlyFlags, paCategories */
 
-/* Category filter state; the rules (classPasses, the "only" plans)
-   are pure, in logic/class-filter.js. */
 let classOff = new Set();       // hidden primary/flag classes
 let paOff = new Set();          // hidden Plane-Alert category names
 let onlyFlags = new Set();      // flags an aircraft MUST carry
 let paCategories = {};          // category -> count, from /api/plane-alert
+
+(() => {
+/* Category filter state; the rules (classPasses, the "only" plans)
+   are pure, in logic/class-filter.js. */
 function onlyClass(id) {
   ({onlyFlags, classOff, paOff} = onlyClassState(id));
   syncClassFilterUI(); applyFilters(); saveState();
@@ -390,3 +401,10 @@ function setupFilters() {
   });
   map.on("moveend", () => scheduleMarkerLayout());
 }
+
+Object.assign(globalThis, {
+  onlyClass, sourceBoxes, classBoxes, paCatBoxes, syncClassFilterUI,
+  toggleClass, buildPaCatFilters, applyClassState, updateFilterBadge,
+  clearFilters, refreshMarkerSets, applyFilters, setupFilters,
+});
+})();

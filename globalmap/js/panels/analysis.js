@@ -1,5 +1,11 @@
 "use strict";
+/* global $, applyFilters, buildPaCatFilters, classBoxes, entries,
+   entryItem, featureOn, fmtDateTime, fmtNum, getJSON, gotoAircraft,
+   haversineNm, historyOffNote, labelFor, listItem, mutedNote,
+   paCatBoxes, paCategories:writable, receiver, safeUrl, sectionOpen,
+   showingRow */
 
+(() => {
 /* ----- analysis section ----- */
 let interestingSeq = 0;
 async function refreshInteresting() {
@@ -314,3 +320,9 @@ async function refreshPlaneAlertStatus() {
     $("paStatusNote").textContent = "Plane-Alert status unavailable";
   }
 }
+
+Object.assign(globalThis, {
+  refreshInteresting, refreshVisitors, refreshPasses, refreshDeviations,
+  refreshIconCoverage, updatePlaneAlertList, refreshPlaneAlertStatus,
+});
+})();

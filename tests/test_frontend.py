@@ -128,7 +128,7 @@ class FrontendPersistenceTest(unittest.TestCase):
         # key and the icon-size slider did nothing to existing markers.
         start = self.html.index("function iconKeyFor")
         body = self.html[start:self.html.index("function refreshIcons", start)]
-        self.assertIn("iconSizeFor(name, ac)", body)
+        self.assertIn("iconSizeFor(name)", body)
 
     def test_restore_state_validates_saved_view_and_icon_scale(self):
         # A partial/corrupt saved view (missing lon, string zoom) used to
@@ -202,7 +202,7 @@ class FrontendPersistenceTest(unittest.TestCase):
         html = self.html
         self.assertIn('id="detailStar"', html)
         self.assertIn('aria-pressed="false"', html)
-        self.assertIn("#detailStar.on svg { fill: #f5b301", self.css)
+        self.assertIn("#detailStar.on svg { fill: var(--gold)", self.css)
         self.assertIn("function toggleStar(ac)", html)
         self.assertIn("function starStateFor(ac)", html)
         self.assertIn("detailHex !== ac.hex", html)
@@ -832,7 +832,7 @@ class TestPredictionConeTimeText(unittest.TestCase):
         # north/south flip boundary, +1 offset floored inside the
         # narrow cone, high-latitude rotation following the
         # projected centreline.
-        harness = r"""
+        harness = (GM / "js" / "logic" / "colors.js").read_text() + r"""
 let layers = [];
 const predictionLayer = {clearLayers() { layers = []; }};
 const L = {

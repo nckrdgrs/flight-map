@@ -1,5 +1,18 @@
 "use strict";
+/* global $, COLORS, api, esc, featureOn, geofenceLayer, getJSON,
+   listItem, map, numOrNull, openFenceEditor, renderDraft */
+/* exported geofences, fenceEditorId, fenceEditorOpen, fenceVertices,
+   fenceMode, fenceDrawSnapshot, fenceBusy */
 
+let geofences = [];              // normalized fence objects
+let fenceEditorId = null;        // id being edited, null = new/closed
+let fenceEditorOpen = false;
+let fenceVertices = [];          // draft polygon [[lat, lon], ...]
+let fenceMode = null;            // null | "draw" | "vertices"
+let fenceDrawSnapshot = null;    // vertices before draw/redraw (cancel)
+let fenceBusy = false;
+
+(() => {
 /* ---------- geofences, event log, storage status ----------
    Backend contract (storage plan Phase 3):
    GET    /api/geofences -> {geofences: [{id, name,
@@ -25,19 +38,12 @@
    shows "unavailable" in its section and never breaks the map. */
 function validColor(c) {
   return (typeof c === "string" && /^#[0-9a-fA-F]{6}$/.test(c))
-    ? c.toLowerCase() : "#ff9100";
+    ? c.toLowerCase() : COLORS.orange;
 }
 const GEOFENCE_FLAGS = [["military", "Military"],
   ["emergency", "Emergency"], ["plane-alert", "Plane-Alert"],
   ["watchlist", "Watchlist"]];
-let geofences = [];              // normalized fence objects
 let geofencesError = "";         // last load error ("" = loaded ok)
-let fenceEditorId = null;        // id being edited, null = new/closed
-let fenceEditorOpen = false;
-let fenceVertices = [];          // draft polygon [[lat, lon], ...]
-let fenceMode = null;            // null | "draw" | "vertices"
-let fenceDrawSnapshot = null;    // vertices before draw/redraw (cancel)
-let fenceBusy = false;
 
 function verticesFromGeoJSON(gj) {
   /* Accept a Polygon geometry, a Feature wrapping one, a
@@ -312,3 +318,9 @@ async function toggleFenceEnabled(f, box) {
     renderFenceList(); drawGeofences(); renderDraft();
   }
 }
+
+Object.assign(globalThis, {
+  validColor, GEOFENCE_FLAGS, fenceBody, drawGeofences,
+  refreshGeofences, duplicateFence, testFenceWebhook,
+});
+})();

@@ -10,9 +10,10 @@ const path = require("node:path");
 
 const LOGIC = path.join(__dirname, "..", "..", "globalmap", "js", "logic");
 const load = name => require(path.join(LOGIC, name + ".js"));
-// The logic files share the aircraft flag checks as globals, as in
-// the browser (logic/aircraft.js loads first there).
-Object.assign(globalThis, load("aircraft"));
+// The logic files share the colour table and the aircraft flag
+// checks as globals, as in the browser (logic/colors.js and
+// logic/aircraft.js load first there).
+Object.assign(globalThis, load("colors"), load("aircraft"));
 const assert = (c, m) => { if (!c) throw new Error("FAIL " + m); };
 
 test("marker display: staleness, trail colours, declutter, clustering", () => {

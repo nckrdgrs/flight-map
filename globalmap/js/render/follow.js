@@ -1,12 +1,20 @@
 "use strict";
+/* global $, closeMobileSheets, drawPrediction, entries,
+   followCenteringMove, followFrameExtent:writable, followHex:writable,
+   formatAge, labelFor, map, scheduleMarkerLayout, scheduleUrlUpdate,
+   searchGoto, searchSeq:writable, selectedHex, selectedTrailPoints,
+   staleBucket, staleLabel, suppressMove:writable */
+/* exported followProgrammaticUntil, followFramePending */
 
+let followProgrammaticUntil = 0;
+let followFramePending = false;
+
+(() => {
 /* ---------- follow ---------- */
 /* Programmatic map moves (follow centering/framing, search pan,
    view restore, dock resize) must not read as "user grabbed the
    map". Moves started inside this window are ours; a real drag
    (dragstart) always exits follow, window or not. */
-let followProgrammaticUntil = 0;
-let followFramePending = false;
 let programmaticMoveSeq = 0;
 function programmaticMove(fn, ms) {
   /* The window covers the move's animation, not a fixed
@@ -236,3 +244,9 @@ function setupFollow() {
     else { followFramePending = false; followFrameExtent = null; }
   });
 }
+
+Object.assign(globalThis, {
+  programmaticMove, followFrameOn, syncFollowUI, frameFollowTrail,
+  setFollow, liveAgeS, ageText, setupFollow,
+});
+})();

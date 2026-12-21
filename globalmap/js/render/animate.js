@@ -1,5 +1,10 @@
 "use strict";
+/* global aircraftCanvas, drawPrediction, entries, extrapolateSeconds,
+   followCenteringMove:writable, followFrameExtent, followFrameOn,
+   followHex, map, normLon, playback, selectedHex, staleFadeOn,
+   suppressMove:writable */
 
+(() => {
 /* ---------- interpolation ---------- */
 function extrapolated(e, nowMs) {
   const ac = e.ac;
@@ -131,3 +136,8 @@ function animate(ts) {
     }
   }
 }
+
+Object.assign(globalThis, {
+  animate,
+});
+})();

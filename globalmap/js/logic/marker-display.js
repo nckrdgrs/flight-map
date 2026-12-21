@@ -1,5 +1,7 @@
 "use strict";
+/* global COLORS, isEmergency, isMilitary */
 
+(() => {
 /* Pure staleness / trail-colour /
    declutter / clustering logic (refinement bundle 2, items 5-8);
    tested directly under node (tests/js/logic.test.js).
@@ -54,7 +56,7 @@ const TRAIL_ALT_STOPS = [[0, [46, 204, 113]], [10000, [41, 182, 246]],
   [25000, [255, 179, 0]], [35000, [255, 112, 67]],
   [45000, [255, 23, 68]]];
 function altitudeColor(altFt) {
-  if (typeof altFt !== "number" || !isFinite(altFt)) return "#ff9100";
+  if (typeof altFt !== "number" || !isFinite(altFt)) return COLORS.orange;
   const alt = Math.max(0, altFt);
   for (let i = 1; i < TRAIL_ALT_STOPS.length; i++) {
     const [a1, c1] = TRAIL_ALT_STOPS[i];
@@ -65,7 +67,7 @@ function altitudeColor(altFt) {
       return "rgb(" + rgb.join(",") + ")";
     }
   }
-  return "#ff1744";
+  return COLORS.red;
 }
 /* One drawn trail segment: colour from the mean known altitude
    of its ends, own/backfill kept by dash + opacity regardless
@@ -79,7 +81,7 @@ function trailSegmentStyle(p1, p2, altColorOn) {
     ? alts.reduce((a, b) => a + b, 0) / alts.length : null;
   return {
     src: src,
-    color: altColorOn ? altitudeColor(alt) : "#ff9100",
+    color: altColorOn ? altitudeColor(alt) : COLORS.orange,
     dashArray: src === "adsblol" ? "6 6" : null,
     opacity: src === "adsblol" ? 0.75 : 0.9,
     altBucket: alt === null ? "x" : Math.round(alt / 2000),
@@ -210,3 +212,10 @@ if (typeof module === "object" && module && module.exports)
     TRAIL_ALT_STOPS, altitudeColor, trailSegmentStyle,
     nearestTrailIndex, labelPriority, planLabelDeclutter,
     clusterExempt, clusterCellPx, planClusters};
+
+Object.assign(globalThis, {
+  staleBucket, staleLabel, formatAge, extrapolateSeconds,
+  trailSegmentStyle, nearestTrailIndex, labelPriority,
+  planLabelDeclutter, clusterExempt, planClusters,
+});
+})();

@@ -1,17 +1,23 @@
 "use strict";
+/* global COLORS, detailHex, fmtTime, getJSON, nearestIndexByTs,
+   selectedHex, selectedTrailPoints */
+/* exported detailProfile */
 
+let detailProfile = null;
+
+(() => {
 /* ----- altitude / speed profile in popup ----- */
 function drawProfile(canvas, points, cursorIndex) {
   const ctx = canvas.getContext("2d"), W = canvas.width, H = canvas.height;
   ctx.clearRect(0, 0, W, H);
-  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = COLORS.white; ctx.fillRect(0, 0, W, H);
   const pts = points.filter(p => p && typeof p.ts === "number");
   const alt = p => (typeof p.alt === "number" ? p.alt
     : (typeof p.alt_baro === "number" ? p.alt_baro : null));
   const gs = p => (typeof p.gs === "number" ? p.gs : null);
   const withAlt = pts.filter(p => alt(p) !== null);
   if (pts.length < 2 || !withAlt.length) {
-    ctx.fillStyle = "#666"; ctx.font = "11px system-ui"; ctx.textAlign = "center";
+    ctx.fillStyle = COLORS.dim; ctx.font = "11px system-ui"; ctx.textAlign = "center";
     ctx.fillText("no recorded track in the last 6 h", W / 2, H / 2); return;
   }
   const t0 = pts[0].ts, t1 = pts[pts.length - 1].ts, tSpan = (t1 - t0) || 1;
@@ -31,14 +37,14 @@ function drawProfile(canvas, points, cursorIndex) {
     ctx.strokeStyle = color; ctx.lineWidth = 1.6; ctx.stroke();
     return {lo: lo, hi: hi};
   };
-  ctx.strokeStyle = "#ccc"; ctx.lineWidth = 1;
+  ctx.strokeStyle = COLORS.lightGrey; ctx.lineWidth = 1;
   ctx.strokeRect(padL, padT, plotW, plotH);
-  const a = series(alt, "#1565c0"), g = series(gs, "#e65100");
+  const a = series(alt, COLORS.blue), g = series(gs, COLORS.rust);
   ctx.font = "9px system-ui";
-  if (a) { ctx.fillStyle = "#1565c0"; ctx.textAlign = "right";
+  if (a) { ctx.fillStyle = COLORS.blue; ctx.textAlign = "right";
     ctx.fillText(Math.round(a.hi / 1000) + "k ft", padL - 3, padT + 8);
     ctx.fillText(Math.round(a.lo / 1000) + "k", padL - 3, padT + plotH); }
-  if (g) { ctx.fillStyle = "#e65100"; ctx.textAlign = "left";
+  if (g) { ctx.fillStyle = COLORS.rust; ctx.textAlign = "left";
     ctx.fillText(Math.round(g.hi) + " kt", padL + plotW + 3, padT + 8);
     ctx.fillText(Math.round(g.lo) + "", padL + plotW + 3, padT + plotH); }
   /* scrub cursor (item 9): synced with the map trail marker */
@@ -46,18 +52,18 @@ function drawProfile(canvas, points, cursorIndex) {
       cursorIndex < pts.length &&
       typeof pts[cursorIndex].ts === "number") {
     const cx = padL + (pts[cursorIndex].ts - t0) / tSpan * plotW;
-    ctx.strokeStyle = "#111"; ctx.lineWidth = 1.4;
+    ctx.strokeStyle = COLORS.ink; ctx.lineWidth = 1.4;
     ctx.beginPath(); ctx.moveTo(cx, padT);
     ctx.lineTo(cx, padT + plotH); ctx.stroke();
-    ctx.fillStyle = "#111";
+    ctx.fillStyle = COLORS.ink;
     ctx.beginPath(); ctx.arc(cx, padT + 4, 3, 0, 7); ctx.fill();
   }
-  ctx.fillStyle = "#666"; ctx.textAlign = "left";
+  ctx.fillStyle = COLORS.dim; ctx.textAlign = "left";
   ctx.fillText(fmtTime(t0), padL, H - 4);
   ctx.textAlign = "right"; ctx.fillText(fmtTime(t1), padL + plotW, H - 4);
   ctx.textAlign = "center";
-  ctx.fillStyle = "#1565c0"; ctx.fillText("alt", padL + plotW / 2 - 18, padT + 8);
-  ctx.fillStyle = "#e65100"; ctx.fillText("gs", padL + plotW / 2 + 14, padT + 8);
+  ctx.fillStyle = COLORS.blue; ctx.fillText("alt", padL + plotW / 2 - 18, padT + 8);
+  ctx.fillStyle = COLORS.rust; ctx.fillText("gs", padL + plotW / 2 + 14, padT + 8);
 }
 /* Profile <-> trail scrub sync (item 9). The profile draws the
    selected trail itself when it has landed (same points, same
@@ -68,7 +74,6 @@ function drawProfile(canvas, points, cursorIndex) {
    flightmap:trail-scrub and moves the profile cursor/readout/
    slider here. Mapping between the two point sets is by
    timestamp (nearestIndexByTs). */
-let detailProfile = null;
 let profileSyncing = false;
 function profilePointText(p) {
   if (!p) return "hover, drag or use the slider to scrub the trail";
@@ -208,3 +213,8 @@ function setupProfile() {
     setProfileCursor(idx, "map");
   });
 }
+
+Object.assign(globalThis, {
+  updateDetailProfileFromTrail, fillProfile, setupProfile,
+});
+})();

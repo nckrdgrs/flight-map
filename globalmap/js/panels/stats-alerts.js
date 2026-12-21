@@ -1,4 +1,7 @@
 "use strict";
+/* global $, entries, esc, featureOn, fmtNum, fmtTime, getJSON, map,
+   muteAlertHex, setFollow, showingRow */
+/* exported refreshStats, refreshAlerts */
 
 /* ---------- stats & alerts ---------- */
 async function refreshStats() {

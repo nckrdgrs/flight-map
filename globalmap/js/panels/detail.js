@@ -1,5 +1,17 @@
 "use strict";
+/* global $, EMERGENCY, ageText, clearSelectedTrail, closeMobileSheets,
+   detailProfile:writable, ensureWatchState, entries, esc, featureOn,
+   fillProfile, fmtDateTime, fmtNum, fmtTime, followHex, formatAge,
+   getJSON, haversineNm, isEmergency, isMilitary, labelFor, liveAgeS,
+   paintStar, pendingSelectedHex:writable, receiver, routeProgress,
+   safeUrl, searchGoto, searchSeq:writable, selectedHex,
+   selectedTrailPoints, setFollow, showSelectedTrail, staleBucket,
+   syncFollowUI, syncRightDock, toggleStar */
+/* exported detailHex */
 
+let detailHex = null;     // aircraft shown in the right detail panel
+
+(() => {
 /* ---------- aircraft detail panel (right slide-over) ---------- */
 function detailHtml(ac) {
   const alt = ac.alt_baro === "ground" ? "ground"
@@ -260,7 +272,6 @@ async function fillDetail(ac, root) {
     } catch (e) { if (sect("airframes")) sect("airframes").remove(); }
   } else if (sect("airframes")) sect("airframes").remove();
 }
-let detailHex = null;     // aircraft shown in the right detail panel
 function predictionText(ac) {
   if (typeof ac.gs !== "number" || typeof ac.track !== "number" ||
       typeof ac.lat !== "number" || typeof ac.lon !== "number")
@@ -397,3 +408,9 @@ function refreshDetailLive() {
   }
   renderRouteProgress();
 }
+
+Object.assign(globalThis, {
+  openDetailPanel, renderRouteProgress, openAircraftDetail,
+  closeAircraftDetail, refreshDetailLive,
+});
+})();

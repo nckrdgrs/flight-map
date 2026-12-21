@@ -1,11 +1,16 @@
 "use strict";
+/* global $, COLORS, bboxParam, esc, featureOn, fmtNum, getJSON,
+   metarLayer */
+/* exported metarSeq */
 
+let metarSeq = 0;
+
+(() => {
 /* ---------- METAR ---------- */
-const FLTCAT_COLORS = {VFR: "#2ecc71", MVFR: "#29b6f6", IFR: "#ff1744", LIFR: "#e040fb"};
+const FLTCAT_COLORS = {VFR: COLORS.green, MVFR: COLORS.sky, IFR: COLORS.red, LIFR: COLORS.magenta};
 /* METAR stations (thousands worldwide) on a canvas renderer;
    Leaflet still hit-tests them for the tooltip and popup. */
-const metarRenderer = L.canvas({padding: 0.3});
-let metarSeq = 0;
+const metarRenderer = L.canvas({padding: 0.3});   // also tests/e2e/smoke.js
 async function refreshMetar() {
   if (!$("lMetar").checked || !featureOn("metar")) return;
   const seq = ++metarSeq;
@@ -24,8 +29,8 @@ async function refreshMetar() {
         " · vis " + (st.visib != null ? esc(st.visib) : "—") +
         " · altim " + (st.altim != null ? esc(st.altim) : "—");
       L.circleMarker([st.lat, st.lon], {
-        radius: 7, color: "#111", weight: 1, renderer: metarRenderer,
-        fillColor: FLTCAT_COLORS[st.fltcat] || "#9e9e9e", fillOpacity: 0.9
+        radius: 7, color: COLORS.ink, weight: 1, renderer: metarRenderer,
+        fillColor: FLTCAT_COLORS[st.fltcat] || COLORS.grey, fillOpacity: 0.9
       }).bindPopup(html).bindTooltip(esc(st.icao || "")).addTo(metarLayer);
     }
   } catch (e) { /* keep old layer on error */ }
@@ -37,3 +42,8 @@ function setupMetar() {
     else { metarSeq++; metarLayer.clearLayers(); }
   });
 }
+
+Object.assign(globalThis, {
+  metarRenderer, refreshMetar, setupMetar,
+});
+})();

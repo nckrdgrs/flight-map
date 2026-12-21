@@ -23,10 +23,13 @@ SCHEDULE = (GM / "js" / "core" / "schedule.js").read_text()
 MAIN = (GM / "js" / "main.js").read_text()
 
 # A line at column 0 that is not part of a declaration, a comment or
-# a closing bracket is code that runs while the script loads.
+# a closing bracket is code that runs while the script loads. The
+# file's (() => { ... })() wrapper and its closing
+# Object.assign(globalThis, {...}) export only declare names.
 _DECL_LINE = re.compile(
     r'^(\s|$|//|/\*|\*|"use strict";|(async )?function |const |let |class |'
-    r'[\]})]+[;,)]*\s*$)')
+    r'[\]})]+[;,)]*\s*$|\(\(\) => \{$|\}\)\(\);$|'
+    r'Object\.assign\(globalThis, \{$)')
 _NODE_FOOTER = 'if (typeof module === "object" && module && module.exports)'
 
 

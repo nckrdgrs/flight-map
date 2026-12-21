@@ -1,5 +1,9 @@
 "use strict";
+/* global $, defaultWatchlist, detailHex, getJSON, historyOffNote,
+   mutedNote, parseWatchData, renderWatchlistList, watchApi, watchKeys,
+   watchState:writable, watchlistSeq:writable */
 
+(() => {
 /* ----- detail-panel star: the default watchlist toggle and the
    per-list checkboxes under it (data in panels/watchlists.js) ----- */
 function starStateFor(ac) {
@@ -142,3 +146,8 @@ async function toggleStar(ac) {
     paintStar(ac);   // guarded: won't paint over another aircraft
   }
 }
+
+Object.assign(globalThis, {
+  starStateFor, paintStar, ensureWatchState, toggleStar,
+});
+})();

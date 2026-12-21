@@ -50,8 +50,15 @@ globalmap/js/           the map's code, one file per section, loaded
                         state), render/ (canvas, appearance, icons,
                         layout, animation, follow), layers/,
                         panels/, ui/, logic/ (pure, tested under
-                        node), data/poll.js, main.js (init, last)
-globalmap/style.css     all map styling (linked from index.html)
+                        node), data/poll.js, main.js (init, last).
+                        Each file keeps its private names inside
+                        (() => { ... })() and lists what it shares:
+                        /* global */ (used from other files),
+                        /* exported */ and a closing
+                        Object.assign(globalThis, {...}) (given out)
+globalmap/style.css     all map styling (linked from index.html);
+                        colours are :root variables, and JS uses
+                        the COLORS table in js/logic/colors.js
 globalmap/assets/iconpack/  bundled per-type SVG icon pack
 globalmap/assets/leaflet/   vendored Leaflet 1.9.4, served at /leaflet/
 globalmap/Dockerfile    python:3.11-slim + pinned duckdb/psycopg,
@@ -84,8 +91,8 @@ at real endpoints to merge live data.
 ## Tests
 
 GitHub runs everything below on every pull request and every push to
-`main` (`.github/workflows/tests.yml`): the Python and Node tests in
-one job, the browser smoke test in another; the PR page shows the
+`main` (`.github/workflows/tests.yml`): ESLint in one job, the Python
+and Node tests in another, the browser smoke test in a third; the PR page shows the
 result before you merge. There, tests that need Node, Playwright or
 Leaflet fail instead of skipping (`FLIGHTMAP_REQUIRE_ALL=1`).
 
@@ -118,6 +125,19 @@ part of the suite, and skips without Node 18+):
 
 ```sh
 node --test tests/js/logic.test.js
+```
+
+ESLint (`eslint.config.mjs`) checks each script on its own:
+`no-undef` catches a name used but not in the file's `/* global */`
+list, `no-unused-vars` an unused private name, `no-redeclare` and
+`no-global-assign` a clash with a browser global or a write to a name
+not marked `:writable`. `tests/test_frontend_scope.py` checks the
+lists against each other (each shared name has one home and is used
+by another file).
+
+```sh
+npm install --no-save --no-package-lock eslint@10 globals@17
+npx eslint globalmap/js
 ```
 
 The smoke test sends nothing off the machine: Leaflet comes from the

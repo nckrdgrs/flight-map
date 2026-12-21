@@ -1,5 +1,6 @@
 "use strict";
 
+(() => {
 /* ---------- helpers ---------- */
 const $ = id => document.getElementById(id);
 function esc(v) {
@@ -69,3 +70,8 @@ function haversineNm(lat1, lon1, lat2, lon2) {
   return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
 }
 function normLon(lon) { return ((lon + 540) % 360) - 180; }
+
+Object.assign(globalThis, {
+  $, esc, safeUrl, api, getJSON, fmtNum, fmtTime, haversineNm, normLon,
+});
+})();

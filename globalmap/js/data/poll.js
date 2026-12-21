@@ -1,5 +1,11 @@
 "use strict";
+/* global CanvasPoint, aircraftLook, applyFilters, drawPrediction,
+   ensureSourceBox, entries, followHex, getJSON, iconKeyFor, map,
+   openAircraftDetail, pendingSelectedHex:writable,
+   pendingSelectedUntil, playback, refreshDetailLive, setStatus,
+   syncFollowUI */
 
+(() => {
 /* ---------- live aircraft poll ---------- */
 function bboxParam() {
   const b = map.getBounds().pad(0.15);  // margin: no edge pop-in/out
@@ -54,7 +60,7 @@ async function refreshAircraft() {
       }
       // No snap here: animate() eases the marker to the new position.
     }
-    for (const [hex, e] of entries) {
+    for (const hex of entries.keys()) {
       if (!seen.has(hex)) entries.delete(hex);
     }
     applyFilters();
@@ -87,3 +93,8 @@ function setupAircraftPoll() {
     if (!document.hidden) refreshAircraft();
   });
 }
+
+Object.assign(globalThis, {
+  bboxParam, refreshAircraft, setupAircraftPoll,
+});
+})();

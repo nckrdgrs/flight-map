@@ -1,12 +1,18 @@
 "use strict";
+/* global $, COLORS, aircraftCanvas, api, colorFor, displayLabel,
+   entries, esc, getJSON, iconManifest:writable, iconPending,
+   iconSvgCache, interestingHexes, isEmergency, isWatchlisted,
+   labelsVisible, liveAgeS, map, playback, rareHexes, renderPlayback,
+   settings, staleBucket */
 
+(() => {
 /* Custom icons by aircraft type: builtin SVGs in globalmap/icons/,
    user overrides in data/globalmap/icons/ (served at /icons/<name>.svg).
    Silhouettes use fill="currentColor"; the marker wrapper sets CSS
    color to the altitude/military/emergency colour. A {{color}} token
    in a custom SVG is substituted too. */
 const FALLBACK_GLYPH = '<svg viewBox="0 0 24 24"><path fill="currentColor" ' +
-  'stroke="#111" stroke-width="0.7" d="M12 2 L15 10 L22 14 L22 16.5 L15 14.5 ' +
+  'stroke="' + COLORS.ink + '" stroke-width="0.7" d="M12 2 L15 10 L22 14 L22 16.5 L15 14.5 ' +
   'L15 20 L18.5 22 L18.5 24 L12 22.6 L5.5 24 L5.5 22 L9 20 L9 14.5 L2 16.5 ' +
   'L2 14 L9 10 Z"/></svg>';
 function iconNameFor(ac) {
@@ -22,7 +28,7 @@ function iconNameFor(ac) {
     return type.toLowerCase();
   return "fallback";
 }
-function iconSizeFor(name, ac) {
+function iconSizeFor(name) {
   const sizes = (iconManifest && iconManifest.sizes) || {};
   const base = sizes[name] || sizes.fallback || 24;
   return Math.max(8, Math.round(base * settings.iconScale));
@@ -116,7 +122,7 @@ const LEGEND_LABELS = {
 function legendRow(name, label) {
   const svg = iconSvgCache.get(name) || FALLBACK_GLYPH;
   return '<div class="legend-row"><span class="legend-icon">' +
-    svg.split("{{color}}").join("#cfd8dc") + "</span><span>" +
+    svg.split("{{color}}").join(COLORS.pale) + "</span><span>" +
     esc(label) + "</span></div>";
 }
 function renderLegend() {
@@ -165,15 +171,15 @@ function renderLegend() {
     html += '<div class="muted">no typecode matches</div>';
   html += '<div class="legend-head">Colours</div>';
   const colours = [
-    ["#2ecc71", "Below 10,000 ft"], ["#29b6f6", "10,000–25,000 ft"],
-    ["#ffb300", "25,000–35,000 ft"], ["#ff7043", "Above 35,000 ft"],
-    ["#9e9e9e", "On ground / altitude unknown"],
-    ["#e040fb", "Military"], ["#ff1744", "Emergency squawk (7500/7600/7700)"],
-    ["#f5b301", "Gold ring + ! = Plane-Alert listed"],
-    ["#00bcd4", "Cyan dashed ring + ★ = watchlisted"],
-    ["#ff9100", "Orange ◆ = interesting"],
-    ["#ab47bc", "Purple ● = rare / first-seen"],
-    ["#1565c0", "Blue count badge = clustered aircraft (zoom ≤ 6; click to zoom in)"]
+    [COLORS.green, "Below 10,000 ft"], [COLORS.sky, "10,000–25,000 ft"],
+    [COLORS.amber, "25,000–35,000 ft"], [COLORS.coral, "Above 35,000 ft"],
+    [COLORS.grey, "On ground / altitude unknown"],
+    [COLORS.magenta, "Military"], [COLORS.red, "Emergency squawk (7500/7600/7700)"],
+    [COLORS.gold, "Gold ring + ! = Plane-Alert listed"],
+    [COLORS.cyan, "Cyan dashed ring + ★ = watchlisted"],
+    [COLORS.orange, "Orange ◆ = interesting"],
+    [COLORS.purple, "Purple ● = rare / first-seen"],
+    [COLORS.blue, "Blue count badge = clustered aircraft (zoom ≤ 6; click to zoom in)"]
   ];
   for (const [c, label] of colours)
     html += '<div class="legend-row"><span class="legend-swatch" style="background:' +
@@ -223,7 +229,7 @@ function aircraftLook(ac, opts) {
   ensureIcon(name);
   return {
     name: name,
-    size: iconSizeFor(name, ac),
+    size: iconSizeFor(name),
     color: colorFor(ac),
     local: ac.source === "local",
     emergency: isEmergency(ac),
@@ -241,7 +247,7 @@ function iconKeyFor(ac, opts) {
   opts = opts || {};
   const name = iconNameFor(ac);
   return [name, iconSvgCache.has(name) && iconSvgCache.get(name) ? 1 : 0,
-          iconSizeFor(name, ac),
+          iconSizeFor(name),
           colorFor(ac), ac.source === "local", isEmergency(ac),
           !!ac.pa && $("lPlaneAlertBadges").checked,
           isWatchlisted(ac) && $("lWatchlistRing").checked,
@@ -262,3 +268,9 @@ function refreshIcons() {
   }
   aircraftCanvas.redraw();
 }
+
+Object.assign(globalThis, {
+  FALLBACK_GLYPH, iconNameFor, iconSizeFor, renderLegend, loadIcons,
+  staleFadeOn, aircraftLook, iconKeyFor, refreshIcons,
+});
+})();

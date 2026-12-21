@@ -1,5 +1,13 @@
 "use strict";
+/* global $, clusterExempt, displayLabel, entries, followHex,
+   iconNameFor, iconSizeFor, interestingHexes, isEmergency, isMilitary,
+   isWatchlisted, labelPriority, labelsVisible, map, planClusters,
+   planLabelDeclutter, playback, rareHexes, refreshIcons, selectedHex */
+/* exported clusterBadges */
 
+let clusterBadges = [];   // [{lat, lon, count, ...}]: canvas + screenshot
+
+(() => {
 /* ---------- label declutter + low-zoom clustering ----------
    Layout pass over the aircraft that pass the filters. Runs
    after applyFilters, on zoom/move end (throttled) and when the
@@ -9,7 +17,6 @@
    so a clustered aircraft is still counted and findable.
    Emergencies/military/selected/followed/watchlisted are exempt
    (clusterExempt). Clicking a badge zooms in two levels. */
-let clusterBadges = [];   // [{lat, lon, count, ...}]: canvas + screenshot
 let layoutTimer = null;
 function scheduleMarkerLayout(always) {
   /* Pan changes clustering (grid is in container pixels) and the
@@ -85,7 +92,7 @@ function refreshMarkerLayout() {
           String(it.hex).toLowerCase()),
         rare: rareHexes.has(String(it.hex).toLowerCase())};
       labelItems.push({hex: it.hex,
-        x: it.x + iconSizeFor(iconNameFor(it.e.ac), it.e.ac) / 2,
+        x: it.x + iconSizeFor(iconNameFor(it.e.ac)) / 2,
         y: it.y, w: label.length * 6.6 + 6,
         priority: labelPriority(it.e.ac, opts),
         force: isEmergency(it.e.ac) || isMilitary(it.e.ac) ||
@@ -100,3 +107,8 @@ function refreshMarkerLayout() {
   }
   refreshIcons();
 }
+
+Object.assign(globalThis, {
+  scheduleMarkerLayout, refreshMarkerLayout,
+});
+})();

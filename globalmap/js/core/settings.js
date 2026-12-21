@@ -1,13 +1,20 @@
 "use strict";
+/* global $, closeAircraftDetail, collectState,
+   followProgrammaticUntil:writable, loadState, map,
+   refreshPlaneAlertStatus, resizingMap:writable, scheduleUrlUpdate,
+   syncPanelToggle, validWheelZoomPx */
+/* exported savedView, savedWatchlistFilter */
 
+let savedView = null;
+let savedWatchlistFilter = "";  // fWatchlistList value awaiting options
+
+(() => {
 /* ---------- settings + persistence (localStorage) ---------- */
 const settings = {iconScale: 1, basemap: "osm", wheelZoomPx: 120};
 const STATE_KEY = "flightmap-state-v1";
 const ANALYSIS_SUB_IDS = ["analysisInteresting", "analysisVisitors",
   "analysisPasses", "analysisDeviations", "analysisPlaneAlert",
   "analysisIconCoverage"];
-let savedView = null;
-let savedWatchlistFilter = "";  // fWatchlistList value awaiting options
 function applyWheelZoomPx(v) {
   settings.wheelZoomPx = validWheelZoomPx(v);
   map.options.wheelPxPerZoomLevel = settings.wheelZoomPx;
@@ -306,3 +313,14 @@ function setupPanes() {
   map.createPane("aircraft");
   map.getPane("aircraft").style.zIndex = 550;
 }
+
+Object.assign(globalThis, {
+  settings, STATE_KEY, ANALYSIS_SUB_IDS, applyWheelZoomPx,
+  setupRearrange, syncRightDock, closeMobileSheets, toggleInfoPanel,
+  closeRailMenus, setMenuOpen, toggleMenu, setStatus, saveState,
+  restoreState, corridorRenderer, trailRenderer, selectedTrailRenderer,
+  terminatorLayer, ringLayer, trailLayer, selectedTrailLayer,
+  metarLayer, corridorLayer, predictionLayer, geofenceLayer, drawLayer,
+  eventLayer, setupPanes,
+});
+})();

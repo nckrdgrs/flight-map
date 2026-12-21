@@ -1,5 +1,7 @@
 "use strict";
+/* global $, featureOn, getJSON, numOrNull */
 
+(() => {
 /* ---------- storage status (Stats section) ---------- */
 function fmtBytes(v) {
   const n = numOrNull(v);
@@ -69,3 +71,8 @@ async function refreshStorage() {
     box.textContent = "storage status unavailable — " + e.message;
   }
 }
+
+Object.assign(globalThis, {
+  refreshStorage,
+});
+})();

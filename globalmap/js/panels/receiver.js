@@ -1,5 +1,8 @@
 "use strict";
+/* global $, COLORS, esc, fmtNum, getJSON, historyOffNote, numOrNull,
+   refreshFeedHealth */
 
+(() => {
 /* ----- receiver section: coverage polar, stats, feed health, rhythm ----- */
 function drawCoverage(data) {
   const cv = $("coverageCanvas"); if (!cv) return;
@@ -14,7 +17,7 @@ function drawCoverage(data) {
   for (const sec of sectors.concat(prev))
     maxNm = Math.max(maxNm, numOrNull(sec.max_nm) || 0);
   if (!sectors.length || maxNm <= 0) {
-    ctx.fillStyle = "#9aa4b0"; ctx.font = "12px system-ui"; ctx.textAlign = "center";
+    ctx.fillStyle = COLORS.muted; ctx.font = "12px system-ui"; ctx.textAlign = "center";
     ctx.fillText("no coverage data yet", cx, cy); return;
   }
   const ringStep = maxNm > 300 ? 100 : maxNm > 150 ? 50 : 25;
@@ -22,9 +25,9 @@ function drawCoverage(data) {
   for (let nm = ringStep; nm <= maxNm; nm += ringStep) {
     ctx.beginPath(); ctx.arc(cx, cy, R * nm / maxNm, 0, 2 * Math.PI);
     ctx.strokeStyle = "rgba(154,164,176,.35)"; ctx.stroke();
-    ctx.fillStyle = "#9aa4b0"; ctx.fillText(nm + " nm", cx + 3, cy - R * nm / maxNm + 11);
+    ctx.fillStyle = COLORS.muted; ctx.fillText(nm + " nm", cx + 3, cy - R * nm / maxNm + 11);
   }
-  ctx.fillStyle = "#cfd8dc"; ctx.textAlign = "center";
+  ctx.fillStyle = COLORS.pale; ctx.textAlign = "center";
   ctx.fillText("N", cx, 12); ctx.fillText("S", cx, H - 4);
   ctx.fillText("E", W - 8, cy + 3); ctx.fillText("W", 8, cy + 3);
   const wedge = (b, nm) => {
@@ -64,7 +67,7 @@ function drawCoverage(data) {
     ctx.lineWidth = 1;
   }
   ctx.beginPath(); ctx.arc(cx, cy, 3, 0, 2 * Math.PI);
-  ctx.fillStyle = "#ff7043"; ctx.fill();
+  ctx.fillStyle = COLORS.coral; ctx.fill();
 }
 let coverageSeq = 0;
 let coverageInFlight = false;
@@ -195,7 +198,7 @@ function sparkline(canvas, values, color) {
   const ctx = canvas.getContext("2d"), W = canvas.width, H = canvas.height;
   ctx.clearRect(0, 0, W, H);
   const vals = values.filter(v => typeof v === "number" && isFinite(v));
-  if (vals.length < 2) { ctx.fillStyle = "#9aa4b0"; ctx.font = "9px system-ui";
+  if (vals.length < 2) { ctx.fillStyle = COLORS.muted; ctx.font = "9px system-ui";
     ctx.fillText("—", 2, H - 3); return; }
   const lo = Math.min(...vals), hi = Math.max(...vals), span = (hi - lo) || 1;
   ctx.beginPath();
@@ -204,7 +207,7 @@ function sparkline(canvas, values, color) {
     const y = H - 2 - (v - lo) / span * (H - 4);
     if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
   });
-  ctx.strokeStyle = color || "#29b6f6"; ctx.lineWidth = 1.2; ctx.stroke();
+  ctx.strokeStyle = color || COLORS.sky; ctx.lineWidth = 1.2; ctx.stroke();
 }
 async function refreshReceiverStats() {
   try {
@@ -224,7 +227,7 @@ async function refreshReceiverStats() {
       (bySrc ? "by source: " + bySrc : "");
     const samples = Array.isArray(s.samples) ? s.samples : [];
     const cv = $("receiverSpark");
-    if (cv) sparkline(cv, samples.map(x => numOrNull(x && x.messages_rate)), "#2ecc71");
+    if (cv) sparkline(cv, samples.map(x => numOrNull(x && x.messages_rate)), COLORS.green);
   } catch (e) { $("receiverStats").textContent = historyOffNote(e); }
 }
 function drawRhythm(data) {
@@ -232,7 +235,7 @@ function drawRhythm(data) {
   const ctx = cv.getContext("2d"), W = cv.width, H = cv.height;
   ctx.clearRect(0, 0, W, H);
   const buckets = (data && Array.isArray(data.buckets)) ? data.buckets : [];
-  if (!buckets.length) { ctx.fillStyle = "#9aa4b0"; ctx.font = "12px system-ui";
+  if (!buckets.length) { ctx.fillStyle = COLORS.muted; ctx.font = "12px system-ui";
     ctx.textAlign = "center"; ctx.fillText("no rhythm data yet", W / 2, H / 2); return; }
   const max = buckets.reduce((m, b) =>
     Math.max(m, (numOrNull(b.civil) || 0) + (numOrNull(b.military) || 0)), 1);
@@ -241,10 +244,10 @@ function drawRhythm(data) {
     const x = 4 + i * bw;
     const civilH = (numOrNull(b.civil) || 0) / max * (base - 6);
     const milH = (numOrNull(b.military) || 0) / max * (base - 6);
-    ctx.fillStyle = "#29b6f6"; ctx.fillRect(x, base - civilH, Math.max(1, bw - 1), civilH);
-    ctx.fillStyle = "#e040fb"; ctx.fillRect(x, base - civilH - milH, Math.max(1, bw - 1), milH);
+    ctx.fillStyle = COLORS.sky; ctx.fillRect(x, base - civilH, Math.max(1, bw - 1), civilH);
+    ctx.fillStyle = COLORS.magenta; ctx.fillRect(x, base - civilH - milH, Math.max(1, bw - 1), milH);
   });
-  ctx.fillStyle = "#9aa4b0"; ctx.font = "9px system-ui"; ctx.textAlign = "left";
+  ctx.fillStyle = COLORS.muted; ctx.font = "9px system-ui"; ctx.textAlign = "left";
   const fmtDay = ts => new Date(ts * 1000).toLocaleDateString([], {month: "numeric", day: "numeric"});
   if (buckets[0].ts) ctx.fillText(fmtDay(buckets[0].ts), 4, H - 4);
   const last = buckets[buckets.length - 1];
@@ -309,3 +312,8 @@ async function refreshRhythm() {
 function refreshReceiverSection() {
   refreshCoverage(); refreshReceiverStats(); refreshFeedHealth(); refreshRhythm();
 }
+
+Object.assign(globalThis, {
+  refreshCoverage, sparkline, refreshReceiverSection,
+});
+})();

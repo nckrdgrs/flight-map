@@ -1,5 +1,11 @@
 "use strict";
+/* global $, AIRCRAFT_CLASSES, COLORS, FLAG_CLASS_IDS, GEOFENCE_FLAGS,
+   api, cancelDrawing, draftColor, drawGeofences, fenceBody,
+   fenceBusy:writable, fenceEditorId:writable, fenceEditorOpen:writable,
+   fenceMode, fenceVertices:writable, finishDrawing, polygonProblem,
+   refreshGeofences, renderDraft, togglePanel */
 
+(() => {
 /* ----- fence editor form ----- */
 function buildFenceRuleBoxes() {
   const flagWrap = $("gfFlags"), classWrap = $("gfClasses");
@@ -41,7 +47,7 @@ function openFenceEditor(f) {
   fenceVertices = f ? f.vertices.map(p => p.slice()) : [];
   $("gfEditorTitle").textContent = f ? "Edit geofence" : "New geofence";
   $("gfName").value = f ? f.name : "";
-  $("gfColor").value = f ? f.color : "#ff9100";
+  $("gfColor").value = f ? f.color : COLORS.orange;
   $("gfEnabled").checked = f ? f.enabled : true;
   $("gfAlert").checked = f ? !!f.rules.alert : false;
   setRuleBoxes(f ? f.rules.flags : [], ".gf-flag");
@@ -123,3 +129,9 @@ function openGeofenceManager() {
   sect.scrollIntoView({block: "nearest"});
   refreshGeofences();
 }
+
+Object.assign(globalThis, {
+  buildFenceRuleBoxes, openFenceEditor, closeFenceEditor, saveFence,
+  deleteFence, openGeofenceManager,
+});
+})();

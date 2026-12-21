@@ -1,5 +1,7 @@
 "use strict";
+/* global $, COLORS, esc, fmtNum, getJSON, numOrNull, sparkline */
 
+(() => {
 /* ----- feed health (Status and Receiver sections) ----- */
 function fmtAgeS(v) {
   if (typeof v !== "number" || !isFinite(v)) return null;
@@ -7,8 +9,8 @@ function fmtAgeS(v) {
   if (v < 5400) return Math.round(v / 60) + " min";
   return (v / 3600).toFixed(1) + " h";
 }
-const FEED_STATE_COLORS = {green: "#2ecc71", amber: "#ffb300",
-                           red: "#ff6b6b", grey: "#9aa4b0"};
+const FEED_STATE_COLORS = {green: COLORS.green, amber: COLORS.amber,
+                           red: COLORS.salmon, grey: COLORS.muted};
 function feedHealthRow(name, src, withSpark) {
   const state = FEED_STATE_COLORS[src.state] ? src.state
     : (src.ok ? "green" : "red");
@@ -94,3 +96,8 @@ async function refreshFeedHealth() {
   })();
   return feedHealthInflight;
 }
+
+Object.assign(globalThis, {
+  refreshFeedHealth,
+});
+})();

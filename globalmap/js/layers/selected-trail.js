@@ -1,9 +1,18 @@
 "use strict";
+/* global $, COLORS, altOf, detailHex, drawPrediction, entries, esc,
+   fmtTime, followFramePending, followHex, frameFollowTrail, getJSON,
+   map, nearestIndexByTs, nearestTrailIndex, renderRouteProgress,
+   scheduleMarkerLayout, scheduleUrlUpdate, selectedTrailLayer,
+   selectedTrailRenderer, trailSegmentStyle,
+   updateDetailProfileFromTrail */
+/* exported selectedHex, selectedTrailPoints */
 
-/* ----- the selected aircraft's trail and its scrubber ----- */
 let selectedHex = null;   // aircraft whose trail is shown on click
-let selectedTrailSeq = 0;
 let selectedTrailPoints = [];  // normalised {ts,lat,lon,alt,gs,src}
+
+(() => {
+/* ----- the selected aircraft's trail and its scrubber ----- */
+let selectedTrailSeq = 0;
 let trailScrubMarker = null, trailScrubTooltip = null;
 /* Trail scrub state + hook for item 9 (detail profile/trail
    sync): window.flightMapTrailScrub is the live state object
@@ -109,10 +118,10 @@ function drawSelectedTrail(points) {
        above the canvases, so it gets mouse events directly. */
     const hit = L.polyline(
       points.map(p => [p.lat, p.drawLon]),
-      {color: "#000", weight: 16, opacity: 0, interactive: true})
+      {color: COLORS.black, weight: 16, opacity: 0, interactive: true})
       .addTo(selectedTrailLayer);
     trailScrubMarker = L.circleMarker([points[0].lat, points[0].drawLon], {
-      radius: 6, color: "#fff", weight: 2, fillColor: "#111",
+      radius: 6, color: COLORS.white, weight: 2, fillColor: COLORS.ink,
       fillOpacity: 0.9, interactive: false,
       renderer: selectedTrailRenderer});
     if (!trailScrubTooltip)
@@ -218,3 +227,9 @@ function setupSelectedTrail() {
     if (selectedTrailPoints.length) drawSelectedTrail(selectedTrailPoints);
   });
 }
+
+Object.assign(globalThis, {
+  drawSelectedTrail, refreshSelectedTrail, showSelectedTrail,
+  clearSelectedTrail, setupSelectedTrail,
+});
+})();

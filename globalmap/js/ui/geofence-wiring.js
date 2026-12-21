@@ -1,4 +1,12 @@
 "use strict";
+/* global $, buildFenceRuleBoxes, cancelDrawing, closeFenceEditor,
+   deleteFence, drawGeofences, duplicateFence, eventHexTimer:writable,
+   fenceDrawSnapshot:writable, fenceEditorId, fenceMode, fenceVertices,
+   finishDrawing, geofences, insertVertexNearest, map, normLon,
+   openFenceEditor, refreshEvents, refreshGeofences, refreshStorage,
+   renderDraft, saveFence, saveState, setFenceMode, startDrawing,
+   syncPanelToggle, testFenceWebhook, undoVertex */
+/* exported wireGeofenceEvents */
 
 /* ----- wiring: geofences / events / storage ----- */
 function wireGeofenceEvents() {

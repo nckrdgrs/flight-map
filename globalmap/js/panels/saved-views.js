@@ -1,5 +1,13 @@
 "use strict";
+/* global $, VIEWS_KEY, airportsSeq:writable, applyFilters,
+   clearAirports, collectState, corridorItems:writable, corridorLayer,
+   drawGeofences, drawPrediction, drawReceiver, drawSelectedTrail,
+   drawTerminator, loadState, metarLayer, metarSeq:writable,
+   refreshAirports, refreshCorridors, refreshIcons, refreshMarkerLayout,
+   refreshMarkerSets, refreshMetar, refreshTrails, saveState,
+   selectedTrailPoints, trailLayer, trailsSeq:writable */
 
+(() => {
 /* ----- saved views ----- */
 function loadViews() {
   try {
@@ -64,3 +72,8 @@ function saveCurrentView() {
   $("viewName").value = ""; $("viewMsg").textContent = "saved “" + name + "”";
   renderSavedViews();
 }
+
+Object.assign(globalThis, {
+  loadViews, applyStateObject, renderSavedViews, saveCurrentView,
+});
+})();

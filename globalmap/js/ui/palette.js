@@ -1,5 +1,19 @@
 "use strict";
+/* global $, BASEMAPS, applyFilters, applyStateObject, cancelDrawing,
+   classOff:writable, clearFilters, closeAircraftDetail, copyShareLink,
+   exportHistory, featureOn, fenceMode, finishDrawing, listItem,
+   loadViews, onlyClass, onlyFlags:writable, openEventLog,
+   openFenceEditor, openGeofenceManager, paOff:writable,
+   refreshAnalysis, refreshEvents, refreshIcons, refreshReceiverSection,
+   refreshStorage, saveState, sectionOpen, setBasemap, setFollow,
+   setMenuOpen, settings, startDrawing, syncClassFilterUI,
+   takeScreenshot, toggleClass, toggleInfoPanel, toggleMenu,
+   togglePanel, undoVertex */
+/* exported paletteIndex */
 
+let paletteIndex = 0;
+
+(() => {
 /* ----- keyboard shortcuts + command palette + help ----- */
 function toggleCheckbox(id) {
   const el = $(id); if (!el || el.disabled) return;
@@ -73,7 +87,7 @@ function paletteActions() {
     acts.push({label: "Saved view: " + v.name, run: () => applyStateObject(v.state)});
   return acts;
 }
-let paletteIndex = 0, paletteFiltered = [];
+let paletteFiltered = [];
 function renderPalette() {
   const q = $("paletteInput").value.trim().toLowerCase();
   paletteFiltered = paletteActions().filter(a => a.label.toLowerCase().includes(q));
@@ -172,3 +186,8 @@ function setupPalette() {
     }
   });
 }
+
+Object.assign(globalThis, {
+  renderPalette, togglePalette, toggleHelp, setupPalette,
+});
+})();

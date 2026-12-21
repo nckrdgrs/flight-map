@@ -7,6 +7,7 @@ key anywhere else); the UI keeps no source list or feature defaults of
 its own, and /api/config sends the source list. The schema itself runs
 under Node with a stubbed DOM: a share link and a saved state round-
 trip, and junk in either is skipped without throwing."""
+import json
 import os
 import pathlib
 import re
@@ -40,8 +41,15 @@ def _read(rel):
 
 class SplitTest(unittest.TestCase):
     def test_no_file_over_400_lines(self):
+        # The /* global */ and /* exported */ header, the closing
+        # Object.assign(globalThis, {...}) and the (() => { ... })()
+        # wrapper only scope and list names, so they do not count.
         for rel in TAGS:
-            n = (GM / rel).read_text().count("\n")
+            src = re.sub(r"/\* (global|exported) .*?\*/\n|"
+                         r"\nObject\.assign\(globalThis, \{\n.*?\n\}\);\n|"
+                         r"^\n?\(\(\) => \{\n|^\}\)\(\);\n", "",
+                         (GM / rel).read_text(), flags=re.S | re.M)
+            n = src.count("\n")
             self.assertLessEqual(n, 400, "%s has %d lines" % (rel, n))
 
     def test_detail_watchlists_split(self):
@@ -130,7 +138,7 @@ const el = (id, type, value, options) => (els[id] = {
   id, type, tagName: options ? "SELECT" : "INPUT", value: value,
   checked: false, dataset: {}, textContent: "",
   options: (options || []).map(v => ({value: v}))});
-for (const [id] of STATE_CONTROLS) el(id, "checkbox", "on");
+for (const id of CONTROL_IDS) el(id, "checkbox", "on");
 el("fType", "text", ""); el("fAltMin", "number", ""); el("fDistMax", "number", "");
 el("fGround", "select-one", "all", ["all", "air", "ground"]);
 el("fWatchlistList", "select-one", "", [""]);
@@ -235,7 +243,10 @@ class SchemaUnderNodeTest(unittest.TestCase):
         if not node:
             _skip("node not available")
         script = (_read("logic/state-values.js") + "\n" +
-                  _read("core/state-schema.js") + "\n" + HARNESS)
+                  _read("core/state-schema.js") + "\n" +
+                  # STATE_CONTROLS is private to state-schema.js.
+                  "const CONTROL_IDS = %s;\n" % json.dumps(list(state_controls(GM)))
+                  + HARNESS)
         with tempfile.TemporaryDirectory() as td:
             path = os.path.join(td, "harness.js")
             pathlib.Path(path).write_text(script)

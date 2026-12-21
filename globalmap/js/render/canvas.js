@@ -1,5 +1,13 @@
 "use strict";
+/* global COLORS, FALLBACK_GLYPH, clusterBadges, entries, followHex,
+   iconSvgCache, map, playback, selectedHex */
+/* exported pbItems, interestingLoadedAt, rareLoadedAt */
 
+let pbItems = [];   // playback snapshot: {hex, lat, lon, ac, best, look, labelHidden}
+let interestingLoadedAt = 0;
+let rareLoadedAt = 0;
+
+(() => {
 /* ---------- canvas marker layers ----------
    Aircraft and airports are drawn onto one <canvas> per layer
    instead of one DOM element per marker. With DOM markers, 10k
@@ -187,14 +195,14 @@ function planeBaseSprite(look, dpr) {
   const g = c.getContext("2d");
   g.scale(dpr, dpr);
   const m = box / 2, half = look.size / 2;
-  if (look.watch) ring(g, m, m, half + 5, "#00bcd4", 2, [4, 3]);
+  if (look.watch) ring(g, m, m, half + 5, COLORS.cyan, 2, [4, 3]);
   if (look.local) {
-    ring(g, m, m, half - 0.25, "#c0392b", 1.5);
-    ring(g, m, m, half - 2, "#fff", 2);
+    ring(g, m, m, half - 0.25, COLORS.crimson, 1.5);
+    ring(g, m, m, half - 2, COLORS.white, 2);
   }
   if (look.pa) {
     ring(g, m, m, half + 3, "rgba(0,0,0,.55)", 1);
-    ring(g, m, m, half + 2, "#f5b301", 2);
+    ring(g, m, m, half + 2, COLORS.gold, 2);
   }
   const w = glyphSprite.width / dpr;
   g.drawImage(glyphSprite, m - w / 2, m - w / 2, w, w);
@@ -231,7 +239,7 @@ function ring(ctx, x, y, r, color, width, dash) {
 function badge(ctx, x, y, bg, fg, ch) {
   ctx.beginPath(); ctx.arc(x, y, 7.5, 0, 2 * Math.PI);
   ctx.fillStyle = bg; ctx.fill();
-  ctx.lineWidth = 1; ctx.strokeStyle = "#111"; ctx.stroke();
+  ctx.lineWidth = 1; ctx.strokeStyle = COLORS.ink; ctx.stroke();
   ctx.fillStyle = fg; ctx.fillText(ch, x, y + 0.5);
 }
 function emergencyPulse(now) {   // CSS pulse: 1 -> 1.35, .8 s, alternate
@@ -256,18 +264,18 @@ function drawAircraftItem(layer, ctx, x, y, look, track, item, dpr, now) {
     ctx.font = "800 9px system-ui, sans-serif";
     ctx.textAlign = "center"; ctx.textBaseline = "middle";
     const o = half - 2.5 * scale;
-    if (look.pa) badge(ctx, x + o, y - o, "#f5b301", "#111", "!");
-    if (look.watch) badge(ctx, x + o, y + o, "#00bcd4", "#062a30", "★");
-    if (look.interesting) badge(ctx, x - o, y - o, "#ff9100", "#2a1500", "◆");
-    if (look.rare) badge(ctx, x - o, y + o, "#ab47bc", "#fff", "●");
+    if (look.pa) badge(ctx, x + o, y - o, COLORS.gold, COLORS.ink, "!");
+    if (look.watch) badge(ctx, x + o, y + o, COLORS.cyan, COLORS.deepCyan, "★");
+    if (look.interesting) badge(ctx, x - o, y - o, COLORS.orange, COLORS.cocoa, "◆");
+    if (look.rare) badge(ctx, x - o, y + o, COLORS.purple, COLORS.white, "●");
   }
   if (look.label) {
     ctx.font = "600 11px system-ui, sans-serif";
     ctx.textAlign = "left"; ctx.textBaseline = "middle";
     const lx = x + half - 2, ly = y - half + 12 * scale;
-    ctx.lineJoin = "round"; ctx.lineWidth = 3; ctx.strokeStyle = "#fff";
+    ctx.lineJoin = "round"; ctx.lineWidth = 3; ctx.strokeStyle = COLORS.white;
     ctx.strokeText(look.label, lx, ly);
-    ctx.fillStyle = "#111"; ctx.fillText(look.label, lx, ly);
+    ctx.fillStyle = COLORS.ink; ctx.fillText(look.label, lx, ly);
   }
   layer.hits.push(x, y, half + 2, item);
 }
@@ -292,10 +300,9 @@ function drawClusterBadge(layer, ctx, x, y, c, dpr) {
   ctx.drawImage(sp, x - 23, y - 23, 46, 46);
   ctx.font = "800 12px system-ui, sans-serif";
   ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  ctx.fillStyle = "#fff"; ctx.fillText(String(c.count), x, y + 0.5);
+  ctx.fillStyle = COLORS.white; ctx.fillText(String(c.count), x, y + 0.5);
   layer.hits.push(x, y, 17, c);
 }
-let pbItems = [];   // playback snapshot: {hex, lat, lon, ac, best, look, labelHidden}
 function drawAircraftCanvas(ctx, b, dpr) {
   const proj = makeProjector();
   const minX = b.min.x - 60, minY = b.min.y - 60,
@@ -335,4 +342,9 @@ function drawAircraftCanvas(ctx, b, dpr) {
 }
 const aircraftCanvas = new CanvasMarkerLayer({pane: "aircraft",
                                               draw: drawAircraftCanvas});
-let interestingLoadedAt = 0, rareLoadedAt = 0;
+
+Object.assign(globalThis, {
+  CanvasMarkerLayer, makeProjector, CanvasPoint, svgSprite,
+  aircraftCanvas,
+});
+})();

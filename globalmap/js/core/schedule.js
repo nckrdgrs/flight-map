@@ -1,5 +1,6 @@
 "use strict";
 
+(() => {
 /* ---------- background schedules ----------
    schedule(name, fn, everyMs, when): run fn every everyMs ms. The
    page's schedules are all listed in setupSchedules() (main.js).
@@ -36,3 +37,8 @@ function setupScheduler() {
     for (const s of schedules) if (s.missed) runSchedule(s, false);
   });
 }
+
+Object.assign(globalThis, {
+  schedule, setupScheduler,
+});
+})();

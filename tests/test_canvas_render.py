@@ -81,7 +81,7 @@ class CanvasWiringTest(unittest.TestCase):
     def test_selected_trail_and_corridors_on_canvas(self):
         self.assertIn("renderer: selectedTrailRenderer", HTML)
         # hover line stays SVG so scrubbing keeps its mouse events
-        self.assertIn("{color: \"#000\", weight: 16, opacity: 0, "
+        self.assertIn("{color: COLORS.black, weight: 16, opacity: 0, "
                       "interactive: true})", HTML)
         self.assertIn("renderer: corridorRenderer", HTML)
         self.assertIn("corridorItems = items;", HTML)

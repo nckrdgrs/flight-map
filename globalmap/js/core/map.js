@@ -1,5 +1,9 @@
 "use strict";
+/* exported cartoApiKey */
 
+let cartoApiKey = "";
+
+(() => {
 /* ---------- map & layers ---------- */
 /* Finer zoom (2026-12-18): quarter-level snap + half-level
    button/keyboard/double-click steps, and 120 wheel pixels per
@@ -42,7 +46,6 @@ const BASEMAPS = {
                      FLIGHT_ATTRIBUTION}}
 };
 let baseLayer = null;
-let cartoApiKey = "";
 function setBasemap(name) {
   const def = Object.prototype.hasOwnProperty.call(BASEMAPS, name)
     ? BASEMAPS[name] : BASEMAPS.osm;
@@ -61,3 +64,8 @@ function setupMap() {
   L.control.scale({position: "bottomleft"}).addTo(map);
   setBasemap("osm");
 }
+
+Object.assign(globalThis, {
+  map, BASEMAPS, setBasemap, setupMap,
+});
+})();

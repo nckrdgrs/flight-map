@@ -317,9 +317,11 @@ function expect(cond, msg) { if (!cond) throw new Error(msg); }
 
   await check("one filter click runs one applyFilters; typing is debounced", async () => {
     const n = await page.evaluate(async () => {
-      const real = applyFilters;
+      /* applyFilters is private to filters.js; it calls the shared
+         updateNearest once per run, which a global wrapper can see. */
+      const real = updateNearest;
       let calls = 0;
-      window.applyFilters = () => { calls++; real(); };
+      window.updateNearest = () => { calls++; real(); };
       try {
         const box = $("fWatchlist");
         box.click(); box.click();            // on, off: two runs
@@ -332,7 +334,7 @@ function expect(cond, msg) { if (!cond) throw new Error(msg); }
         t.value = ""; t.dispatchEvent(new Event("input"));
         await new Promise(r => setTimeout(r, 400));
         return {clicks, typed};
-      } finally { window.applyFilters = real; }
+      } finally { window.updateNearest = real; }
     });
     expect(n.clicks === 2 && n.typed === 1, JSON.stringify(n));
   });
