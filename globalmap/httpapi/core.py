@@ -292,6 +292,8 @@ class Handler(StaticRoutes,
         "/api/wikipedia-image": LookupRoutes.get_wikipedia_image,
         "/api/report-days": PageRoutes.get_report_days,
         "/api/live-events": PageRoutes.get_live_events,
+        "/api/page-stats": PageRoutes.get_page_stats,
+        "/api/collection": PageRoutes.get_collection,
     }
     GET_PREFIX_ROUTES = [
         (lambda path: path.startswith("/api/detail/"),
@@ -322,6 +324,8 @@ class Handler(StaticRoutes,
          LookupRoutes.get_airframes),
         (lambda path: path.startswith("/api/report/"),
          PageRoutes.get_report),
+        (lambda path: path.startswith("/api/aircraft-profile/"),
+         PageRoutes.get_aircraft_profile),
         (lambda path: path.startswith(("/report/", "/aircraft/", "/year/")),
          StaticRoutes.get_pages),
     ]

@@ -72,9 +72,35 @@ body.pages { height: auto; min-height: 100dvh; background: var(--ink);
   background: var(--sky); border-radius: 0 4px 4px 0; }
 .columns { display: grid; gap: 16px;
   grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.columns.pairs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 
 .chips { list-style: none; margin: 0; padding: 0; display: flex;
   flex-wrap: wrap; gap: 4px 14px; }
+
+.type-filter { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
+.pages .type-filter > * { min-height: 40px; box-sizing: border-box;
+  padding: 0 14px; background: var(--field); color: var(--text);
+  font: inherit; border: 1px solid var(--field-border); border-radius: 6px; }
+.pages .type-filter > [aria-pressed="true"] { background: var(--accent);
+  color: var(--white); }
+.type-filter > input { flex: 1 1 140px; min-width: 0; max-width: 260px; }
+.type-grid { list-style: none; margin: 0; padding: 0; display: grid;
+  gap: 8px; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); }
+.type-cell { display: grid; justify-items: center; gap: 2px;
+  padding: 8px 4px; border: 1px solid var(--border); border-radius: 6px; }
+.type-cell[hidden] { display: none; }
+.type-cell.missing { color: var(--text-dim); border-style: dashed; }
+.type-cell.missing .type-icon { opacity: 0.5; }
+.type-icon { width: 36px; height: 36px; background: currentColor;
+  -webkit-mask: var(--type-icon) center / contain no-repeat;
+  mask: var(--type-icon) center / contain no-repeat; }
+
+.track-map { height: 380px; margin: 0 0 12px; border-radius: 6px;
+  z-index: 0; }
+.pages .track-map a { color: var(--accent); }
+.pages .link-button { background: none; border: 0; padding: 0; font: inherit;
+  color: var(--pale-blue); text-decoration: underline; cursor: pointer;
+  white-space: nowrap; }
 
 .page-chart { margin: 0; }
 .page-chart svg { display: block; width: 100%; height: 160px;
@@ -88,5 +114,5 @@ body.pages { height: auto; min-height: 100dvh; background: var(--ink);
 .chart-labels span { overflow: visible; white-space: nowrap; }
 
 @media (max-width: 700px) {
-  .feature, .columns { grid-template-columns: minmax(0, 1fr); }
+  .feature, .columns, .columns.pairs { grid-template-columns: minmax(0, 1fr); }
 }

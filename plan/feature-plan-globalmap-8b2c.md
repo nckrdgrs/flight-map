@@ -488,7 +488,7 @@ From here on, "the test command" also has `--deselect tests/test_e2e_pages.py::E
 
 ### Phase 5: Stats, Collection and Aircraft profile
 
-- [ ] **5.1** Stats
+- [x] **5.1** Stats
   - Details:
     - `globalmap/insights.py` (new), `stats(now=None)`, served as `GET /api/page-stats`, cached 600 s. Its SQL lives in new `DailyMixin` readers: `ledger()` (iterates `seen_aircraft`), `new_per_day(since)`, `longest_gaps(limit)`. One pass over `ledger()` for `total`, `since`, `top_airframes` (20 by `sightings`), `top_types` (20: `t`, aircraft, visits), `top_operators` (20, by last callsign, with names), `top_countries` (20), `rarest_types` (20 with the fewest airframes, then fewest visits; only codes matching `^[A-Z][A-Z0-9]{1,3}$`).
     - `records`: merge `records` from all stored reports and today's `dayreport.get`, best 5 distinct hexes each. `most_seen` is `top_airframes`; `longest_gaps` is the top 10 of `seen_gaps`.
@@ -498,14 +498,14 @@ From here on, "the test command" also has `--deselect tests/test_e2e_pages.py::E
   - Depends on: 3.3, 4.3
   - Verify: `python3 -m pytest -q tests/test_insights.py` -> passes with exact values for a seeded ledger; `/stats` added to `pages.js` with the seeded most-seen registration
 
-- [ ] **5.2** Collection
+- [x] **5.2** Collection
   - Details:
     - `insights.collection()`, `GET /api/collection`, cached 600 s: `{groups: [{category, caught, total, types: [{t, icon, aircraft, visits, first_ts}]}], extra: [...], caught, total}`. Known types are `icons.TYPE_CATEGORY` minus its 13 codes over four characters, which no feed can send, plus the real helicopter designators `A109 A119 A139 A169 A189` (icons `aw109` to `aw189`), kept as a constant in `insights.py`; `icon` is `icons.icons_manifest()["types"][t]`; missing types have `aircraft: 0`. `extra` holds caught types outside the table that match the regex in 5.1, at most 500 by most aircraft.
     - `js/pages/collection.js` (new), route `/collection`, nav "Collection": "Caught 214 of 268 types" (both numbers from the API), a filter (All / Caught / Missing), a search box, one grid per category. A cell shows the icon as a CSS mask (`mask: url(/icons/<icon>.svg) center / contain no-repeat` plus the `-webkit-` form) coloured by the text colour, dimmed when missing, the typecode and the aircraft count; its title gives the first-caught date.
   - Depends on: 5.1
   - Verify: a test that a seeded B738 is caught and A388 missing with `aircraft: 0`, and `A139` is caught in the helicopter group; `/collection` in `pages.js` with the exact "Caught N of M types" for the seed
 
-- [ ] **5.3** Aircraft profile
+- [x] **5.3** Aircraft profile
   - Details:
     - `insights.profile(hex)`, `GET /api/aircraft-profile/<hex>`; hex must match `~?[0-9a-zA-Z-]{1,16}` (else 400), unknown: 404 `{"error": "never seen"}`. Returns the ledger row, `country`, operator code and name, `pa` (Plane-Alert entry), `live` (in `airspace.aircraft`), `days` from `aircraft_days()`, `hours` (24 counts of days seen in each hour), `callsigns` (`[{flight, days}]`), `visits` from `visits_for(hex, 50)`, `emergencies`.
     - `js/pages/aircraft.js` (new), route `/aircraft/<hex>`, no nav entry: header with photo card, registration, type, operator, country, Plane-Alert details, first and last seen, visits, and "Show on map" (`/#sel=<hex>`) when live. Then usual hours (column chart), callsigns (bar list), nearby passes (table), and "Every day seen" (table: day, from-to, visits, callsigns, "Show track").
@@ -681,3 +681,12 @@ Independently reviewed on 2026-12-22 by a read-only subagent: 1 blocker, 8 gaps,
   - Aircraft links lead to `/aircraft/<hex>`, which says "Page not found" until 5.3 adds that page.
   - 4.5: the test waits on `/api/report-days`, not `/api/report/live`: asked before the first ledger write, the latter caches "no data" for 60 s.
   - Phase check: done by the browser test (map link to yesterday, Live redraws after 30 s, both widths, history off).
+- 2026-12-22: Phase 5 done. Corrections, none of which changes a table or a planned interface:
+  - 5.1: `/api/page-stats` and `/api/collection` are cached 30 s instead of 600 s while the ledger is under an hour old, so a new install does not show zeros for ten minutes.
+  - 5.1: records also read yesterday's report through `dayreport.get`, because it is stored only some minutes after midnight. Only the `records` part of stored reports is read, not the whole JSON.
+  - 5.1: "Most seen" shows the first 5 of `top_airframes`; all 20 are in the bar list. `/api/page-stats` also has `distinct` counts, as the day report does.
+  - 5.2: a type's first-caught date is the first sighting of its earliest aircraft. The "Also caught" group lists `extra` and does not count towards the total.
+  - 5.3: in the profile, `visits` is the number of all visits and the nearby ones are in `passes`. The page also lists the aircraft's emergencies, if any, and links each day to its report.
+  - 5.3: `HOURS` moved from `report.js` to `charts.js`. `createTrackMap().setTime()` and `remove()` have no page using them until 6.4; the browser test covers them.
+  - Measured on 500,000 synthetic aircraft: stats 1.2 s, collection 0.3 s, at most once per cache period.
+  - Phase check: both browser tests and the test command pass; lint has no errors.

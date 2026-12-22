@@ -19,7 +19,9 @@ DAY = test_dayreport.DAY
 # Every endpoint in httpapi/pages.py: add new ones here.
 ENDPOINTS = ["/api/report/live", "/api/report/2026-12-22",
              "/api/report/nonsense", "/api/report-days",
-             "/api/live-events"]
+             "/api/live-events", "/api/page-stats",
+             "/api/collection",
+             "/api/aircraft-profile/400001", "/api/aircraft-profile/no.hex"]
 
 
 class PagesApiTest(test_dayreport.ReportCase):
@@ -78,6 +80,28 @@ class PagesApiTest(test_dayreport.ReportCase):
         self.assertEqual(self.get("/api/live-events"), ({"events": [
             {"ts": now - 60, "kind": "emergency", "hex": "400001",
              "flight": "", "text": "squawked 7700"}]}, 200))
+
+    def test_page_stats(self):
+        self.seed()
+        data, code = self.get("/api/page-stats")
+        self.assertEqual((code, data["total"]), (200, 4))
+
+    def test_collection(self):
+        self.seed()
+        data, code = self.get("/api/collection")
+        self.assertEqual((code, data["caught"], data["total"]),
+                         (200, 2, 268))
+
+    def test_aircraft_profile(self):
+        self.seed()
+        data, code = self.get("/api/aircraft-profile/AE0001")
+        self.assertEqual((code, data["hex"], data["r"]),
+                         (200, "ae0001", "60-0001"))
+        self.assertEqual(self.get("/api/aircraft-profile/abcdef"),
+                         ({"error": "never seen"}, 404))
+        for bad in ("a.b", "~", "a" * 17, "%27--"):
+            self.assertEqual(self.get("/api/aircraft-profile/" + bad),
+                             ({"error": "bad hex"}, 400), bad)
 
 
 class RecorderStageTest(test_dayreport.ReportCase):

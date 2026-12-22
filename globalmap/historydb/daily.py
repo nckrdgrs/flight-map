@@ -313,6 +313,62 @@ class DailyMixin:
                                 " WHERE ts>=? AND ts<? GROUP BY source"
                                 " ORDER BY source", (start, end))}}
 
+    # ---- all-time numbers (see insights.py) ----
+    def ledger(self):
+        """Iterate over every aircraft ever seen: (hex, first_ts,
+        last_ts, type, flight, reg, military, sightings)."""
+        if not self.enabled:
+            return iter(())
+        return iter(self._reader().execute(
+            "SELECT hex,first_ts,last_ts,type,flight,reg,military,"
+            "sightings FROM seen_aircraft"))
+
+    def ledger_row(self, hex_id):
+        """One aircraft's ledger() row, or None."""
+        if not self.enabled:
+            return None
+        return self._reader().execute(
+            "SELECT hex,first_ts,last_ts,type,flight,reg,military,"
+            "sightings FROM seen_aircraft WHERE hex=?",
+            (hex_id,)).fetchone()
+
+    def type_totals(self):
+        """{type: (aircraft, visits, first_ts)} ever seen."""
+        if not self.enabled:
+            return {}
+        return {r[0]: r[1:] for r in self._reader().execute(
+            "SELECT type,COUNT(*),SUM(sightings),MIN(first_ts)"
+            " FROM seen_aircraft WHERE type<>'' GROUP BY type")}
+
+    def new_per_day(self, since):
+        """{"YYYY-MM-DD": aircraft first seen on that local day}."""
+        if not self.enabled:
+            return {}
+        return dict(self._reader().execute(
+            "SELECT strftime('%Y-%m-%d',first_ts,'unixepoch',"
+            "'localtime'),COUNT(*) FROM seen_aircraft"
+            " WHERE first_ts>=? GROUP BY 1", (since,)).fetchall())
+
+    def longest_gaps(self, limit=10):
+        """The longest absences, one per aircraft: ledger() rows
+        plus gap_s and returned_ts."""
+        if not self.enabled:
+            return []
+        return self._reader().execute(
+            "SELECT s.hex,s.first_ts,s.last_ts,s.type,s.flight,s.reg,"
+            "s.military,s.sightings,g.gap_s,g.returned_ts"
+            " FROM seen_gaps g JOIN seen_aircraft s ON s.hex=g.hex"
+            " ORDER BY g.gap_s DESC,g.hex LIMIT ?",
+            (int(limit),)).fetchall()
+
+    def report_records(self):
+        """[records] of every stored report, by day."""
+        if not self.enabled:
+            return []
+        return [json.loads(r[0]) for r in self._reader().execute(
+            "SELECT json_extract(data,'$.records') FROM day_reports"
+            " ORDER BY day") if r[0]]
+
     # ---- airline names (see operators.py) ----
     def airline_names(self):
         """{code: (name, fetched_ts)}; the name is "" when the code

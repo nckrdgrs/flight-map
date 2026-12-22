@@ -39,16 +39,24 @@ function table(columns, rows) {
     el("tbody", null, rows.map(row => el("tr", null,
       columns.map(c => el("td", null, c.cell(row)))))));
 }
-/* items: [{label, n}], largest first or not; bars share one scale. */
+/* items: [{label, n, href}], largest first or not; bars share one
+   scale; href is optional. */
 function barList(items) {
   const max = Math.max(1, ...items.map(i => i.n));
   return el("ul", {class: "bars"}, items.map(i => {
     const bar = el("span");
     bar.style.width = 100 * i.n / max + "%";
-    return el("li", null, el("span", {text: i.label}),
+    return el("li", null, i.href ? el("a", {href: i.href, text: i.label})
+      : el("span", {text: i.label}),
       el("span", {class: "bar-track", "aria-hidden": "true"}, bar),
       el("span", {text: fmtCount(i.n)}));
   }));
+}
+/* items: [{key, n, name}] as the API sends top lists. */
+function keyBars(items) {
+  return items.length ? barList(items.map(i => ({
+    label: i.name ? i.name + " (" + i.key + ")" : i.key, n: i.n})))
+    : note("None identified.");
 }
 function fmtCount(n) { return n == null ? "—" : n.toLocaleString(); }
 function fmtWhen(ts) {
@@ -61,9 +69,15 @@ function fmtDay(text) {
   return new Date(text + "T00:00:00Z").toLocaleDateString([], {timeZone: "UTC",
     weekday: "long", day: "numeric", month: "long", year: "numeric"});
 }
+/* A time -> "Dec 22, 2026" in the reader's language and zone. */
+function fmtDate(ts) {
+  return new Date(ts * 1000).toLocaleDateString([],
+    {day: "numeric", month: "short", year: "numeric"});
+}
 function aircraftName(row) { return row.flight || row.r || row.hex; }
+function aircraftUrl(row) { return "/aircraft/" + encodeURIComponent(row.hex); }
 function aircraftLink(row) {
-  return el("a", {href: "/aircraft/" + encodeURIComponent(row.hex),
+  return el("a", {href: aircraftUrl(row),
                   class: row.military ? "mil-text" : null,
                   text: aircraftName(row)});
 }
@@ -121,7 +135,7 @@ function photoCard(row, caption) {
 }
 
 Object.assign(globalThis, {
-  el, note, section, tiles, table, barList, fmtCount, fmtWhen, fmtDay,
-  aircraftLink, photoCard,
+  el, note, section, tiles, table, barList, keyBars, fmtCount, fmtWhen, fmtDay,
+  fmtDate, aircraftUrl, aircraftLink, photoCard,
 });
 })();

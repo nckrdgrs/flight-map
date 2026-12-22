@@ -1,5 +1,6 @@
 "use strict";
-/* global $, schedule, setupScheduler, el, note, renderReport */
+/* global $, schedule, setupScheduler, el, note, renderReport,
+   renderStats, renderCollection, renderAircraft */
 
 (() => {
 /* ---------- which page is this? ----------
@@ -14,6 +15,13 @@ const ROUTES = [
   {path: /^\/report\/live$/, title: "Live report",
    nav: {href: "/report/live", label: "Live"},
    render: () => renderReport("live"), every: 30000},
+  {path: /^\/stats$/, title: "Stats", nav: {href: "/stats", label: "Stats"},
+   render: () => renderStats(), every: 0},
+  {path: /^\/collection$/, title: "Collection",
+   nav: {href: "/collection", label: "Collection"},
+   render: () => renderCollection(), every: 0},
+  {path: /^\/aircraft\/(~?[0-9a-zA-Z-]{1,16})$/, title: "Aircraft profile",
+   nav: null, render: m => renderAircraft(m[1]), every: 0},
 ];
 
 function errorText(e) {

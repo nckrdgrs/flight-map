@@ -1,0 +1,174 @@
+"""All-time statistics for the report pages, from the seen_aircraft
+ledger, the daily ledger and the stored day reports. Every function
+needs the history database to be on (httpapi/pages.py checks)."""
+import heapq
+import re
+import time
+from collections import Counter
+
+import airspace
+import countries
+import dayreport
+import days
+import historydb
+import icons
+import operators
+import planealert
+
+TOP_ROWS = 20
+RECORD_ROWS = 5
+GAP_ROWS = 10
+PASS_ROWS = 50
+NEW_DAYS = 30
+CACHE_S = 600
+YOUNG_CACHE_S = 30      # in the first hour the numbers grow fast
+# A real type designator: sources also send free text.
+TYPE_RE = re.compile(r"[A-Z][A-Z0-9]{1,3}")
+MAX_EXTRA_TYPES = 500
+# The icon table names these helicopters AW109 to AW189, which no
+# feed sends: designators have at most four characters.
+HELICOPTERS = ("A109", "A119", "A139", "A169", "A189")
+
+
+def cache_s(now=None):
+    """How long a page's data may be reused."""
+    now = time.time() if now is None else now
+    since = historydb.history.ledger_since()
+    return YOUNG_CACHE_S if since is None or now - since < 3600 else CACHE_S
+
+
+def _aircraft(row, **extra):
+    """A ledger() row as the pages want it."""
+    return dict(hex=row[0], flight=(row[4] or "").strip(), r=row[5] or "",
+                t=row[3] or "", military=bool(row[6]), visits=row[7],
+                country=countries.country_for_hex(row[0]), **extra)
+
+
+def _records(now):
+    """The best RECORD_ROWS aircraft of each kind over all days."""
+    today = days.day_key(now)
+    found = historydb.history.report_records()
+    # Yesterday too: its report is stored some minutes after midnight.
+    for day in (days.shift(today, -1), today):
+        report = dayreport.get(day, now)
+        if report:
+            found.append(report["records"])
+    out = {}
+    for kind in ("furthest", "highest", "fastest"):
+        best = {}
+        for records in found:
+            for row in records[kind]:
+                old = best.get(row["hex"])
+                if old is None or row["value"] > old["value"]:
+                    best[row["hex"]] = row
+        out[kind] = sorted(best.values(), key=lambda r: (
+            -r["value"], r["hex"]))[:RECORD_ROWS]
+    return out
+
+
+def _new_per_day(now):
+    """[{day, n}] of the last NEW_DAYS local days, oldest first."""
+    today = days.day_key(now)
+    window = [days.shift(today, -back) for back in range(NEW_DAYS)][::-1]
+    counts = historydb.history.new_per_day(days.day_bounds(window[0])[0])
+    return [{"day": days.day_text(day), "n": counts.get(days.day_text(day), 0)}
+            for day in window]
+
+
+def stats(now=None):
+    """What /api/page-stats sends."""
+    now = time.time() if now is None else now
+    hist = historydb.history
+    aircraft, visits = Counter(), Counter()      # by type
+    codes, nations = Counter(), Counter()
+
+    def counted():
+        for row in hist.ledger():
+            if row[3]:
+                aircraft[row[3]] += 1
+                visits[row[3]] += row[7]
+            code = operators.code(row[4])
+            if code:
+                codes[code] += 1
+            nations[countries.country_for_hex(row[0]) or "Unknown"] += 1
+            yield row
+
+    # One pass over the ledger: ranking it also counts it.
+    top = heapq.nsmallest(TOP_ROWS, counted(),
+                          key=lambda row: (-row[7], row[0]))
+    types = [{"t": t, "aircraft": n, "visits": visits[t]}
+             for t, n in aircraft.items()]
+    names = operators.names([e["key"] for e in dayreport._top(codes)])
+    return {
+        "total": sum(nations.values()), "since": hist.ledger_since(),
+        "distinct": {"types": len(aircraft), "operators": len(codes),
+                     "countries": len(set(nations) - {"Unknown"})},
+        "top_airframes": [_aircraft(row) for row in top],
+        "top_types": heapq.nsmallest(TOP_ROWS, types, key=lambda e: (
+            -e["aircraft"], -e["visits"], e["t"])),
+        "top_operators": dayreport._top(codes, names),
+        "top_countries": dayreport._top(nations),
+        "rarest_types": heapq.nsmallest(
+            TOP_ROWS, (e for e in types if TYPE_RE.fullmatch(e["t"])),
+            key=lambda e: (e["aircraft"], e["visits"], e["t"])),
+        "records": _records(now),
+        "longest_gaps": [_aircraft(row, gap_s=row[8], returned_ts=row[9])
+                         for row in hist.longest_gaps(GAP_ROWS)],
+        "new_per_day": _new_per_day(now)}
+
+
+def collection():
+    """What /api/collection sends: the known types, caught or not,
+    by category, and the caught types outside that table."""
+    known = {t: cat for t, cat in icons.TYPE_CATEGORY.items() if len(t) <= 4}
+    known.update(dict.fromkeys(HELICOPTERS, "helicopter"))
+    names = icons.icons_manifest()["types"]
+    totals = historydb.history.type_totals()
+
+    def entry(t):
+        aircraft, visits, first_ts = totals.get(t, (0, 0, None))
+        return {"t": t, "icon": names.get(t, "fallback"),
+                "aircraft": aircraft, "visits": visits,
+                "first_ts": first_ts}
+
+    groups = []
+    for category in icons.ICON_CATEGORIES:
+        types = [entry(t) for t in sorted(known) if known[t] == category]
+        if types:
+            groups.append({"category": category, "types": types,
+                           "caught": sum(e["aircraft"] > 0 for e in types),
+                           "total": len(types)})
+    extra = [entry(t) for t in totals
+             if t not in known and TYPE_RE.fullmatch(t)]
+    extra.sort(key=lambda e: (-e["aircraft"], e["t"]))
+    return {"groups": groups, "extra": extra[:MAX_EXTRA_TYPES],
+            "caught": sum(g["caught"] for g in groups),
+            "total": len(known)}
+
+
+def profile(hex_id):
+    """What /api/aircraft-profile sends, or None when the aircraft
+    was never seen. visits counts all visits, passes lists the
+    latest ones near the receiver."""
+    hist = historydb.history
+    row = hist.ledger_row(hex_id)
+    if row is None:
+        return None
+    seen = hist.aircraft_days(hex_id)
+    hours = [sum(d["hours"] >> h & 1 for d in seen) for h in range(24)]
+    callsigns = Counter(f for d in seen for f in d["flights"])
+    code = operators.code(row[4])
+    with airspace.lock:
+        live = hex_id in airspace.aircraft
+    return _aircraft(
+        row, first_ts=row[1], last_ts=row[2], op=code,
+        op_name=operators.names([code]).get(code) if code else None,
+        pa=planealert.plane_alert_lookup(hex_id), live=live,
+        days=[{"day": days.day_text(d["day"]),
+               **{k: d[k] for k in ("first_ts", "last_ts", "visits",
+                                    "flights")}} for d in seen],
+        hours=hours,
+        callsigns=[{"flight": f, "days": n} for f, n in sorted(
+            callsigns.items(), key=lambda kv: (-kv[1], kv[0]))],
+        passes=hist.visits_for(hex_id, PASS_ROWS),
+        emergencies=hist.emergencies_for(hex_id))
