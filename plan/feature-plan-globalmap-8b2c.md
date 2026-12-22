@@ -589,7 +589,7 @@ From here on, "the test command" also has `--deselect tests/test_e2e_pages.py::E
 
 ### Phase 8: Airports
 
-- [ ] **8.1** Infer movements in `globalmap/movements.py` (new), `MovementTracker`
+- [x] **8.1** Infer movements in `globalmap/movements.py` (new), `MovementTracker`
   - Details:
     - **Airports considered:** large, medium and small airports in the box around `NEARBY_RADIUS_NM`, from `airports.airports_db.query(bbox, types, 5000)`, refreshed hourly; `None` or disabled gives no movements. Large airports come first in that query, so a truncated answer drops small fields.
     - **Low zone:** within 5 nm of an airport and `alt_baro` at most 3,000 ft above its `elev_ft` (missing counts as 0), or `"ground"`. Pre-filter by latitude and longitude difference. When several match, take the smallest distance × weight (large 1, medium 1.5, small 3), so a strip under an approach path does not take the arrival. Skip helicopters (`icons.category_for_type(t) == "helicopter"`).
@@ -604,7 +604,7 @@ From here on, "the test command" also has `--deselect tests/test_e2e_pages.py::E
   - Depends on: 2.1
   - Verify: `python3 -m pytest -q tests/test_movements.py` -> passes with one synthetic track per rule above, an overflight at 2,500 ft (nothing), a helicopter (nothing), and a small strip under a large airport's approach (goes to the large one)
 
-- [ ] **8.2** Store, record and show
+- [x] **8.2** Store, record and show
   - Details:
     - Table `airport_movements (ts REAL, airport TEXT, kind TEXT, hex TEXT, flight TEXT, type TEXT, military INTEGER)`, index on `ts`; `log_movements(items)` and `movements(start, end, airport=None)` in `NearbyMixin`; prune by `DAILY_RETENTION_DAYS`.
     - `recorder.py`: stage `_warn("airport movements", exc)` with one module-level tracker, every cycle when `hist_on` and a receiver position is set.
@@ -718,3 +718,14 @@ Independently reviewed on 2026-12-22 by a read-only subagent: 1 blocker, 8 gaps,
 - 2026-12-22: Added after Phase 7, on request: the map's detector finds slow orbits too, and position scatter no longer counts as turning.
   - `_trail_bearings()` leaves out points less than 0.3 nm apart, in place of the 0.25 nm step in `anomalies.py`; `_heading_turn()` ignores heading changes up to 30 degrees around a trailing reference.
   - With the code of 7.3, straight flights at 60-80 kt with 50 m of scatter were logged as orbits. In simulations none is flagged now, up to 100 m, and all circles from 0.2 nm radius still are.
+- 2026-12-22: Phase 8 done. Corrections, none of which changes the planned table:
+  - 8.1: the airport is taken from the lowest point or the first ground report, not from where the zone was entered. Otherwise a strip farther out on the approach would keep the arrival.
+  - 8.1: a go-around also needs a descent of at least 500 ft inside the zone, as an arrival by silence does. Without it, a slow climb over a strip would count.
+  - 8.1: "on the ground" needs two ground reports in a row, because some aircraft send one in flight. An aircraft that left one zone counts as `from_air` in the next, so a low flight between two strips gives a departure and an arrival.
+  - 8.1: an arrival with a ground report has the time and callsign of that report, also when it is only logged after silence. Only airports inside `NEARBY_RADIUS_NM` count, and aircraft are followed 10 nm beyond it.
+  - 8.1: aircraft first seen on final, or already in the zone when globalmap starts, give no arrival, as planned.
+  - 8.2: the function is `insights.airport_movements`, because `airports` is a module there. `airports` in the answer always lists the whole day; `hours` and `items` follow the `airport` filter. Go-arounds come first in `items`, so the cut at 500 cannot drop them; `total` says how many there are.
+  - 8.2: a day recorded before airports were turned off is still shown, below the "Airports are off" line.
+  - Measured: 24 ms per recorder pass with 12,000 aircraft, 1,500 of them nearby, and 900 airports.
+  - Checked: both browser tests and the test command pass; lint has no errors. A live run with two synthetic aircraft logged one go-around and one departure.
+  - Phase check (needs manual check): after a day with reception of a nearby airport, compare five arrivals on `/airports` with a public arrivals board and note the result here.

@@ -1,6 +1,6 @@
 """Nearby visits: one row per pass within NEARBY_RADIUS_NM of the
-receiver, from any source, with its closest point. Also the log of
-anomalies found there (History mixin)."""
+receiver, from any source, with its closest point. Also the logs of
+anomalies and airport movements found there (History mixin)."""
 import time
 
 import values
@@ -16,6 +16,8 @@ COLS = ("hex", "flight", "type", "reg", "military", "start_ts",
         "end_ts", "min_nm", "min_ts", "min_alt", "low_alt")
 # In the order of the table's columns.
 ANOMALY_KEYS = ("ts", "hex", "kind", "flight", "t", "lat", "lon", "detail")
+MOVEMENT_KEYS = ("ts", "airport", "kind", "hex", "flight", "type",
+                 "military")
 
 
 def _text(value):
@@ -208,3 +210,29 @@ class NearbyMixin:
             "SELECT ts,hex,kind,flight,type,lat,lon,detail FROM anomalies"
             " WHERE %s AND %s ORDER BY ts DESC LIMIT ?"
             % (where, NOT_GROUND), args + [int(limit)])]
+
+    # ---- airport movements ----
+    def log_movements(self, items):
+        """Store what MovementTracker.update() returned."""
+        if not self.enabled or not items:
+            return
+        with self._lock, self._conn:
+            self._conn.executemany(
+                "INSERT INTO airport_movements VALUES (?,?,?,?,?,?,?)",
+                [[item[k] for k in MOVEMENT_KEYS] for item in items])
+
+    def movements(self, start, end, airport=None):
+        """Movements from start up to end, newest first."""
+        if not self.enabled:
+            return []
+        where, args = "ts>=? AND ts<?", [start, end]
+        if airport is not None:
+            where += " AND airport=?"
+            args.append(airport)
+        return [{"ts": r[0], "airport": r[1], "kind": r[2], "hex": r[3],
+                 "flight": r[4] or "", "t": r[5] or "",
+                 "military": bool(r[6])}
+                for r in self._reader().execute(
+                    "SELECT %s FROM airport_movements WHERE %s AND %s"
+                    " ORDER BY ts DESC"
+                    % (",".join(MOVEMENT_KEYS), where, NOT_GROUND), args)]

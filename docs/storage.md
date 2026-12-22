@@ -58,6 +58,11 @@ aircraft off the usual corridors and aircraft that lose their GPS
 accuracy, each at most once per aircraft in 6 hours. It is kept 90
 days.
 
+`airport_movements` has one row per arrival, departure or go-around at
+an airport within `NEARBY_RADIUS_NM`, inferred from positions and
+pressure altitude. It needs `READSB_LAT`/`READSB_LON` and
+`AIRPORTS_ENABLE`, and is kept `DAILY_RETENTION_DAYS` days.
+
 The scheduled backups include all of these tables, so each backup
 file grows by the same amount.
 

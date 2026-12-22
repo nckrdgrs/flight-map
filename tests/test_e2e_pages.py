@@ -122,6 +122,14 @@ def seed(path, today):
                           "kind": kind, "flight": "ODD" + hex_id[-2:],
                           "t": "A320", "lat": 40.7, "lon": -74.0,
                           "detail": detail})
+    hist.log_movements([
+        {"ts": start + hour * 3600, "airport": ident, "kind": kind,
+         "hex": hex_id, "flight": flight, "type": "A320", "military": False}
+        for hour, ident, kind, hex_id, flight in (
+            (9, "XSEED", "arrival", "400001", "ARR01"),
+            (9.5, "XSEED", "go-around", "400002", "AROUND2"),
+            (11, "XSEED", "departure", "400001", "DEP01"),
+            (12, "XTWO", "arrival", "3c6444", "ARR02"))])
     hist._conn.execute("INSERT INTO seen_gaps VALUES ('c01234',?,?)",
                        (12 * 86400 + 3600, int(start)))
     track = [[end - 1800 + i * 60, 40.7 + i / 100, -74.0, 30000 - i * 500,

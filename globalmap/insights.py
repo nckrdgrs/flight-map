@@ -18,6 +18,7 @@ import days
 import geo
 import historydb
 import icons
+import movements
 import net
 import operators
 import planealert
@@ -40,6 +41,7 @@ LATE_MIN = 60
 ANOMALY_DAYS = 7
 ANOMALY_ROWS = 300       # of each kind
 GPS_ALERT_AIRCRAFT = 3   # in one clock hour
+MOVEMENT_ROWS = 500
 AIRPORT_NM = 4          # a vehicle this close belongs to the airport
 AIRPORT_CELL = 0.05     # degrees: vehicles looked up together
 NEW_DAYS = 30
@@ -385,6 +387,41 @@ def patterns(now=None):
         "anomalies_truncated": any(len(rows) > ANOMALY_ROWS
                                    for rows in found.values()),
         "gps_alert": _gps_alert(found["gps-degraded"]),
+        "nearby_radius_nm": config.NEARBY_RADIUS_NM,
+        "receiver_set": values.valid_lat_lon(config.RECEIVER_LAT,
+                                             config.RECEIVER_LON)}
+
+
+def airport_movements(day, ident=None):
+    """What /api/airport-movements sends: one local day, of all
+    airports nearby; hours and items of one when ident is given."""
+    db = airports.airports_db
+    rows = historydb.history.movements(*days.day_bounds(day))
+    known = {a["ident"]: a for a in movements.nearby_airports()}
+    counts = {}
+    for row in rows:
+        counts.setdefault(row["airport"], Counter())[row["kind"]] += 1
+    if ident is not None:
+        rows = [row for row in rows if row["airport"] == ident]
+    hours = {"arrival": [0] * 24, "departure": [0] * 24}
+    for row in rows:
+        if row["kind"] in hours:
+            hours[row["kind"]][time.localtime(row["ts"]).tm_hour] += 1
+    # Go-arounds first, so that a busy day cannot cut them off.
+    items = sorted(rows, key=lambda row: row["kind"] != "go-around")
+    return {
+        "day": days.day_text(day),
+        "airports": [
+            {"ident": i, "name": known.get(i, {}).get("name") or "",
+             "type": known.get(i, {}).get("type"),
+             "arrivals": n["arrival"], "departures": n["departure"],
+             "go_arounds": n["go-around"]}
+            for i, n in sorted(counts.items(),
+                               key=lambda c: (-sum(c[1].values()), c[0]))],
+        "hours": {"arrivals": hours["arrival"],
+                  "departures": hours["departure"]},
+        "items": items[:MOVEMENT_ROWS], "total": len(items),
+        "enabled": db is not None and db.enabled,
         "nearby_radius_nm": config.NEARBY_RADIUS_NM,
         "receiver_set": values.valid_lat_lon(config.RECEIVER_LAT,
                                              config.RECEIVER_LON)}

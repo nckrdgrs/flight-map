@@ -210,6 +210,13 @@ class History(SightingsMixin, CoverageMixin, RhythmMixin, ReportsMixin,
                 " type TEXT, lat REAL, lon REAL, detail TEXT)",
                 "CREATE INDEX IF NOT EXISTS idx_anomaly_ts"
                 " ON anomalies(ts)",
+                # Arrivals, departures and go-arounds at airports
+                # near the receiver (see movements.py).
+                "CREATE TABLE IF NOT EXISTS airport_movements ("
+                " ts REAL, airport TEXT, kind TEXT, hex TEXT,"
+                " flight TEXT, type TEXT, military INTEGER)",
+                "CREATE INDEX IF NOT EXISTS idx_movement_ts"
+                " ON airport_movements(ts)",
                 # One row per 7500/7600/7700 event (see
                 # emergencies.py); track is JSON
                 # [[ts, lat, lon, alt, gs], ...].
@@ -393,6 +400,8 @@ class History(SightingsMixin, CoverageMixin, RhythmMixin, ReportsMixin,
             for table, days in (("source_samples", 7),
                                 ("stats_samples", 90),
                                 ("anomalies", 90),
+                                ("airport_movements",
+                                 config.DAILY_RETENTION_DAYS),
                                 ("visitor_log", 365)):
                 self._conn.execute(
                     "DELETE FROM %s WHERE ts < ?" % table,
