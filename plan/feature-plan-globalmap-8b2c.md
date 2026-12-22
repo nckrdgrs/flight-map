@@ -293,7 +293,7 @@ The recorder also stores passes near the receiver and every emergency with its t
 ### Phase 3: Report engine and API
 Day reports are built, stored after midnight and served as JSON.
 
-- [ ] **3.1** Add `globalmap/countries.py` (new) and `tests/test_countries.py` (new)
+- [x] **3.1** Add `globalmap/countries.py` (new) and `tests/test_countries.py` (new)
   - Details: `_TABLE` is the string below; parse it once at import into sorted `(start, end, name)`. `country_for_hex(hex_id) -> name | None` uses `bisect`, returning `None` for `~` addresses, non-hex and unassigned ranges.
     ```text
     004000-0043FF Zimbabwe; 006000-006FFF Mozambique; 008000-00FFFF South Africa;
