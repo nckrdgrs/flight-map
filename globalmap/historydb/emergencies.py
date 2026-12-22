@@ -212,10 +212,15 @@ class EmergencyMixin:
                     "military,heard,lat,lon,closed,%s"
                     " FROM emergencies WHERE %s" % (track, where), args)]
 
-    def emergencies(self, since, squawk=None, heard=False, limit=500):
-        """Events that began after since, newest first, without
-        their track but with its number of points."""
+    def emergencies(self, since, squawk=None, heard=False, limit=500,
+                    until=None):
+        """Events that began from since until until (not included),
+        newest first, without their track but with its number of
+        points."""
         where, args = "start_ts>=?", [since]
+        if until is not None:
+            where += " AND start_ts<?"
+            args.append(until)
         if squawk:
             where += " AND instr(squawk,?)>0"
             args.append(squawk)

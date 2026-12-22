@@ -37,6 +37,7 @@ globalmap/hotcold.py    QuestDB -> Parquet compaction, routed reads
 globalmap/recorder.py   background loop: record, scan, compact, back up
 globalmap/analysis.py   detectors: interesting, passes, corridors,
                         dead sectors, receiver stats
+globalmap/dayreport.py  builds one day's report from the daily ledger
 globalmap/feedhealth.py feed health + /api/stats
 globalmap/views.py      snapshot, search, detail payloads
 globalmap/trail.py      selected-trail backfill + GPX/KML/CSV export

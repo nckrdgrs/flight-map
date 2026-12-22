@@ -374,7 +374,7 @@ Day reports are built, stored after midnight and served as JSON.
   - Depends on: none
   - Verify: `python3 -m pytest -q tests/test_operators.py tests/test_docs.py` -> passes (list, dict, wrong code, junk, 404 and network-failure cases with `net.fetch_json` replaced). From a machine with internet access, `curl -s https://api.adsbdb.com/v0/airline/EZY` -> JSON containing the airline's name; put the real shape in the test
 
-- [ ] **3.3** Build a day's report in `globalmap/dayreport.py` (new), `build(day, now=None) -> dict`
+- [x] **3.3** Build a day's report in `globalmap/dayreport.py` (new), `build(day, now=None) -> dict`
   - Details: return `None` when the day has no `day_aircraft` rows. Read `day_rows` once and compute in one loop.
     ```text
     day "YYYY-MM-DD", start, end, complete (now >= end), generated_ts

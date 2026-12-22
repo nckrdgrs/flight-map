@@ -16,6 +16,7 @@ MAX_GS_KT = 2000
 MAX_RANGE_NM = 450
 FLUSH_S = 60     # buffer written this often
 PAIR_S = 300     # two readings this close confirm each other
+GAP_S = 180      # samples further apart: the recorder was down
 
 
 def _smaller(new, old):
@@ -244,6 +245,54 @@ class DailyMixin:
         return [json.loads(r[0]) for r in self._reader().execute(
             "SELECT data FROM day_reports WHERE day BETWEEN ? AND ?"
             " ORDER BY day", (first, last))]
+
+    def recent_picks(self, day, limit=30):
+        """Aircraft of the day in the latest reports before day."""
+        if not self.enabled:
+            return set()
+        return {r[0] for r in self._reader().execute(
+            "SELECT json_extract(data,'$.aircraft_of_day.hex')"
+            " FROM day_reports WHERE day<? ORDER BY day DESC LIMIT ?",
+            (day, int(limit))) if r[0]}
+
+    # ---- what else a day report needs ----
+    def ledger_since(self):
+        """When the seen_aircraft ledger began, or None."""
+        if not self.enabled:
+            return None
+        return self._reader().execute(
+            "SELECT MIN(first_ts) FROM seen_aircraft").fetchone()[0]
+
+    def type_airframes(self):
+        """{type: airframes ever seen}."""
+        if not self.enabled:
+            return {}
+        return dict(self._reader().execute(
+            "SELECT type,COUNT(*) FROM seen_aircraft"
+            " WHERE type<>'' GROUP BY type").fetchall())
+
+    def uptime(self, start, end):
+        """Percent of start..end the recorder ran, and each source
+        worked: {recorder_pct, sources: {name: pct}}. Samples come
+        slightly over 60 s apart, so time is lost only in gaps of
+        over GAP_S between them (or the edges)."""
+        if not self.enabled or end <= start:
+            return {"recorder_pct": None, "sources": {}}
+        lost, last = 0.0, start
+        for (ts,) in list(self._reader().execute(
+                "SELECT ts FROM stats_samples WHERE ts>=? AND ts<?"
+                " ORDER BY ts", (start, end))) + [(end,)]:
+            if ts - last > GAP_S:
+                lost += ts - last
+            last = ts
+        share = 100.0 * (1 - lost / (end - start))
+        return {"recorder_pct": round(share, 1),
+                "sources": {name: round(share * ok / n, 1)
+                            for name, ok, n in self._reader().execute(
+                                "SELECT source,SUM(ok=1),COUNT(*)"
+                                " FROM source_samples"
+                                " WHERE ts>=? AND ts<? GROUP BY source"
+                                " ORDER BY source", (start, end))}}
 
     # ---- airline names (see operators.py) ----
     def airline_names(self):

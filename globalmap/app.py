@@ -18,6 +18,7 @@ modules, each describing what it owns in its docstring:
   recorder                  the background loop
   airports, photos,         airport layer; photo cache; Wikipedia
   wikipedia, enrichment     fallback; external lookup parsers
+  dayreport                 daily reports
   feedhealth, views, trail  status/stats; API views; selected trail
   httpapi/                  HTTP handler and routes
 
