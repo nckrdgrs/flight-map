@@ -4,6 +4,7 @@ needs the history database to be on (httpapi/pages.py checks)."""
 import heapq
 import math
 import re
+import statistics
 import time
 from collections import Counter
 
@@ -26,6 +27,9 @@ GAP_ROWS = 10
 PASS_ROWS = 50
 VEHICLE_ROWS = 500
 SPECIAL_ROWS = 500
+HEATMAP_DAYS = 56
+VOLUME_DAYS = 7
+VOLUME_MIN_OTHERS = 3   # samples of the same hour to compare with
 AIRPORT_NM = 4          # a vehicle this close belongs to the airport
 AIRPORT_CELL = 0.05     # degrees: vehicles looked up together
 NEW_DAYS = 30
@@ -232,6 +236,40 @@ def special(days_back, category=None):
                 counts.items(), key=lambda kv: (-kv[1], kv[0]))],
             "items": items, "total": len(wanted),
             "plane_alert_enabled": config.PLANE_ALERT_ENABLE}
+
+
+def heatmap(now=None):
+    """Aircraft per hour on the whole map by local weekday (Monday
+    first) and clock hour: mean and n (samples) as 7 x 24 lists, and
+    volume, last week's hours far from the others of their slot."""
+    now = time.time() if now is None else now
+    running = now // 3600 * 3600
+    slots = {}
+    for b in historydb.history.rhythm(days=HEATMAP_DAYS, now=now)["buckets"]:
+        if b["ts"] < running:
+            t = time.localtime(b["ts"])
+            slots.setdefault((t.tm_wday, t.tm_hour), []).append(
+                (b["ts"], b["military"] + b["civil"]))
+    mean = [[None] * 24 for _ in range(7)]
+    n = [[0] * 24 for _ in range(7)]
+    volume = []
+    for (day, hour), samples in slots.items():
+        mean[day][hour] = round(statistics.fmean(c for _, c in samples), 1)
+        n[day][hour] = len(samples)
+        if len(samples) <= VOLUME_MIN_OTHERS:
+            continue
+        for ts, count in samples:
+            if ts < now - VOLUME_DAYS * 86400:
+                continue
+            others = [c for other, c in samples if other != ts]
+            usual = statistics.fmean(others)
+            if abs(count - usual) > max(3 * statistics.stdev(others),
+                                        0.25 * usual):
+                volume.append({"ts": ts, "count": count,
+                               "expected": round(usual),
+                               "pct": round(100 * (count - usual) / usual)})
+    volume.sort(key=lambda v: -v["ts"])
+    return {"mean": mean, "n": n, "volume": volume}
 
 
 def _vehicle_kind(category, t):

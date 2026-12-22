@@ -550,7 +550,7 @@ From here on, "the test command" also has `--deselect tests/test_e2e_pages.py::E
 
 ### Phase 7: Patterns
 
-- [ ] **7.1** Heatmap and unusual volume
+- [x] **7.1** Heatmap and unusual volume
   - Details: `insights.heatmap(now)`: `historydb.history.rhythm(days=56)` buckets, military plus civil, grouped by local weekday (Monday first) and clock hour, leaving out the running hour. Returns `mean` and `n` as 7 × 24 arrays. `volume`: each completed hour of the last 7 days compared with the other samples of its slot; listed when there are at least 3 others and `abs(x - mean) > max(3 * stdev, 0.25 * mean)`, as `{ts, count, expected, pct}`.
   - Depends on: 5.1
   - Verify: tests with a seeded `rhythm_hours`: the slot mean is right, a doubled hour is listed, a normal one is not

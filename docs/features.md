@@ -218,8 +218,8 @@ history DB and degrades gracefully if history is disabled.
   globalmap and is never claimed. `/api/feed-health` (also in
   `/api/health` as `feed_health`); works with SQLite history off,
   sparklines/uptime need it on.
-- **Traffic rhythm** — hourly distinct aircraft, military vs
-  civil, 7 days (`/api/rhythm`). Completed hours read finalized
+- **Traffic rhythm** — hourly distinct aircraft (no ground
+  vehicles), military vs civil, 7 days (`/api/rhythm`). Completed hours read finalized
   hourly distinct-count rollups (`rhythm_hours`, built
   incrementally by the recorder, legacy history backfills
   newest-first in bounded chunks with a "backfilling" note in

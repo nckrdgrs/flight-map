@@ -136,6 +136,38 @@ class StatsTest(InsightsCase):
         self.assertEqual(insights.cache_s(self.at(13)), 600)
 
 
+class HeatmapTest(InsightsCase):
+    def hour(self, weeks_back, hour, civil, military=0):
+        ts = self.at(hour, day=days.shift(DAY, -7 * weeks_back))
+        self.sql("INSERT INTO rhythm_hours VALUES (?,0,?),(?,1,?)",
+                 (ts, civil, ts, military))
+        return ts
+
+    def test_slots_and_unusual_volume(self):
+        for week, (nine, ten) in enumerate(
+                [(200, 103), (100, 90), (90, 100), (100, 110)]):
+            ts = self.hour(week, 9, nine, military=10)
+            self.hour(week, 10, ten)
+            if week == 0:
+                doubled = ts
+        self.hour(0, 12, 7)     # still running at 12:30
+        self.hour(9, 9, 5000)   # over 8 weeks ago
+        data = insights.heatmap(self.at(12, 30))
+        # DAY is a Tuesday; both classes count.
+        self.assertEqual((data["mean"][1][9], data["n"][1][9]), (132.5, 4))
+        self.assertEqual((data["mean"][1][10], data["n"][1][10]),
+                         (100.8, 4))
+        self.assertEqual((data["mean"][1][12], data["n"][1][12]), (None, 0))
+        self.assertEqual(sum(map(sum, data["n"])), 8)
+        self.assertEqual(data["volume"], [
+            {"ts": doubled, "count": 210, "expected": 107, "pct": 97}])
+
+    def test_two_other_samples_are_too_few(self):
+        for week, civil in enumerate((300, 100, 100)):
+            self.hour(week, 9, civil)
+        self.assertEqual(insights.heatmap(self.at(12))["volume"], [])
+
+
 class CollectionTest(InsightsCase):
     def test_caught_and_missing(self):
         self.ledger("400001", "B738", visits=3, first_ts=self.at(9))

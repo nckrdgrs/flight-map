@@ -67,6 +67,16 @@ class RhythmRollupTest(unittest.TestCase):
         self.assertFalse(out["rollup"]["backfill_pending"])
         self.assertTrue(out["settings"]["available"])
 
+    def test_ground_vehicles_do_not_count(self):
+        h1 = int(self.now // 3600) * 3600 - 3 * 3600
+        self.insert([self.row(ts, hex_id) for ts in (h1 + 10, self.now - 60)
+                     for hex_id in ("aaa001", "aaa002")])
+        self.hist._conn.execute("INSERT INTO ground_vehicles VALUES"
+                                " ('aaa002','C2',0,NULL,NULL)")
+        self.hist._conn.commit()
+        self.assertEqual([b["civil"] for b in self.hist.rhythm(
+            days=7, now=self.now)["buckets"]], [1, 1])
+
     def test_chunked_backfill_newest_first(self):
         base = int(self.now // 3600) * 3600
         rows = []
