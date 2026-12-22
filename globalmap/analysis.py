@@ -102,18 +102,36 @@ _prev_squawk = {}
 _interesting_last = {}
 
 
+# Position scatter (100 m with MLAT) must not add up to a turn on a
+# straight flight: bearings run between points at least this far
+# apart, and heading changes up to TURN_SLACK_DEG are wobble.
+TURN_STEP_NM = 0.3
+TURN_SLACK_DEG = 30
+
+
 def _trail_bearings(pts):
+    """Bearings along a trail, leaving out points in between: a slow
+    aircraft moves only 0.1 nm from one to the next."""
     out = []
-    for (la1, lo1, _), (la2, lo2, _) in zip(pts, pts[1:]):
-        if geo.haversine_nm(la1, lo1, la2, lo2) > 0.2:
-            out.append(geo.bearing_deg(la1, lo1, la2, lo2))
+    last = pts[0] if pts else None
+    for pt in pts[1:]:
+        if geo.haversine_nm(last[0], last[1], pt[0], pt[1]) > TURN_STEP_NM:
+            out.append(geo.bearing_deg(last[0], last[1], pt[0], pt[1]))
+            last = pt
     return out
 
 
 def _heading_turn(bearings):
+    """Degrees turned in all, left and right alike. The reference
+    heading follows TURN_SLACK_DEG behind, so wobble adds nothing."""
     total = 0.0
-    for a, b in zip(bearings, bearings[1:]):
-        total += abs((b - a + 540) % 360 - 180)
+    ref = bearings[0] if bearings else 0.0
+    for bearing in bearings[1:]:
+        diff = (bearing - ref + 540) % 360 - 180
+        moved = abs(diff) - TURN_SLACK_DEG
+        if moved > 0:
+            total += moved
+            ref += math.copysign(moved, diff)
     return total
 
 

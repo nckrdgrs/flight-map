@@ -15,7 +15,6 @@ REPEAT_S = 6 * 3600       # one entry per aircraft and kind
 ORBIT_S = 1800
 ORBIT_POINTS = 6
 ORBIT_SPAN_NM = 25
-STEP_NM = 0.25            # over the 0.2 nm _trail_bearings() needs
 
 CORRIDOR_CACHE_S = 6 * 3600
 CORRIDOR_ROWS = 200000
@@ -52,13 +51,7 @@ def _orbit(pts, now, turn_deg):
                             max(p[0] for p in pts), max(p[1] for p in pts))
     if span >= ORBIT_SPAN_NM:
         return None
-    # A slow aircraft moves less than _trail_bearings() needs between
-    # two points of a dense trail: leave out points in between.
-    spaced = pts[:1]
-    for p in pts[1:]:
-        if geo.haversine_nm(*spaced[-1][:2], *p[:2]) >= STEP_NM:
-            spaced.append(p)
-    turn = analysis._heading_turn(analysis._trail_bearings(spaced))
+    turn = analysis._heading_turn(analysis._trail_bearings(pts))
     if turn < turn_deg:
         return None
     return "%.0f degrees of turn within %.0f nm" % (turn, span)
