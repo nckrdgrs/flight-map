@@ -362,6 +362,13 @@ Repeat-suppression window per hex+kind for detector webhooks, in seconds. 0 = us
 
 Overhead-pass pre-alerts for military/watchlist aircraft predicted to pass within PASS_ALERT_RADIUS_NM in the next PASS_ALERT_ETA_MIN minutes. Needs ALERT_WEBHOOK_URL.
 
+### `NEARBY_RADIUS_NM` · `OVERHEAD_RADIUS_NM`
+
+- `NEARBY_RADIUS_NM`: `100`
+- `OVERHEAD_RADIUS_NM`: `2`
+
+Every pass within NEARBY_RADIUS_NM of READSB_LAT/READSB_LON is stored with its closest point, whichever source reported it (10 to 250 nm). OVERHEAD_RADIUS_NM is how close a pass must come to count as overhead, at any height (0.1 nm up to NEARBY_RADIUS_NM). Nothing is stored without a receiver position.
+
 ### `VISITOR_RARE_DAYS`
 
 Default: `30`

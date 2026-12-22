@@ -244,7 +244,7 @@ The recorder stores one row per aircraft per local day. Nothing visible changes.
 ### Phase 2: Nearby visits and emergencies
 The recorder also stores passes near the receiver and every emergency with its track.
 
-- [ ] **2.1** Add settings and the segment helper
+- [x] **2.1** Add settings and the segment helper
   - Details:
     - `config.py`, after `PASS_ALERT_RADIUS_NM`: `NEARBY_RADIUS_NM = min(250.0, max(10.0, _env_float("NEARBY_RADIUS_NM", 100)))` and `OVERHEAD_RADIUS_NM = min(NEARBY_RADIUS_NM, max(0.1, _env_float("OVERHEAD_RADIUS_NM", 2)))`.
     - Pass both through compose (after `PASS_ALERT_RADIUS_NM`), `.env.example` (`#NEARBY_RADIUS_NM=100`, `#OVERHEAD_RADIUS_NM=2`) and `docs/env.md` (one shared heading in "Analysis / receiver stats").
@@ -252,7 +252,7 @@ The recorder also stores passes near the receiver and every emergency with its t
   - Depends on: none
   - Verify: `python3 -m pytest -q tests/test_docs.py tests/test_geo.py` -> passes, with a new case: a segment from 5 nm west to 5 nm east, 1 nm north of the receiver -> `nm` within 0.05 of 1 and `t` within 0.01 of 0.5
 
-- [ ] **2.2** Record nearby visits in `globalmap/historydb/nearby.py` (new), `NearbyMixin`
+- [x] **2.2** Record nearby visits in `globalmap/historydb/nearby.py` (new), `NearbyMixin`
   - Details:
     - Table in `core.py`: `nearby_visits (id INTEGER PRIMARY KEY, hex TEXT, flight TEXT, type TEXT, reg TEXT, military INTEGER, start_ts REAL, end_ts REAL, min_nm REAL, min_ts REAL, min_alt REAL, low_alt REAL)`; `min_alt` is the altitude at the closest point, `low_alt` the lowest seen. Indexes `idx_visit_start (start_ts)` and `idx_visit_hex (hex, start_ts)`. Mix in and export as in 1.4. State in `__init__`: `self._visits = None`, `self._visits_flushed = 0.0`.
     - `note_visits(records, now=None)`:
@@ -268,7 +268,7 @@ The recorder also stores passes near the receiver and every emergency with its t
   - Depends on: 2.1
   - Verify: `python3 -m pytest -q tests/test_nearby.py` -> passes with cases for: a pass whose two positions straddle the receiver has `min_nm` under 0.1; a 16-minute gap makes two rows; a new `History` on the same file 5 minutes later extends the row; no receiver position stores nothing
 
-- [ ] **2.3** Capture emergencies in `globalmap/historydb/emergencies.py` (new), `EmergencyMixin`
+- [x] **2.3** Capture emergencies in `globalmap/historydb/emergencies.py` (new), `EmergencyMixin`
   - Details:
     - Table: `emergencies (id INTEGER PRIMARY KEY, hex TEXT, squawk TEXT, start_ts REAL, end_ts REAL, flight TEXT, type TEXT, reg TEXT, military INTEGER, heard INTEGER, lat REAL, lon REAL, track TEXT, closed INTEGER DEFAULT 0)`, index `idx_emerg_start (start_ts)`. `track` is JSON `[[ts, lat, lon, alt|null, gs|null], ...]`. Mix in and export as in 1.4.
     - `note_emergencies(records, now=None)`:
@@ -283,7 +283,7 @@ The recorder also stores passes near the receiver and every emergency with its t
   - Depends on: 1.4
   - Verify: `python3 -m pytest -q tests/test_emergencies.py` -> passes with cases for: one 7700 sample stores nothing; two samples 12 s apart store one row that includes earlier recorded positions; 7600 then 7700 is one row; closing after 600 s; a restart continues the open row
 
-- [ ] **2.4** Call both from `recorder.py`
+- [x] **2.4** Call both from `recorder.py`
   - Details: after the day-ledger stage, two more stages with their own `try`: `note_visits(recs, now)` (`_warn("nearby visits", exc)`) and `note_emergencies(recs, now)` (`_warn("emergency capture", exc)`). Extend the storage paragraph from 1.7 and the historydb line in `docs/development.md`.
   - Depends on: 2.2, 2.3
   - Verify: the test command -> all pass
@@ -658,3 +658,8 @@ Independently reviewed on 2026-12-22 by a read-only subagent: 1 blocker, 8 gaps,
   - 1.6: skipping only the first batch after an outage would still log false absences for every aircraft that returns later. Outages are now remembered (in memory) and subtracted: an absence is logged only if at least 7 days remain. The logged `gap_s` is the full absence.
   - 1.7: expired days are deleted in `DailyMixin._prune_days()`, called from `prune()`, because `prune()` has a local variable named `days`.
   - Phase check, 70 s with 12,000 synthetic aircraft: 12,000 rows, equal to `tracked`. `docker compose exec globalmap date` after deploying is still to be checked by hand.
+- 2026-12-22: Phase 2 done. Corrections, none of which changes an interface or a table:
+  - 2.2: visits are written at the start of a recorder pass, before new positions, so a visit about to be replaced by the next one is saved first. A visit therefore appears in the table up to a minute after it begins.
+  - 2.3: `merge.py` carries a squawk forward for up to 60 s onto positions that report none, so one bad decode would have confirmed itself. The 10 s are measured on `_ft["squawk"]`, the time the code was really reported; `end_ts` uses it too.
+  - 2.3: a second code during an open event needs the same confirmation before it is added to `squawk`. An unconfirmed code is forgotten after 300 s, or as soon as the aircraft reports another one.
+  - Phase check, 80 s with 12,000 synthetic aircraft: 261 visits, all with `min_nm` under 100, and both injected 7700s stored. The two stages take about 8 ms per recorder pass.

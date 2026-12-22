@@ -294,6 +294,12 @@ COVERAGE_CHECK_INTERVAL_H = min(168.0, max(0.25, _env_float(
 PASS_ALERT_ENABLE = _env_bool("PASS_ALERT_ENABLE")
 PASS_ALERT_ETA_MIN = _env_float("PASS_ALERT_ETA_MIN", 10)
 PASS_ALERT_RADIUS_NM = _env_float("PASS_ALERT_RADIUS_NM", 25)
+# Passes this close to the receiver are stored one by one (any
+# source); the overhead log lists those within the smaller radius.
+NEARBY_RADIUS_NM = min(250.0, max(10.0, _env_float(
+    "NEARBY_RADIUS_NM", 100)))
+OVERHEAD_RADIUS_NM = min(NEARBY_RADIUS_NM, max(0.1, _env_float(
+    "OVERHEAD_RADIUS_NM", 2)))
 
 # Watchlist entries added in the UI persist here (env entries seed it
 # and stay read-only in the UI).
