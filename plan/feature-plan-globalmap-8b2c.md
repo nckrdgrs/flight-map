@@ -706,3 +706,12 @@ Independently reviewed on 2026-12-22 by a read-only subagent: 1 blocker, 8 gaps,
   - For later pages: `ui.js` now shares `fmtDayTime`, `fmtFeet`, `choice` and `pageFilters`; `charts.js` has `lineChart` and `polarChart`.
   - Browser test: the seeded record range is now 423.4 nm, because the live feed reaches 252 nm.
   - Phase check: both browser tests and the test command pass; lint has no errors.
+- 2026-12-22: Phase 7 done. Corrections, none of which changes a planned table:
+  - 7.1: `rhythm_hours` leaves out ground vehicles from now on, also for the map's rhythm chart. Hours stored before this keep the vehicles they counted.
+  - 7.2: a flight up to 3 hours from its usual time counts for the day it was due, so one due at 00:05 that comes at 23:55 is not "missing". The visits are read from the start of the day 28 days back; `now - 28*86400` would drop that day's flight for part of today.
+  - 7.2: a flight due after 23:00 is never "missing", because the day ends before it is an hour late.
+  - 7.3: `detect(recs, now)` gets the recorder's `flying`, by the rule for ground vehicles. `anomalies()` takes an optional `kind`.
+  - 7.3: before measuring the turn, trail points less than 0.25 nm apart are left out. `_trail_bearings()` ignores steps under 0.2 nm, so an aircraft slower than about 140 kt with a position every 5 s would never orbit. The map's own detector (`interesting_aircraft()`) still has that limit.
+  - 7.4: the latest 300 anomalies of each kind are sent, so frequent orbits cannot push out the others; `anomalies_truncated` says when there are more. The kind filter is kept in the address.
+  - Measured: one detector run takes 0.6 s with 1,500 aircraft nearby, 1.7 s when it also scans the corridors (every 6 hours). Regulars from 140,000 visits take 0.9 s, at most every 5 minutes.
+  - Phase check: both browser tests and the test command pass; lint has no errors. A live run with a slow circling aircraft logged one orbit.
