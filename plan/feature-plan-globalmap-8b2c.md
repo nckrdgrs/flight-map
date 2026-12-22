@@ -154,7 +154,7 @@ The recorder stores one row per aircraft per local day. Nothing visible changes.
   - Depends on: none
   - Verify: `python3 -m pytest -q tests/test_docs.py tests/test_config.py` -> all pass
 
-- [ ] **1.2** Add local-day helpers in `globalmap/days.py` (new) and `tests/test_days.py` (new)
+- [x] **1.2** Add local-day helpers in `globalmap/days.py` (new) and `tests/test_days.py` (new)
   - Details: stdlib only, imports nothing from the app.
     - `day_key(ts) -> int`: `time.localtime(ts)` as `y*10000 + m*100 + d`.
     - `day_bounds(day) -> (start, end)`: epoch floats from `time.mktime((y, m, d, 0, 0, 0, 0, 0, -1))` and the same with `d + 1` (mktime normalises month ends).
