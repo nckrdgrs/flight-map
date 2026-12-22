@@ -1,4 +1,4 @@
-"""Index page, stylesheet and icons (bundled/custom aircraft
+"""Index page, report-page shell, stylesheets and icons (bundled/custom aircraft
 SVGs, the airport/heliport glyphs, the /api/icons manifest)."""
 import hashlib
 import logging
@@ -21,6 +21,10 @@ INDEX = APP_DIR / "index.html"
 
 
 STYLE = APP_DIR / "style.css"
+# One shell for every report page; js/pages/router.js picks the page
+# from the URL.
+PAGES = APP_DIR / "pages.html"
+PAGES_CSS = APP_DIR / "pages.css"
 # The map's scripts (js/**/*.js, loaded in order by index.html).
 JS_DIR = APP_DIR / "js"
 _SCRIPT_PATH_RE = re.compile(r"^/js/(?:[a-z0-9-]+/)*[a-z0-9-]+\.js$")
@@ -128,6 +132,15 @@ class StaticRoutes:
     def get_style_css(self, path, qs):
         # GET /style.css
         self.send_revalidated(STYLE.read_bytes(), "text/css; charset=utf-8")
+
+    def get_pages(self, path, qs):
+        # GET any report page: /report[/<day>], /stats, ...
+        self.send_body(PAGES.read_bytes(), "text/html; charset=utf-8")
+
+    def get_pages_css(self, path, qs):
+        # GET /pages.css
+        self.send_revalidated(PAGES_CSS.read_bytes(),
+                              "text/css; charset=utf-8")
 
     def get_script(self, path, qs):
         # GET /js/<dirs>/<name>.js

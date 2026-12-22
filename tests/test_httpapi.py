@@ -95,6 +95,26 @@ class HandlerTest(unittest.TestCase):
             h.sent.append((body, ctype, code, headers or {}))
         return h
 
+    def test_report_page_shell(self):
+        for path in ("/report", "/report/2026-12-21", "/report/live",
+                     "/stats", "/patterns", "/collection", "/receiver",
+                     "/military", "/overhead", "/emergencies",
+                     "/airports", "/year", "/year/2026",
+                     "/aircraft/abc123"):
+            h = self.handler()
+            h.route(path, {})
+            body, ctype, code, _headers = h.sent[0]
+            self.assertEqual((code, ctype),
+                             (200, "text/html; charset=utf-8"), path)
+            self.assertIn(b'id="pageMain"', body, path)
+        h = self.handler()
+        h.headers = {}
+        h.route("/pages.css", {})
+        self.assertEqual(h.sent[0][1:3], ("text/css; charset=utf-8", 200))
+        h = self.handler()
+        h.route("/nope", {})
+        self.assertEqual(h.sent[0][2], 404)
+
     def test_search_endpoint_global(self):
         now = time.time()
         airspace.aircraft.clear()

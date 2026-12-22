@@ -34,7 +34,7 @@ RUN pip install --no-cache-dir --root-user-action=ignore \
 # permissions they had in the build context / zip.
 # Every module (app.py plus the modules it is split into) and the
 # historydb and httpapi packages; globs, so a new module cannot be missed.
-COPY --chmod=0644 *.py index.html style.css ./
+COPY --chmod=0644 *.py index.html style.css pages.html pages.css ./
 COPY --chmod=0644 historydb/*.py ./historydb/
 COPY --chmod=0644 httpapi/*.py ./httpapi/
 COPY --chmod=0644 storage/*.py ./storage/

@@ -427,7 +427,7 @@ Day reports are built, stored after midnight and served as JSON.
 ### Phase 4: Page shell, Daily and Live reports
 The first two pages open from the map.
 
-- [ ] **4.1** Serve one shell for all page URLs
+- [x] **4.1** Serve one shell for all page URLs
   - Details:
     - `globalmap/pages.html` (new): head like `index.html` but with absolute URLs (`/leaflet/leaflet.css` with the same SRI, `/style.css`, `/pages.css`) and title `Flight reports`. Body: `<body class="pages">`, `<header><a href="/" class="to-map">← Map</a><nav id="pageNav" aria-label="Pages"></nav></header>`, `<main id="pageMain" aria-live="off"></main>`, then `/leaflet/leaflet.js` with SRI and the scripts in order: `/js/logic/colors.js`, `/js/core/helpers.js`, `/js/core/schedule.js`. Each script in `js/pages/` gets its tag in the step that creates the file, before `router.js`, which stays last.
     - `globalmap/pages.css` (new): undo the map's full-height rules (`body.pages { height: auto; }`), dark page background from existing variables, sticky header with a horizontally scrolling nav, content max-width 1100px, tile and photo grids with `auto-fill`, tables that scroll inside their section, one column under 700px. No new colours.
