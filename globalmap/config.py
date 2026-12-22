@@ -310,6 +310,8 @@ ALERT_TUNING_FILE = os.environ.get("ALERT_TUNING_FILE",
 HISTORY_COMPACT_ENABLE = _env_bool("HISTORY_COMPACT_ENABLE", True)
 HISTORY_ROLLUP_RETENTION_DAYS = _env_float(
     "HISTORY_ROLLUP_RETENTION_DAYS", 365)
+# Per-aircraft daily rows (day_aircraft), whole map.
+DAILY_RETENTION_DAYS = max(8.0, _env_float("DAILY_RETENTION_DAYS", 400))
 # Scheduled history DB backups (sqlite online backup API).
 HISTORY_BACKUP_ENABLE = _env_bool("HISTORY_BACKUP_ENABLE", True)
 HISTORY_BACKUP_DIR = os.environ.get("HISTORY_BACKUP_DIR", "/data/backups")

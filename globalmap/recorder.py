@@ -89,6 +89,11 @@ def recorder():
         logger.debug("recorder cycle: %d aircraft, history %s, %d events",
                      len(recs), "on" if hist_on else "off", len(events))
         now = time.time()
+        if hist_on:
+            try:
+                historydb.history.note_day(recs, now)
+            except Exception as exc:
+                _warn("day ledger", exc)
         if hist_on and now - last_sample >= 60:
             last_sample = now
             try:

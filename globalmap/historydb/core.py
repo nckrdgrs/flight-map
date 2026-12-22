@@ -12,6 +12,7 @@ import values
 import config
 import alerts
 from .coverage import CoverageMixin
+from .daily import DailyMixin
 from .reports import ReportsMixin
 from .rhythm import RhythmMixin
 from .sightings import SightingsMixin
@@ -19,7 +20,8 @@ from .sightings import SightingsMixin
 logger = logging.getLogger(__name__)
 
 
-class History(SightingsMixin, CoverageMixin, RhythmMixin, ReportsMixin):
+class History(SightingsMixin, CoverageMixin, RhythmMixin, ReportsMixin,
+              DailyMixin):
     def __init__(self, path, enabled=True):
         self.enabled = False
         self.error = None
@@ -27,6 +29,7 @@ class History(SightingsMixin, CoverageMixin, RhythmMixin, ReportsMixin):
         self._lock = threading.Lock()
         self._last = {}
         self._last_squawk = {}
+        self._outages = []  # (start, seconds), see note_seen
         self._rows_cache = (0, 0.0)
         self._conn = None
         self._read_local = threading.local()
@@ -34,6 +37,12 @@ class History(SightingsMixin, CoverageMixin, RhythmMixin, ReportsMixin):
         self._coverage_backfill_thread = None
         self._rhythm_build_lock = threading.Lock()
         self._rhythm_backfill_thread = None
+        # Daily ledger (daily.py): rows not written yet, their day,
+        # and the previous reading per aircraft.
+        self._day_buf = {}
+        self._day_buf_day = None
+        self._day_prev = {}
+        self._day_flushed = 0.0
         if not enabled:
             self.error = "disabled"
             return
@@ -136,6 +145,30 @@ class History(SightingsMixin, CoverageMixin, RhythmMixin, ReportsMixin):
                 " hour INTEGER, military INTEGER,"
                 " aircraft INTEGER,"
                 " PRIMARY KEY (hour, military))",
+                # One row per aircraft per local day (see daily.py).
+                # hours is a bitmask: bit h set = on the map in
+                # local clock hour h; flights is that day's
+                # callsigns, space-separated.
+                "CREATE TABLE IF NOT EXISTS day_aircraft ("
+                " day INTEGER, hex TEXT, first_ts INTEGER,"
+                " last_ts INTEGER, hours INTEGER, visits INTEGER,"
+                " flights TEXT DEFAULT '',"
+                " military INTEGER DEFAULT 0,"
+                " special INTEGER DEFAULT 0,"
+                " max_alt INTEGER, max_gs INTEGER, max_nm REAL,"
+                " PRIMARY KEY (day, hex)) WITHOUT ROWID",
+                "CREATE INDEX IF NOT EXISTS idx_day_hex"
+                " ON day_aircraft(hex, day)",
+                "CREATE INDEX IF NOT EXISTS idx_day_special"
+                " ON day_aircraft(day, hex) WHERE special=1",
+                "CREATE TABLE IF NOT EXISTS day_reports ("
+                " day INTEGER PRIMARY KEY, built_ts REAL, data TEXT)",
+                # Longest absence (a week or more) per aircraft.
+                "CREATE TABLE IF NOT EXISTS seen_gaps ("
+                " hex TEXT PRIMARY KEY, gap_s INTEGER,"
+                " returned_ts INTEGER)",
+                "CREATE INDEX IF NOT EXISTS idx_seen_first"
+                " ON seen_aircraft(first_ts)",
                 "CREATE INDEX IF NOT EXISTS idx_visitor_ts"
                 " ON visitor_log(ts)",
                 "CREATE INDEX IF NOT EXISTS idx_stats_ts"
@@ -321,6 +354,8 @@ class History(SightingsMixin, CoverageMixin, RhythmMixin, ReportsMixin):
                 "DELETE FROM rhythm_hours WHERE hour < ?",
                 (now - 400 * 86400,))
             self._conn.commit()
+        deleted += self._prune_days(now)
+        with self._lock:
             self._conn.execute("PRAGMA optimize")
         return deleted
 

@@ -3,7 +3,8 @@
 - **Tag:** globalmap-8b2c
 - **Date:** 2026-12-22
 - **Based on:** claude/sweet-bell-54p43q @ beb8ff4 (same commit as main, clean)
-- **Status:** Ready
+- **Status:** In progress
+- **Base branch:** main
 - **Run with:** `/feature-apply globalmap-8b2c phase <n>`, one phase per session
 
 > Self-contained: carry it out in order without the conversation that produced it. Tick a step only after its Verify check passes. If the code no longer matches a step, stop and revise the plan first.
@@ -143,7 +144,7 @@ none
 ### Phase 1: Daily ledger
 The recorder stores one row per aircraft per local day. Nothing visible changes.
 
-- [ ] **1.1** Pass the time zone and add the retention setting
+- [x] **1.1** Pass the time zone and add the retention setting
   - Details:
     - `docker-compose.yml`, service `globalmap`, `environment`: add `TZ: ${TZ:-UTC}` as the first entry. Next to `HISTORY_ROLLUP_RETENTION_DAYS` add `DAILY_RETENTION_DAYS: ${DAILY_RETENTION_DAYS:-400}`.
     - `globalmap/config.py`, after `HISTORY_ROLLUP_RETENTION_DAYS`: `DAILY_RETENTION_DAYS = max(8.0, _env_float("DAILY_RETENTION_DAYS", 400))`.
@@ -153,7 +154,7 @@ The recorder stores one row per aircraft per local day. Nothing visible changes.
   - Depends on: none
   - Verify: `python3 -m pytest -q tests/test_docs.py tests/test_config.py` -> all pass
 
-- [ ] **1.2** Add local-day helpers in `globalmap/days.py` (new) and `tests/test_days.py` (new)
+- [x] **1.2** Add local-day helpers in `globalmap/days.py` (new) and `tests/test_days.py` (new)
   - Details: stdlib only, imports nothing from the app.
     - `day_key(ts) -> int`: `time.localtime(ts)` as `y*10000 + m*100 + d`.
     - `day_bounds(day) -> (start, end)`: epoch floats from `time.mktime((y, m, d, 0, 0, 0, 0, 0, -1))` and the same with `d + 1` (mktime normalises month ends).
@@ -164,7 +165,7 @@ The recorder stores one row per aircraft per local day. Nothing visible changes.
   - Depends on: none
   - Verify: `python3 -m pytest -q tests/test_days.py` -> passes, including: bounds of 20260308 are 23 h apart, of 20261101 25 h apart, `shift(20261231, 1) == 20270101`, and `parse_day("2026-02-30")` raises
 
-- [ ] **1.3** Create the tables in `globalmap/historydb/core.py`, `History.__init__()`
+- [x] **1.3** Create the tables in `globalmap/historydb/core.py`, `History.__init__()`
   - Details: add to the DDL tuple, before `idx_visitor_ts`:
     ```sql
     CREATE TABLE IF NOT EXISTS day_aircraft (
@@ -183,7 +184,7 @@ The recorder stores one row per aircraft per local day. Nothing visible changes.
   - Depends on: none
   - Verify: `python3 -m pytest -q tests/test_historydb.py` -> passes
 
-- [ ] **1.4** Add `DailyMixin` in `globalmap/historydb/daily.py` (new) with the writer, and mix it into `History`
+- [x] **1.4** Add `DailyMixin` in `globalmap/historydb/daily.py` (new) with the writer, and mix it into `History`
   - Details:
     - Constants: `MAX_ALT_FT = 100000`, `MAX_GS_KT = 2000`, `MAX_RANGE_NM = 450`, `FLUSH_S = 60`, `PAIR_S = 300`.
     - In `core.py` import it, add it to the `History` bases, and in `__init__` beside `_rhythm_backfill_thread` set `self._day_buf = {}`, `self._day_buf_day = None`, `self._day_prev = {}`, `self._day_flushed = 0.0`. Add `daily` to the imports, docstring and `__all__` of `historydb/__init__.py`.
@@ -214,7 +215,7 @@ The recorder stores one row per aircraft per local day. Nothing visible changes.
   - Depends on: 1.2, 1.3
   - Verify: `python3 -m pytest -q tests/test_daily.py` -> passes with cases for: two passes in one hour give one row; a 20-minute gap makes `visits` 2; hours 9 and 14 give bitmask `1<<9 | 1<<14`; two callsigns give `"AAA1 BBB2"`; a single 90,000 ft reading between normal ones never becomes `max_alt`; `max_nm` stays NULL for source `adsbfi`; passes either side of local midnight give two rows; `HISTORY_ENABLE=false` writes nothing
 
-- [ ] **1.5** Add the readers and stored reports to `DailyMixin`
+- [x] **1.5** Add the readers and stored reports to `DailyMixin`
   - Details:
     - `day_rows(day)`: list of dicts from `day_aircraft d LEFT JOIN seen_aircraft s ON s.hex=d.hex`, keys `hex, first_ts, last_ts, hours, visits, flights` (list), `military, special, max_alt, max_gs, max_nm, t, r, ledger_first_ts`.
     - `day_hours(day) -> [24 ints]`: one SELECT with 24 `SUM((hours>>h)&1)` columns, NULL as 0.
@@ -224,12 +225,12 @@ The recorder stores one row per aircraft per local day. Nothing visible changes.
   - Depends on: 1.4
   - Verify: `python3 -m pytest -q tests/test_daily.py` -> passes, including a report round trip
 
-- [ ] **1.6** Log long absences in `globalmap/historydb/sightings.py`, `note_seen()`
+- [x] **1.6** Log long absences in `globalmap/historydb/sightings.py`, `note_seen()`
   - Details: module constant `GAP_LOG_S = 7 * 86400`. Before the loop read `MAX(last_ts)` from `seen_aircraft`; if it is over 3,600 s old, the station itself was down, so log no gaps in this batch. In the branch for a known hex, when `now - row[1] >= GAP_LOG_S`, run `INSERT INTO seen_gaps VALUES (?,?,?) ON CONFLICT(hex) DO UPDATE SET gap_s=excluded.gap_s, returned_ts=excluded.returned_ts WHERE excluded.gap_s > gap_s` with `(hex_id, int(now - row[1]), int(now))`.
   - Depends on: 1.3
   - Verify: a new test in `tests/test_daily.py`: seen, back after 10 days, back after 8 more -> one `seen_gaps` row of 864000 s, with another aircraft seen throughout; without it (station down) -> no row
 
-- [ ] **1.7** Prune and record
+- [x] **1.7** Prune and record
   - Details:
     - `core.py`, `prune()`: after the 400-day rollup deletes, remove at most two expired days per run: select the two smallest `DISTINCT day` below `days.day_key(now - config.DAILY_RETENTION_DAYS*86400)` and `DELETE FROM day_aircraft WHERE day=?` for each, committing after each. Never prune `day_reports` or `seen_gaps`.
     - `recorder.py`: after `now = time.time()` that follows the "recorder cycle" debug line, add a stage: if `hist_on`, call `historydb.history.note_day(recs, now)`; on error `_warn("day ledger", exc)`.
@@ -652,3 +653,8 @@ Independently reviewed on 2026-12-22 by a read-only subagent: 1 blocker, 8 gaps,
 
 ## Change log
 - 2026-12-22: Plan created; review findings applied
+- 2026-12-22: Phase 1 done. Corrections, none of which changes an interface or a table:
+  - Base branch is `main`; the session's starting branch was the same commit and not on the remote.
+  - 1.6: skipping only the first batch after an outage would still log false absences for every aircraft that returns later. Outages are now remembered (in memory) and subtracted: an absence is logged only if at least 7 days remain. The logged `gap_s` is the full absence.
+  - 1.7: expired days are deleted in `DailyMixin._prune_days()`, called from `prune()`, because `prune()` has a local variable named `days`.
+  - Phase check, 70 s with 12,000 synthetic aircraft: 12,000 rows, equal to `tracked`. `docker compose exec globalmap date` after deploying is still to be checked by hand.
