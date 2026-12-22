@@ -555,7 +555,7 @@ From here on, "the test command" also has `--deselect tests/test_e2e_pages.py::E
   - Depends on: 5.1
   - Verify: tests with a seeded `rhythm_hours`: the slot mean is right, a doubled hour is listed, a normal one is not
 
-- [ ] **7.2** Regulars
+- [x] **7.2** Regulars
   - Details: pure `insights.regulars(rows, now)` on `visits_since(now - 28*86400)`:
     - Per callsign keep the first visit of each local day and its `min_ts`. Need at least 4 different days.
     - Usual time: circular mean of minutes since midnight. Keep it only when the mean absolute circular deviation is at most 45 minutes.
