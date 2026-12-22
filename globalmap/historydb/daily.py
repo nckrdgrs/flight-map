@@ -244,3 +244,22 @@ class DailyMixin:
         return [json.loads(r[0]) for r in self._reader().execute(
             "SELECT data FROM day_reports WHERE day BETWEEN ? AND ?"
             " ORDER BY day", (first, last))]
+
+    # ---- airline names (see operators.py) ----
+    def airline_names(self):
+        """{code: (name, fetched_ts)}; the name is "" when the code
+        was looked up and is unknown."""
+        if not self.enabled:
+            return {}
+        return {r[0]: (r[1], r[2]) for r in self._reader().execute(
+            "SELECT code,name,fetched_ts FROM airline_names")}
+
+    def save_airline(self, code, name, now=None):
+        if not self.enabled:
+            return
+        now = time.time() if now is None else now
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO airline_names VALUES (?,?,?)",
+                (code, name, now))
+            self._conn.commit()

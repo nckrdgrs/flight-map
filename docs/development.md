@@ -20,6 +20,7 @@ globalmap/merge.py      normalise + merge positions, expiry
 globalmap/feeds.py      position sources (pollers, ADSBHub stream)
 globalmap/geo.py        distance / bearing / projection helpers
 globalmap/countries.py  ICAO address -> country of registration
+globalmap/operators.py  airline names by callsign code (adsbdb)
 globalmap/planealert.py plane-alert-db: parse, cache, lookup
 globalmap/icons.py      icon tables, custom icons, /api/icons
 globalmap/classify.py   aircraft classification (cls field)

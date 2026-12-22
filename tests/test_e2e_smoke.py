@@ -156,6 +156,7 @@ def app_env(d, feed, app_port):
         "PLANE_ALERT_ENABLE": "false", "METAR_ENABLE": "false",
         "PHOTO_CACHE_ENABLE": "false", "WIKIPEDIA_IMAGE_ENABLE": "false",
         "INTERESTING_ENABLE": "false", "TRAIL_BACKFILL_ENABLE": "false",
+        "OPERATOR_LOOKUP_ENABLE": "false",
         "HISTORY_BACKUP_ENABLE": "false", "HISTORY_COMPACT_ENABLE": "false",
         "FIA_API_KEY": "", "ALERT_WEBHOOK_URL": "",
         "HISTORY_DB": d + "/h.db", "AIRPORTS_CACHE_FILE": d + "/a.json",

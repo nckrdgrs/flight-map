@@ -174,6 +174,10 @@ class History(SightingsMixin, CoverageMixin, RhythmMixin, ReportsMixin,
                 " ON day_aircraft(day, hex) WHERE special=1",
                 "CREATE TABLE IF NOT EXISTS day_reports ("
                 " day INTEGER PRIMARY KEY, built_ts REAL, data TEXT)",
+                # Airline name per 3-letter code, '' when unknown
+                # (see operators.py).
+                "CREATE TABLE IF NOT EXISTS airline_names ("
+                " code TEXT PRIMARY KEY, name TEXT, fetched_ts REAL)",
                 # Longest absence (a week or more) per aircraft.
                 "CREATE TABLE IF NOT EXISTS seen_gaps ("
                 " hex TEXT PRIMARY KEY, gap_s INTEGER,"

@@ -237,6 +237,7 @@ services:
       PLANE_ALERT_PIA_URL: ${PLANE_ALERT_PIA_URL:-}
       WIKIPEDIA_IMAGE_ENABLE: ${WIKIPEDIA_IMAGE_ENABLE:-true}
       WIKIPEDIA_IMAGE_TTL_DAYS: ${WIKIPEDIA_IMAGE_TTL_DAYS:-30}
+      OPERATOR_LOOKUP_ENABLE: ${OPERATOR_LOOKUP_ENABLE:-true}
       WATCHLIST_FILE: ${WATCHLIST_FILE:-/data/watchlist.json}
       ALERT_TUNING_FILE: ${ALERT_TUNING_FILE:-/data/alert-tuning.json}
       # History rollup compaction + scheduled backups.

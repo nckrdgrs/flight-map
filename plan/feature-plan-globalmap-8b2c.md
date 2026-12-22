@@ -361,7 +361,7 @@ Day reports are built, stored after midnight and served as JSON.
   - Depends on: none
   - Verify: `python3 -m pytest -q tests/test_countries.py` -> passes: `a00001` United States, `400000` United Kingdom, `3c6444` Germany, `899001` Taiwan, `~a00001` None, `zzz` None, and the parsed table has 188 sorted, non-overlapping ranges
 
-- [ ] **3.2** Add `globalmap/operators.py` (new) and `tests/test_operators.py` (new)
+- [ ] **3.2** Add `globalmap/operators.py` (new) and `tests/test_operators.py` (new) (needs manual check)
   - Details:
     - Setting `OPERATOR_LOOKUP_ENABLE = _env_bool("OPERATOR_LOOKUP_ENABLE", True)` in `config.py` after `WIKIPEDIA_IMAGE_TTL_DAYS`; pass through compose, `.env.example` (`true`) and `docs/env.md` ("Analysis / receiver stats": asks adsbdb.com once per airline code, sends only the code). Set it to `"false"` in `app_env()` in `tests/test_e2e_smoke.py`: tests must send nothing out.
     - Table `airline_names (code TEXT PRIMARY KEY, name TEXT, fetched_ts REAL)` in `core.py`.
