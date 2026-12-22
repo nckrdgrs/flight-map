@@ -589,7 +589,7 @@ From here on, "the test command" also has `--deselect tests/test_e2e_pages.py::E
 
 ### Phase 8: Airports
 
-- [ ] **8.1** Infer movements in `globalmap/movements.py` (new), `MovementTracker`
+- [x] **8.1** Infer movements in `globalmap/movements.py` (new), `MovementTracker`
   - Details:
     - **Airports considered:** large, medium and small airports in the box around `NEARBY_RADIUS_NM`, from `airports.airports_db.query(bbox, types, 5000)`, refreshed hourly; `None` or disabled gives no movements. Large airports come first in that query, so a truncated answer drops small fields.
     - **Low zone:** within 5 nm of an airport and `alt_baro` at most 3,000 ft above its `elev_ft` (missing counts as 0), or `"ground"`. Pre-filter by latitude and longitude difference. When several match, take the smallest distance × weight (large 1, medium 1.5, small 3), so a strip under an approach path does not take the arrival. Skip helicopters (`icons.category_for_type(t) == "helicopter"`).

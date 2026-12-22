@@ -39,6 +39,8 @@ globalmap/analysis.py   detectors: interesting, passes, corridors,
                         dead sectors, receiver stats
 globalmap/anomalies.py  orbits, off-corridor flights and lost GPS
                         accuracy near the receiver, logged
+globalmap/movements.py  arrivals, departures and go-arounds at nearby
+                        airports, inferred from positions
 globalmap/dayreport.py  day reports: build, store, compare; live events
 globalmap/insights.py   data of the other report pages (/stats, ...)
 globalmap/feedhealth.py feed health + /api/stats
