@@ -1,14 +1,31 @@
 """Data for the report pages. Every route needs the history
 database: _history_ready answers for all of them when it is off."""
+import math
 import re
 import time
 import urllib.parse
 
+import alerts
+import config
 import dayreport
 import days
 import historydb
 import insights
 import net
+import values
+
+
+MAX_PASSES = 1000
+MAX_EMERGENCIES = 500
+
+
+def _one_of(qs, name, allowed):
+    """A query value out of allowed, the first of them by default;
+    a ValueError becomes a 400."""
+    value = qs.get(name, allowed[:1])[0]
+    if value not in allowed:
+        raise ValueError(name)
+    return value
 
 
 class PageRoutes:
@@ -84,3 +101,61 @@ class PageRoutes:
         if not self._history_ready():
             return
         self.send_json(net.cached("vehicles", 60, insights.vehicles))
+
+    def get_receiver_history(self, path, qs):
+        # GET /api/receiver-history
+        if not self._history_ready():
+            return
+        self.send_json(net.cached("receiver-history", 300,
+                                  insights.receiver_history))
+
+    def get_special(self, path, qs):
+        # GET /api/special?days=7|1|30&category=
+        if not self._history_ready():
+            return
+        self.send_json(insights.special(
+            int(_one_of(qs, "days", ("7", "1", "30"))),
+            qs.get("category", [""])[0] or None))
+
+    def get_overhead(self, path, qs):
+        # GET /api/overhead?days=7|1|30&max_alt=
+        if not self._history_ready():
+            return
+        since = time.time() - 86400 * int(
+            _one_of(qs, "days", ("7", "1", "30")))
+        max_alt = float(qs["max_alt"][0]) if qs.get("max_alt") else None
+        if max_alt is not None and not math.isfinite(max_alt):
+            raise ValueError("max_alt")
+        rows = historydb.history.overhead(
+            since, config.OVERHEAD_RADIUS_NM, max_alt, limit=MAX_PASSES + 1)
+        self.send_json({
+            "items": rows[:MAX_PASSES], "truncated": len(rows) > MAX_PASSES,
+            "radius_nm": config.OVERHEAD_RADIUS_NM,
+            "receiver_set": values.valid_lat_lon(config.RECEIVER_LAT,
+                                                 config.RECEIVER_LON)})
+
+    def get_emergencies(self, path, qs):
+        # GET /api/emergencies?days=30|7|400&squawk=&heard=1
+        if not self._history_ready():
+            return
+        since = time.time() - 86400 * int(
+            _one_of(qs, "days", ("30", "7", "400")))
+        squawk = _one_of(qs, "squawk", ("", *sorted(alerts.EMERGENCY_SQUAWKS)))
+        heard = _one_of(qs, "heard", ("", "0", "1")) == "1"
+        rows = historydb.history.emergencies(
+            since, squawk=squawk, heard=heard, limit=MAX_EMERGENCIES + 1)
+        self.send_json({"items": rows[:MAX_EMERGENCIES],
+                        "truncated": len(rows) > MAX_EMERGENCIES})
+
+    def get_emergency(self, path, qs):
+        # GET /api/emergencies/<id>
+        if not self._history_ready():
+            return
+        event_id = path.rsplit("/", 1)[1]
+        # At most 18 digits: SQLite's integers have 64 bits.
+        data = historydb.history.emergency(int(event_id)) \
+            if re.fullmatch(r"[0-9]{1,18}", event_id) else None
+        if data is None:
+            self.send_json({"error": "unknown emergency"}, 404)
+        else:
+            self.send_json(data)

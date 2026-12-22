@@ -55,8 +55,9 @@ def seed(path, today):
         ("c01234", "DH8D", "C-SEED", start - 90 * 86400)]
     for hex_id, typ, reg, first in fleet:
         hist._conn.execute(
-            "INSERT INTO seen_aircraft VALUES (?,?,?,?,'',?,?,?)",
-            (hex_id, first, end - 60, typ, reg, int(typ == "B52"),
+            "INSERT INTO seen_aircraft VALUES (?,?,?,?,?,?,?,?)",
+            (hex_id, first, end - 60, typ,
+             "SEED01" if typ == "B52" else "", reg, int(typ == "B52"),
              42 if hex_id == "400001" else 1))
         hist._conn.execute(
             "INSERT OR IGNORE INTO seen_types VALUES (?,?,?,1)",
@@ -65,7 +66,7 @@ def seed(path, today):
             _day_row(hist, before, hex_id, (8,), "OLD" + hex_id[-2:],
                      alt=30000)
     _day_row(hist, day, "ae5eed", (9, 10), "SEED01", military=1,
-             alt=45000, gs=480, nm=123.4)
+             alt=45000, gs=480, nm=423.4)
     _day_row(hist, day, "400001", (9, 23), "EZY12AB", alt=38000, gs=450)
     _day_row(hist, day, "400002", (9,), "EZY56", alt=36000, gs=510)
     _day_row(hist, day, "3c6444", (14,), "DLH4", alt=37000, gs=440)
@@ -90,6 +91,14 @@ def seed(path, today):
         "end_ts,min_nm,min_ts,min_alt,low_alt) VALUES ('400001','EZY12AB',"
         "'A320','G-SEED',0,?,?,3.7,?,38000,37000)",
         (start + 9 * 3600, start + 9 * 3600 + 540, start + 9 * 3600 + 300))
+    # Two passes over the antenna yesterday, the later one lower.
+    hist._conn.executemany(
+        "INSERT INTO nearby_visits (hex,flight,type,reg,military,start_ts,"
+        "end_ts,min_nm,min_ts,min_alt,low_alt) VALUES (?,?,?,?,0,?,?,?,?,?,?)",
+        [("400002", "EZY56", "A320", "G-SEEE", start + 34000, start + 34600,
+          0.4, start + 34300, 36000, 36000),
+         ("3c6444", "DLH4", "A320", "D-SEED", start + 51000, start + 51600,
+          1.2, start + 51300, 2400, 2400)])
     hist._conn.execute("INSERT INTO seen_gaps VALUES ('c01234',?,?)",
                        (12 * 86400 + 3600, int(start)))
     track = [[end - 1800 + i * 60, 40.7 + i / 100, -74.0, 30000 - i * 500,
@@ -99,6 +108,21 @@ def seed(path, today):
         "reg,military,heard,lat,lon,track,closed)"
         " VALUES ('ae5eed','7700',?,?,'SEED01','B52','N-SEED',1,1,"
         "40.8,-74.0,?,1)", (end - 600, end - 120, json.dumps(track)))
+    old = end - 10 * 86400
+    hist._conn.execute(
+        "INSERT INTO emergencies (hex,squawk,start_ts,end_ts,flight,type,"
+        "reg,military,heard,lat,lon,track,closed)"
+        " VALUES ('400001','7600',?,?,'OLDEMG','A320','G-SEED',0,0,"
+        "40.8,-74.0,?,1)", (old, old + 300, json.dumps(
+            [[old + i * 60, 41, -73 - i / 10, None, None]
+             for i in range(6)])))
+    # Two weeks of receiver samples with a day missing.
+    for back in range(1, 15):
+        if back != 5:
+            hist._conn.execute(
+                "INSERT INTO stats_samples VALUES (?,?,50,300,?)",
+                (days.day_bounds(days.shift(today, -back))[0] + 43200,
+                 400 + back * 10, 60.5 + back))
     hist._conn.commit()
     with mock.patch.object(historydb, "history", hist), \
             mock.patch.object(stores, "pg_store", None):

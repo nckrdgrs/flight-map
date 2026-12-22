@@ -520,7 +520,7 @@ From here on, "the test command" also has `--deselect tests/test_e2e_pages.py::E
 
 ### Phase 6: Receiver, Military, Overhead and Emergencies
 
-- [ ] **6.1** Receiver
+- [x] **6.1** Receiver
   - Details:
     - `insights.receiver_history(days=90)`, `GET /api/receiver-history`, cached 300 s, from a new `DailyMixin.range_by_day(since)`: per local day from `stats_samples`: maximum `max_range_nm` up to 450, mean and maximum `messages_rate`, mean `local_count`, sample count. Also `records`: the furthest list from `insights.stats()`.
     - `js/pages/receiver-page.js` (new), route `/receiver`, nav "Receiver": tiles from `/api/receiver-stats` (messages/s, aircraft now, range now, record range); coverage polar as SVG from `/api/coverage?days=N&compare=1` with a 7/14/30/90-day select, the previous period as an outline and dead sectors marked; the dead sectors as a list ("120°: 180 → 20 nm"); line charts of daily range and message rate; furthest aircraft; feed health from `/api/feed-health`. Add `polarChart(sectors, previous, dead)` to `charts.js`.
@@ -528,7 +528,7 @@ From here on, "the test command" also has `--deselect tests/test_e2e_pages.py::E
   - Depends on: 5.1
   - Verify: an `insights` test for the per-day grouping; `/receiver` in `pages.js` with the seeded record range
 
-- [ ] **6.2** Military / special
+- [x] **6.2** Military / special
   - Details:
     - `DailyMixin.special_rows(first_day, last_day, limit=5000)`: `day_aircraft WHERE special=1 AND day BETWEEN ? AND ? GROUP BY hex` with days seen, first and last time, `MAX(military)`, joined with `seen_aircraft`, newest first.
     - `insights.special(days, category=None)`, `GET /api/special?days=1|7|30&category=`; other `days` values: 400. Returns `categories` (counts before filtering), `items` (at most 500, row shape from 3.3 plus `days`, `first_ts`, `last_ts`, Plane-Alert `operator` and `tags`), `total`, and `plane_alert_enabled`.
@@ -536,12 +536,12 @@ From here on, "the test command" also has `--deselect tests/test_e2e_pages.py::E
   - Depends on: 5.1
   - Verify: tests for the category counts, the filter and `days=2` -> 400; `/military` in `pages.js` with a seeded military callsign
 
-- [ ] **6.3** Overhead log
+- [x] **6.3** Overhead log
   - Details: `GET /api/overhead?days=1|7|30&max_alt=` from `history.overhead(...)` with `config.OVERHEAD_RADIUS_NM`, at most 1,000 rows, plus `truncated`, `radius_nm` and `receiver_set`. `js/pages/overhead.js` (new), route `/overhead`, nav "Overhead": "Passes within 2 nm of your antenna", period select, height filter (any / below 10,000 / below 3,000 ft), order (newest / lowest / closest), tiles (passes, lowest, busiest hour), table (time, aircraft, type, distance, height). "Height", "lowest" and the filter all use `min_alt`, the altitude at the closest point. Say that height is barometric altitude above sea level, not height above the house. No receiver position: "Set READSB_LAT and READSB_LON in .env."
   - Depends on: 2.2, 4.3
   - Verify: a route test with passes at 1 nm and 3 nm returns only the first, and `max_alt=10000` drops a 35,000 ft pass; `/overhead` in `pages.js` with a seeded pass's callsign
 
-- [ ] **6.4** Emergencies with replay
+- [x] **6.4** Emergencies with replay
   - Details: `GET /api/emergencies?days=7|30|400&squawk=&heard=1` and `GET /api/emergencies/<id>` (404 when unknown). `js/pages/emergencies.js` (new), route `/emergencies`, nav "Emergencies": filters for period, code (7500 unlawful interference, 7600 radio failure, 7700 general emergency) and "heard by my receiver"; a list; choosing one loads its track into `createTrackMap` with Play/Pause, 10x/30x/60x speed, a time slider, and time, height and speed at the cursor. Animate with `requestAnimationFrame`; stop it when another event is chosen. Note: "Codes are sometimes set by mistake or in training." The selected id is kept in the URL hash (`#id=12`) so it can be linked.
   - Depends on: 2.3, 5.3
   - Verify: route tests for the filters and a 404; in `pages.js` open the seeded emergency, press Play, and the slider value rises within 2 s
@@ -696,3 +696,13 @@ Independently reviewed on 2026-12-22 by a read-only subagent: 1 blocker, 8 gaps,
   - A stored report of the last 7 days that still counts such a hex is rebuilt, at most once an hour.
   - A vehicle recorded earlier without a type stays counted until it is seen again with its category.
   - `rhythm_hours` still counts vehicles, so the heatmap of 7.1 would include them: exclude them there when Phase 7 is done.
+- 2026-12-22: Phase 6 done. Corrections, none of which changes a table or a planned interface:
+  - 6.1: "Record range" is the larger of the furthest list and the daily ranges, both capped at 450 nm. `max_range_record_nm` in `/api/receiver-stats` has no cap, so one bad decode would set it.
+  - 6.1: `range_by_day` keeps to days with samples; `insights.receiver_history` fills the days between with a date only, which the line charts draw as a gap. Sources that are off are named in one line below the feed table.
+  - 6.2: `special_rows` has no `limit`: with 5,000 rows the category counts of 30 days would be too low. Measured with 73,000 special aircraft in 30 days: 0.7 s, cached 60 s.
+  - 6.2, 6.3, 6.4: filters are kept in the address (`pageFilters` in `ui.js`), so a filtered page can be linked and "back" works. Defaults are 7 days, and 30 for emergencies. In 6.2 the days are local days, in 6.3 and 6.4 periods of 24 hours back from now.
+  - 6.3: "Busiest hour" uses the browser's time zone, like all clock times on the pages.
+  - 6.4: the list and `/api/overhead` have `items` and `truncated`; one event has `track` as stored, `[ts, lat, lon, alt, gs]`.
+  - For later pages: `ui.js` now shares `fmtDayTime`, `fmtFeet`, `choice` and `pageFilters`; `charts.js` has `lineChart` and `polarChart`.
+  - Browser test: the seeded record range is now 423.4 nm, because the live feed reaches 252 nm.
+  - Phase check: both browser tests and the test command pass; lint has no errors.

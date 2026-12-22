@@ -190,6 +190,25 @@ class DailyMixin:
                     " LEFT JOIN seen_aircraft s ON s.hex=d.hex"
                     " WHERE d.day=? AND d." + NOT_GROUND, (day,))]
 
+    def special_rows(self, first_day, last_day):
+        """Military and Plane-Alert aircraft of the days first_day
+        to last_day (inclusive), one row each, last seen first."""
+        if not self.enabled:
+            return []
+        return [{"hex": r[0], "days": r[1], "first_ts": r[2],
+                 "last_ts": r[3], "military": bool(r[4]),
+                 "t": r[5] or "", "r": r[6] or "",
+                 "flight": (r[7] or "").strip()}
+                for r in self._reader().execute(
+                    "SELECT d.hex,COUNT(*),MIN(d.first_ts),"
+                    "MAX(d.last_ts),MAX(d.military),s.type,s.reg,s.flight"
+                    " FROM day_aircraft d"
+                    " LEFT JOIN seen_aircraft s ON s.hex=d.hex"
+                    " WHERE d.special=1 AND d.day BETWEEN ? AND ?"
+                    " AND d." + NOT_GROUND + " GROUP BY d.hex"
+                    " ORDER BY MAX(d.last_ts) DESC,d.hex",
+                    (first_day, last_day))]
+
     def day_hours(self, day):
         """Aircraft on the map in each local clock hour, 24 counts."""
         if not self.enabled:
@@ -325,6 +344,23 @@ class DailyMixin:
                                 " FROM source_samples"
                                 " WHERE ts>=? AND ts<? GROUP BY source"
                                 " ORDER BY source", (start, end))}}
+
+    def range_by_day(self, since):
+        """[{day, range_nm, rate, max_rate, local_count, samples}]
+        per local day from the receiver's minute samples, oldest
+        first. Ranges over MAX_RANGE_NM are bad decodes."""
+        if not self.enabled:
+            return []
+        return [dict(zip(("day", "range_nm", "rate", "max_rate",
+                          "local_count", "samples"), row))
+                for row in self._reader().execute(
+                    "SELECT strftime('%Y-%m-%d',ts,'unixepoch',"
+                    "'localtime'),"
+                    "MAX(CASE WHEN max_range_nm<=? THEN max_range_nm END),"
+                    "ROUND(AVG(messages_rate),1),MAX(messages_rate),"
+                    "ROUND(AVG(local_count),1),COUNT(*)"
+                    " FROM stats_samples WHERE ts>=?"
+                    " GROUP BY 1 ORDER BY 1", (MAX_RANGE_NM, since))]
 
     # ---- all-time numbers (see insights.py) ----
     def ledger(self):
