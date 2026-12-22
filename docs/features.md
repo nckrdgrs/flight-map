@@ -120,6 +120,8 @@ The global map (`:8081`) includes:
   movement (climbing/descending/level), distance-from-receiver and
   data-age caps, and per-source toggles. Filters compose (AND),
   with an active count, shown/loaded count, and Clear all.
+  While filters hide aircraft, the status line at the top of the
+  Flight map menu says how many ("0 shown, 846 hidden by filters").
 - **Layers menu:** trails (length, fade, opacity, selected-trail
   altitude colour), labels (content:
   callsign/registration/type/altitude/combinations; from-zoom;

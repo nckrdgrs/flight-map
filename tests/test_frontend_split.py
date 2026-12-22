@@ -10,6 +10,7 @@ import pathlib
 import re
 import sys
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -139,6 +140,21 @@ class ScriptRouteTest(unittest.TestCase):
                 r = conn.getresponse()
                 self.assertEqual(r.status, 200, path)
                 self.assertEqual(r.read(), full, path)
+        finally:
+            conn.close()
+
+    def test_small_responses_are_not_delayed(self):
+        # Nagle's algorithm held each body back until the client's
+        # delayed ACK of the headers, ~40 ms per response.
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            took = []
+            for _ in range(21):
+                start = time.perf_counter()
+                conn.request("GET", "/airport.svg")
+                conn.getresponse().read()
+                took.append(time.perf_counter() - start)
+            self.assertLess(sorted(took)[10], 0.02)
         finally:
             conn.close()
 
