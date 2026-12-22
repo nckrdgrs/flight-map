@@ -437,7 +437,7 @@ The first two pages open from the map.
   - Depends on: none
   - Verify: new cases in `tests/test_httpapi.py` -> `/stats`, `/report/2026-12-21` and `/aircraft/abc123` return 200 and contain `id="pageMain"`; `/pages.css` returns 200; `/nope` is 404
 
-- [ ] **4.2** Extend the frontend checks to two HTML files
+- [x] **4.2** Extend the frontend checks to two HTML files
   - Details:
     - `tests/test_frontend_split.py`: `PAGE_TAGS` from `pages.html` (`src="/(js/[^"]+)"`). `test_tags_and_files_match` compares files with the union of both sets. `ScriptRouteTest` covers the union.
     - `tests/test_frontend_scope.py`: `TAGS` becomes the union without duplicates.

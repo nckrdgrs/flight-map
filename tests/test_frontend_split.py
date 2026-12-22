@@ -1,5 +1,5 @@
-"""index.html loads the map's code from js/ (classic scripts, in
-order). Guards: every tag has a file and every file a tag, each file
+"""index.html and pages.html load their code from js/ (classic
+scripts, in order). Guards: every tag has a file and every file a tag, each file
 is strict, no inline script is left, the server serves /js/ safely,
 and the image ships js/. Leaflet is vendored: loaded from /leaflet/,
 matching its SRI hashes, served, and shipped in the image."""
@@ -22,6 +22,10 @@ import httpapi  # noqa: E402
 
 INDEX = (GM / "index.html").read_text()
 TAGS = re.findall(r'<script src="(js/[^"]+)"></script>', INDEX)
+# The report pages load theirs by absolute URL (pages live at /report/x).
+PAGE_TAGS = re.findall(r'<script src="/(js/[^"]+)"></script>',
+                       (GM / "pages.html").read_text())
+ALL_TAGS = TAGS + [t for t in PAGE_TAGS if t not in TAGS]
 
 
 class ScriptFilesTest(unittest.TestCase):
@@ -29,11 +33,13 @@ class ScriptFilesTest(unittest.TestCase):
         files = sorted(p.relative_to(GM).as_posix() for p in (GM / "js").rglob("*.js"))
         self.assertTrue(TAGS)
         self.assertEqual(len(TAGS), len(set(TAGS)), "a script loaded twice")
-        self.assertEqual(sorted(TAGS), files, "tag without file or file never loaded")
+        self.assertTrue(PAGE_TAGS)
+        self.assertEqual(len(PAGE_TAGS), len(set(PAGE_TAGS)), "a script loaded twice")
+        self.assertEqual(sorted(ALL_TAGS), files, "tag without file or file never loaded")
         self.assertEqual(TAGS[-1], "js/main.js", "init() must run last")
 
     def test_each_file_is_strict(self):
-        for rel in TAGS:
+        for rel in ALL_TAGS:
             self.assertTrue((GM / rel).read_text().startswith('"use strict";\n'), rel)
 
     def test_no_inline_script_left(self):
@@ -98,7 +104,7 @@ class ScriptRouteTest(unittest.TestCase):
             return e.code, e.headers, b""
 
     def test_serves_every_loaded_script(self):
-        for rel in TAGS:
+        for rel in ALL_TAGS:
             status, headers, body = self.get("/" + rel)
             self.assertEqual(status, 200, rel)
             self.assertEqual(headers["Content-Type"], "application/javascript; charset=utf-8")
@@ -112,7 +118,8 @@ class ScriptRouteTest(unittest.TestCase):
         # connection; a stale tag gets the full file again.
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         try:
-            for path in ["/" + rel for rel in TAGS] + ["/style.css"]:
+            for path in ["/" + rel for rel in ALL_TAGS] + ["/style.css",
+                                                           "/pages.css"]:
                 conn.request("GET", path)
                 r = conn.getresponse()
                 full = r.read()

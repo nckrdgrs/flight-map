@@ -1,4 +1,5 @@
-"""Per-file scope of the map page's classic scripts (js/).
+"""Per-file scope of the classic scripts (js/) of the map page and
+the report pages.
 
 Each file keeps its private names inside a (() => { ... })() wrapper
 and lists what it shares:
@@ -20,6 +21,10 @@ ROOT = pathlib.Path(__file__).parent.parent
 GM = ROOT / "globalmap"
 INDEX = (GM / "index.html").read_text()
 TAGS = re.findall(r'<script src="(js/[^"]+)"></script>', INDEX)
+# The report pages' scripts share the same rules, and some files.
+TAGS += [t for t in re.findall(r'<script src="/(js/[^"]+)"></script>',
+                               (GM / "pages.html").read_text())
+         if t not in TAGS]
 SMOKE = (ROOT / "tests" / "e2e" / "smoke.js").read_text()
 
 # Shared only so the browser smoke test can reach them.
