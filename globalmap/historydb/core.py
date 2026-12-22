@@ -12,6 +12,7 @@ import values
 import config
 import alerts
 from .coverage import CoverageMixin
+from .daily import DailyMixin
 from .reports import ReportsMixin
 from .rhythm import RhythmMixin
 from .sightings import SightingsMixin
@@ -19,7 +20,8 @@ from .sightings import SightingsMixin
 logger = logging.getLogger(__name__)
 
 
-class History(SightingsMixin, CoverageMixin, RhythmMixin, ReportsMixin):
+class History(SightingsMixin, CoverageMixin, RhythmMixin, ReportsMixin,
+              DailyMixin):
     def __init__(self, path, enabled=True):
         self.enabled = False
         self.error = None
@@ -34,6 +36,12 @@ class History(SightingsMixin, CoverageMixin, RhythmMixin, ReportsMixin):
         self._coverage_backfill_thread = None
         self._rhythm_build_lock = threading.Lock()
         self._rhythm_backfill_thread = None
+        # Daily ledger (daily.py): rows not written yet, their day,
+        # and the previous reading per aircraft.
+        self._day_buf = {}
+        self._day_buf_day = None
+        self._day_prev = {}
+        self._day_flushed = 0.0
         if not enabled:
             self.error = "disabled"
             return

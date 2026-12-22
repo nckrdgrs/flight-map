@@ -184,7 +184,7 @@ The recorder stores one row per aircraft per local day. Nothing visible changes.
   - Depends on: none
   - Verify: `python3 -m pytest -q tests/test_historydb.py` -> passes
 
-- [ ] **1.4** Add `DailyMixin` in `globalmap/historydb/daily.py` (new) with the writer, and mix it into `History`
+- [x] **1.4** Add `DailyMixin` in `globalmap/historydb/daily.py` (new) with the writer, and mix it into `History`
   - Details:
     - Constants: `MAX_ALT_FT = 100000`, `MAX_GS_KT = 2000`, `MAX_RANGE_NM = 450`, `FLUSH_S = 60`, `PAIR_S = 300`.
     - In `core.py` import it, add it to the `History` bases, and in `__init__` beside `_rhythm_backfill_thread` set `self._day_buf = {}`, `self._day_buf_day = None`, `self._day_prev = {}`, `self._day_flushed = 0.0`. Add `daily` to the imports, docstring and `__all__` of `historydb/__init__.py`.
