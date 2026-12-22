@@ -1,12 +1,11 @@
 "use strict";
 /* global getJSON, fmtNum, el, note, section, tiles, table, keyBars,
-   fmtCount, fmtWhen, fmtDay, aircraftLink, photoCard, columnChart */
+   fmtCount, fmtWhen, fmtDay, aircraftLink, photoCard, HOURS, columnChart */
 
 (() => {
 /* ---------- Daily and Live reports ----------
    Both draw /api/report/<day|live>; Live adds the pace line and the
    event ticker and is redrawn by the router's schedule. */
-const HOURS = [...Array(24).keys()].map(h => String(h).padStart(2, "0") + ":00");
 const YOUNG_LEDGER_S = 14 * 86400;
 
 const pad = n => String(n).padStart(2, "0");

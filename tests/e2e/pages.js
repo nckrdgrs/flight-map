@@ -31,6 +31,8 @@ const PAGES = [
     "absent 12 days", "DH8D"]},
   {path: "/collection", nav: "Collection", expect: [
     "Caught 12 of 268 types", "Helicopters (0 of 43)", "DH8D1"]},
+  {path: "/aircraft/400001", nav: "", expect: [
+    "G-SEED", "United Kingdom", "EZY12AB", "OLD01", "3.7", YESTERDAY, DAY_BEFORE]},
 ];
 
 let failed = 0;
@@ -155,6 +157,55 @@ function expect(cond, msg) { if (!cond) throw new Error(msg); }
     const drawn = await page.locator(".type-icon").first().evaluate(
       n => getComputedStyle(n).maskImage);
     expect(/\/icons\/\w+\.svg/.test(drawn), "icon mask: " + drawn);
+  });
+
+  await check("a profile draws past tracks", async () => {
+    await page.goto(BASE + "/aircraft/400001");
+    await shows([YESTERDAY]);
+    const show = day => page.locator("tr", {hasText: day})
+      .getByRole("button", {name: "Show track"}).click();
+    await show(YESTERDAY);
+    await shows(["Track of " + YESTERDAY]);
+    const line = await page.locator(".track-map path").first().getAttribute("d");
+    expect(line.match(/M/g).length === 2, "want two separate flights: " + line);
+    if (SHOTS) await page.screenshot({path: SHOTS + "track.png"});
+    await show(DAY_BEFORE);
+    await shows(["Track no longer stored"]);
+    expect(await page.locator(".track-map:visible").count() === 0,
+           "the old track is still shown");
+    await page.goto(BASE + "/aircraft/abcdef");
+    await shows(["abcdef was never seen."]);
+  });
+
+  await check("the track map crosses the date line and has a cursor", async () => {
+    const seen = await page.evaluate(() => {
+      const box = document.createElement("div");
+      document.body.append(box);
+      const map = createTrackMap(box);
+      map.show([{ts: 0, lat: 10, lon: 179}, {ts: 60, lat: 10, lon: -179},
+                {ts: 120, lat: 10, lon: -177}]);
+      const width = box.querySelector("path").getBBox().width;
+      const at = ts => {
+        map.setTime(ts);
+        const b = box.querySelectorAll("path")[1].getBBox();
+        return b.x + b.width / 2;
+      };
+      const x = [at(-5), at(59), at(60), at(999)];
+      map.remove();
+      return {width, mapWidth: box.clientWidth, x, left: box.childElementCount};
+    });
+    const [before, first, second, last] = seen.x;
+    // Wrong unwrapping would squeeze the 4 degrees into nothing.
+    expect(seen.width > seen.mapWidth / 4, "line is " + seen.width + " px wide");
+    expect(before === first && first < second && second < last, "cursor at " + seen.x);
+    expect(seen.left === 0, "the map was not removed");
+  });
+
+  await check("a live aircraft links to the map", async () => {
+    const {aircraft} = await (await page.request.get(BASE + "/api/aircraft")).json();
+    await page.goto(BASE + "/aircraft/" + aircraft[0].hex);
+    await page.click("text=Show on map");
+    await page.waitForURL(url => url.hash.includes("sel=" + aircraft[0].hex));
   });
 
   // Last: the fake clock stays on this page.

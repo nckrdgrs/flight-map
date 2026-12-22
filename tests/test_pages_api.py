@@ -20,7 +20,8 @@ DAY = test_dayreport.DAY
 ENDPOINTS = ["/api/report/live", "/api/report/2026-12-22",
              "/api/report/nonsense", "/api/report-days",
              "/api/live-events", "/api/page-stats",
-             "/api/collection"]
+             "/api/collection",
+             "/api/aircraft-profile/400001", "/api/aircraft-profile/no.hex"]
 
 
 class PagesApiTest(test_dayreport.ReportCase):
@@ -90,6 +91,17 @@ class PagesApiTest(test_dayreport.ReportCase):
         data, code = self.get("/api/collection")
         self.assertEqual((code, data["caught"], data["total"]),
                          (200, 2, 268))
+
+    def test_aircraft_profile(self):
+        self.seed()
+        data, code = self.get("/api/aircraft-profile/AE0001")
+        self.assertEqual((code, data["hex"], data["r"]),
+                         (200, "ae0001", "60-0001"))
+        self.assertEqual(self.get("/api/aircraft-profile/abcdef"),
+                         ({"error": "never seen"}, 404))
+        for bad in ("a.b", "~", "a" * 17, "%27--"):
+            self.assertEqual(self.get("/api/aircraft-profile/" + bad),
+                             ({"error": "bad hex"}, 400), bad)
 
 
 class RecorderStageTest(test_dayreport.ReportCase):

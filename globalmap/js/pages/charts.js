@@ -7,6 +7,8 @@
    below it, so text keeps its size on a phone. */
 const SVG_NS = "http://www.w3.org/2000/svg";
 const PLOT_H = 100;
+/* The labels of a chart by clock hour. */
+const HOURS = [...Array(24).keys()].map(h => String(h).padStart(2, "0") + ":00");
 function svg(tag, attrs, ...children) {
   const node = document.createElementNS(SVG_NS, tag);
   for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
@@ -39,6 +41,6 @@ function columnChart(values, {labels, unit, every = 1}) {
 }
 
 Object.assign(globalThis, {
-  columnChart,
+  HOURS, columnChart,
 });
 })();

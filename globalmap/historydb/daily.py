@@ -323,6 +323,15 @@ class DailyMixin:
             "SELECT hex,first_ts,last_ts,type,flight,reg,military,"
             "sightings FROM seen_aircraft"))
 
+    def ledger_row(self, hex_id):
+        """One aircraft's ledger() row, or None."""
+        if not self.enabled:
+            return None
+        return self._reader().execute(
+            "SELECT hex,first_ts,last_ts,type,flight,reg,military,"
+            "sightings FROM seen_aircraft WHERE hex=?",
+            (hex_id,)).fetchone()
+
     def type_totals(self):
         """{type: (aircraft, visits, first_ts)} ever seen."""
         if not self.enabled:

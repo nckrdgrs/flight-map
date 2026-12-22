@@ -1,6 +1,8 @@
 """Data for the report pages. Every route needs the history
 database: _history_ready answers for all of them when it is off."""
+import re
 import time
+import urllib.parse
 
 import dayreport
 import days
@@ -62,3 +64,17 @@ class PageRoutes:
             return
         self.send_json(net.cached("collection", insights.cache_s(),
                                   insights.collection))
+
+    def get_aircraft_profile(self, path, qs):
+        # GET /api/aircraft-profile/<hex>
+        if not self._history_ready():
+            return
+        hex_id = urllib.parse.unquote(path.rsplit("/", 1)[1])
+        if not re.fullmatch(r"~?[0-9a-zA-Z-]{1,16}", hex_id):
+            self.send_json({"error": "bad hex"}, 400)
+            return
+        data = insights.profile(hex_id.lower())
+        if data is None:
+            self.send_json({"error": "never seen"}, 404)
+        else:
+            self.send_json(data)

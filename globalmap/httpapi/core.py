@@ -324,6 +324,8 @@ class Handler(StaticRoutes,
          LookupRoutes.get_airframes),
         (lambda path: path.startswith("/api/report/"),
          PageRoutes.get_report),
+        (lambda path: path.startswith("/api/aircraft-profile/"),
+         PageRoutes.get_aircraft_profile),
         (lambda path: path.startswith(("/report/", "/aircraft/", "/year/")),
          StaticRoutes.get_pages),
     ]

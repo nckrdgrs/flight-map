@@ -157,6 +157,8 @@ function expect(cond, msg) { if (!cond) throw new Error(msg); }
     await page.mouse.click(t.x, t.y); await settle(400);
     const s = await state();
     expect(s.detail === t.hex, "detail " + s.detail + ", want " + t.hex);
+    expect(await page.locator('.ac-detail a[href="/aircraft/' + t.hex + '"]').count() === 1,
+           "no link to the full profile");
   });
 
   await check("clicking empty map opens nothing", async () => {

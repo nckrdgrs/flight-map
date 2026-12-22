@@ -6,16 +6,19 @@ import re
 import time
 from collections import Counter
 
+import airspace
 import countries
 import dayreport
 import days
 import historydb
 import icons
 import operators
+import planealert
 
 TOP_ROWS = 20
 RECORD_ROWS = 5
 GAP_ROWS = 10
+PASS_ROWS = 50
 NEW_DAYS = 30
 CACHE_S = 600
 YOUNG_CACHE_S = 30      # in the first hour the numbers grow fast
@@ -141,3 +144,31 @@ def collection():
     return {"groups": groups, "extra": extra[:MAX_EXTRA_TYPES],
             "caught": sum(g["caught"] for g in groups),
             "total": len(known)}
+
+
+def profile(hex_id):
+    """What /api/aircraft-profile sends, or None when the aircraft
+    was never seen. visits counts all visits, passes lists the
+    latest ones near the receiver."""
+    hist = historydb.history
+    row = hist.ledger_row(hex_id)
+    if row is None:
+        return None
+    seen = hist.aircraft_days(hex_id)
+    hours = [sum(d["hours"] >> h & 1 for d in seen) for h in range(24)]
+    callsigns = Counter(f for d in seen for f in d["flights"])
+    code = operators.code(row[4])
+    with airspace.lock:
+        live = hex_id in airspace.aircraft
+    return _aircraft(
+        row, first_ts=row[1], last_ts=row[2], op=code,
+        op_name=operators.names([code]).get(code) if code else None,
+        pa=planealert.plane_alert_lookup(hex_id), live=live,
+        days=[{"day": days.day_text(d["day"]),
+               **{k: d[k] for k in ("first_ts", "last_ts", "visits",
+                                    "flights")}} for d in seen],
+        hours=hours,
+        callsigns=[{"flight": f, "days": n} for f, n in sorted(
+            callsigns.items(), key=lambda kv: (-kv[1], kv[0]))],
+        passes=hist.visits_for(hex_id, PASS_ROWS),
+        emergencies=hist.emergencies_for(hex_id))

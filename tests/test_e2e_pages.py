@@ -70,6 +70,18 @@ def seed(path, today):
     _day_row(hist, day, "400002", (9,), "EZY56", alt=36000, gs=510)
     _day_row(hist, day, "3c6444", (14,), "DLH4", alt=37000, gs=440)
     _day_row(hist, day, "c01234", (15,), "", alt=24000, gs=300)
+    # Two flights of G-SEED yesterday, hours apart.
+    for hour in (9, 23):
+        hist._conn.executemany(
+            "INSERT INTO positions VALUES"
+            " (?,'400001',?,-74.0,38000,'EZY12AB','local',0,'',450,'A320')",
+            [(start + hour * 3600 + i * 60, 40 + hour / 20 + i / 10)
+             for i in range(10)])
+    hist._conn.execute(
+        "INSERT INTO nearby_visits (hex,flight,type,reg,military,start_ts,"
+        "end_ts,min_nm,min_ts,min_alt,low_alt) VALUES ('400001','EZY12AB',"
+        "'A320','G-SEED',0,?,?,3.7,?,38000,37000)",
+        (start + 9 * 3600, start + 9 * 3600 + 540, start + 9 * 3600 + 300))
     hist._conn.execute("INSERT INTO seen_gaps VALUES ('c01234',?,?)",
                        (12 * 86400 + 3600, int(start)))
     track = [[end - 1800 + i * 60, 40.7 + i / 100, -74.0, 30000 - i * 500,

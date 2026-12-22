@@ -8,6 +8,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__),
                                 "..", "globalmap"))
 from test_dayreport import DAY, ReportCase  # noqa: E402
+import airspace  # noqa: E402
 import dayreport  # noqa: E402
 import days  # noqa: E402
 import insights  # noqa: E402
@@ -159,6 +160,52 @@ class CollectionTest(InsightsCase):
         self.assertNotIn("AW139", types)
         self.assertEqual([(e["t"], e["icon"], e["aircraft"])
                           for e in data["extra"]], [("ZZ9", "fallback", 1)])
+
+
+class ProfileTest(InsightsCase):
+    def test_unknown(self):
+        self.assertIsNone(insights.profile("400001"))
+
+    def test_everything_known(self):
+        self.ledger("ae0001", "B52", "EZY12AB", 7, "60-0001", military=1)
+        self.ledger("400002")
+        before = days.shift(DAY, -1)
+        self.flew("ae0001", (9, 10), "EZY12AB DOOM11", day=before)
+        self.flew("ae0001", (9, 14), "EZY12AB")
+        self.flew("400002", (3,), "OTHER1")
+        self.emergency("ae0001", self.at(9))
+        self.emergency("400002", self.at(9))
+        self.sql("INSERT INTO nearby_visits (hex,flight,start_ts,end_ts,"
+                 "min_nm) VALUES ('ae0001','DOOM11',?,?,4.5)",
+                 (self.at(9), self.at(9, 5)))
+        with mock.patch.object(operators, "_names", {"EZY": ("easyJet", 0)}), \
+                mock.patch.object(airspace, "aircraft", {"ae0001": {}}):
+            data = insights.profile("ae0001")
+        self.assertEqual(
+            {k: data[k] for k in ("r", "t", "visits", "country", "op",
+                                  "op_name", "pa", "live", "military")},
+            {"r": "60-0001", "t": "B52", "visits": 7,
+             "country": "United States", "op": "EZY", "op_name": "easyJet",
+             "pa": {"category": "USAF"}, "live": True, "military": True})
+        self.assertEqual([d["day"] for d in data["days"]],
+                         ["2026-12-22", "2026-12-21"])
+        self.assertEqual(data["days"][1], {
+            "day": "2026-12-21", "first_ts": self.at(9, day=before),
+            "last_ts": self.at(10, 59, day=before), "visits": 1,
+            "flights": ["EZY12AB", "DOOM11"]})
+        self.assertEqual({h: n for h, n in enumerate(data["hours"]) if n},
+                         {9: 2, 10: 1, 14: 1})
+        self.assertEqual(data["callsigns"], [
+            {"flight": "EZY12AB", "days": 2}, {"flight": "DOOM11", "days": 1}])
+        self.assertEqual([p["min_nm"] for p in data["passes"]], [4.5])
+        self.assertEqual([e["hex"] for e in data["emergencies"]], ["ae0001"])
+
+    def test_no_airline_and_not_live(self):
+        self.ledger("400002", flight="GABCD")
+        data = insights.profile("400002")
+        self.assertEqual((data["op"], data["op_name"], data["pa"],
+                          data["live"], data["days"]),
+                         (None, None, None, False, []))
 
 
 if __name__ == "__main__":

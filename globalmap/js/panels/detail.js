@@ -56,6 +56,8 @@ function detailHtml(ac) {
       '<a href="/api/trail/' + encodeURIComponent(ac.hex) +
       '/export?format=' + fmt + '" download>Download ' +
       fmt.toUpperCase() + "</a>").join(" \u00b7 ") + "</div>" +
+    '<div class="sect"><a href="/aircraft/' + encodeURIComponent(ac.hex) +
+    '">Full profile</a></div>' +
     '<button type="button" data-follow="' + esc(ac.hex) + '">Follow</button></div>';
   return h;
 }

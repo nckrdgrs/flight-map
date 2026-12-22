@@ -505,7 +505,7 @@ From here on, "the test command" also has `--deselect tests/test_e2e_pages.py::E
   - Depends on: 5.1
   - Verify: a test that a seeded B738 is caught and A388 missing with `aircraft: 0`, and `A139` is caught in the helicopter group; `/collection` in `pages.js` with the exact "Caught N of M types" for the seed
 
-- [ ] **5.3** Aircraft profile
+- [x] **5.3** Aircraft profile
   - Details:
     - `insights.profile(hex)`, `GET /api/aircraft-profile/<hex>`; hex must match `~?[0-9a-zA-Z-]{1,16}` (else 400), unknown: 404 `{"error": "never seen"}`. Returns the ledger row, `country`, operator code and name, `pa` (Plane-Alert entry), `live` (in `airspace.aircraft`), `days` from `aircraft_days()`, `hours` (24 counts of days seen in each hour), `callsigns` (`[{flight, days}]`), `visits` from `visits_for(hex, 50)`, `emergencies`.
     - `js/pages/aircraft.js` (new), route `/aircraft/<hex>`, no nav entry: header with photo card, registration, type, operator, country, Plane-Alert details, first and last seen, visits, and "Show on map" (`/#sel=<hex>`) when live. Then usual hours (column chart), callsigns (bar list), nearby passes (table), and "Every day seen" (table: day, from-to, visits, callsigns, "Show track").
