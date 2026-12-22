@@ -326,6 +326,23 @@ class DailyMixin:
                                 " WHERE ts>=? AND ts<? GROUP BY source"
                                 " ORDER BY source", (start, end))}}
 
+    def range_by_day(self, since):
+        """[{day, range_nm, rate, max_rate, local_count, samples}]
+        per local day from the receiver's minute samples, oldest
+        first. Ranges over MAX_RANGE_NM are bad decodes."""
+        if not self.enabled:
+            return []
+        return [dict(zip(("day", "range_nm", "rate", "max_rate",
+                          "local_count", "samples"), row))
+                for row in self._reader().execute(
+                    "SELECT strftime('%Y-%m-%d',ts,'unixepoch',"
+                    "'localtime'),"
+                    "MAX(CASE WHEN max_range_nm<=? THEN max_range_nm END),"
+                    "ROUND(AVG(messages_rate),1),MAX(messages_rate),"
+                    "ROUND(AVG(local_count),1),COUNT(*)"
+                    " FROM stats_samples WHERE ts>=?"
+                    " GROUP BY 1 ORDER BY 1", (MAX_RANGE_NM, since))]
+
     # ---- all-time numbers (see insights.py) ----
     def ledger(self):
         """Iterate over every aircraft ever seen (ground vehicles

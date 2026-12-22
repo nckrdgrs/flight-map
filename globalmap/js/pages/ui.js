@@ -74,6 +74,15 @@ function fmtDate(ts) {
   return new Date(ts * 1000).toLocaleDateString([],
     {day: "numeric", month: "short", year: "numeric"});
 }
+const fmtDayTime = ts => fmtDate(ts) + ", " + fmtWhen(ts);
+const fmtFeet = alt => alt == null ? "—" : fmtCount(Math.round(alt)) + " ft";
+/* options: [[value, text]]; onChange gets the new value. */
+function choice(label, options, value, onChange) {
+  return el("label", {class: "choice"}, label + " ",
+    el("select", {autocomplete: "off", on: {change: ev => onChange(ev.target.value, ev.target)}},
+      options.map(([v, text]) =>
+        el("option", {value: v, text, selected: v === value ? "" : null}))));
+}
 function aircraftName(row) { return row.flight || row.r || row.hex; }
 function aircraftUrl(row) { return "/aircraft/" + encodeURIComponent(row.hex); }
 function aircraftLink(row) {
@@ -136,6 +145,6 @@ function photoCard(row, caption) {
 
 Object.assign(globalThis, {
   el, note, section, tiles, table, barList, keyBars, fmtCount, fmtWhen, fmtDay,
-  fmtDate, aircraftUrl, aircraftLink, photoCard,
+  fmtDate, fmtDayTime, fmtFeet, choice, aircraftUrl, aircraftLink, photoCard,
 });
 })();

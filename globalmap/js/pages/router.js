@@ -1,7 +1,7 @@
 "use strict";
 /* global $, schedule, setupScheduler, el, note, renderReport,
    renderStats, renderCollection, renderAircraft,
-   renderVehicles */
+   renderReceiver, renderVehicles */
 
 (() => {
 /* ---------- which page is this? ----------
@@ -23,6 +23,9 @@ const ROUTES = [
    render: () => renderCollection(), every: 0},
   {path: /^\/aircraft\/(~?[0-9a-zA-Z-]{1,16})$/, title: "Aircraft profile",
    nav: null, render: m => renderAircraft(m[1]), every: 0},
+  {path: /^\/receiver$/, title: "Receiver",
+   nav: {href: "/receiver", label: "Receiver"},
+   render: () => renderReceiver(), every: 0},
   {path: /^\/vehicles$/, title: "Ground vehicles",
    nav: {href: "/vehicles", label: "Vehicles"},
    render: () => renderVehicles(), every: 60000},

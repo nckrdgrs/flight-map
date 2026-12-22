@@ -296,6 +296,7 @@ class Handler(StaticRoutes,
         "/api/page-stats": PageRoutes.get_page_stats,
         "/api/collection": PageRoutes.get_collection,
         "/api/vehicles": PageRoutes.get_vehicles,
+        "/api/receiver-history": PageRoutes.get_receiver_history,
     }
     GET_PREFIX_ROUTES = [
         (lambda path: path.startswith("/api/detail/"),

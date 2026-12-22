@@ -1,12 +1,10 @@
 "use strict";
 /* global getJSON, safeUrl, fmtNum, el, note, section, table, barList, fmtCount,
-   fmtWhen, fmtDate, photoCard, HOURS, columnChart, createTrackMap */
+   fmtWhen, fmtDayTime, fmtFeet, photoCard, HOURS, columnChart, createTrackMap */
 
 (() => {
 /* ---------- Aircraft profile: one airframe's whole record ---------- */
 const MAX_CALLSIGNS = 20;
-const fmtDateTime = ts => fmtDate(ts) + ", " + fmtWhen(ts);
-const fmtFeet = alt => alt == null ? "—" : fmtCount(Math.round(alt)) + " ft";
 
 function header(data) {
   const pa = data.pa || {};
@@ -16,8 +14,8 @@ function header(data) {
     ["Country", data.country], ["Military", data.military ? "yes" : null],
     ["Plane-Alert", [pa.category, pa.operator, pa.type, ...(pa.tags || [])]
       .filter(Boolean).join(" · ")],
-    ["First seen", fmtDateTime(data.first_ts)],
-    ["Last seen", fmtDateTime(data.last_ts)],
+    ["First seen", fmtDayTime(data.first_ts)],
+    ["Last seen", fmtDayTime(data.last_ts)],
     ["Visits", fmtCount(data.visits)],
   ].filter(([, value]) => value);
   const link = safeUrl(pa.link);
@@ -45,7 +43,7 @@ function callsigns(rows) {
 }
 function passes(rows) {
   return section("Nearby passes", rows.length ? table([
-    {title: "Closest at", cell: row => fmtDateTime(row.min_ts)},
+    {title: "Closest at", cell: row => fmtDayTime(row.min_ts)},
     {title: "Callsign", cell: row => row.flight || "—"},
     {title: "Distance (nm)", cell: row => fmtNum(row.min_nm, 1)},
     {title: "Height there", cell: row => fmtFeet(row.min_alt)},
@@ -54,7 +52,7 @@ function passes(rows) {
 }
 function emergencies(rows) {
   return rows.length ? section("Emergencies", table([
-    {title: "Time", cell: row => fmtDateTime(row.start_ts)},
+    {title: "Time", cell: row => fmtDayTime(row.start_ts)},
     {title: "Callsign", cell: row => row.flight || "—"},
     {title: "Squawk", cell: row => row.squawk},
   ], rows)) : null;

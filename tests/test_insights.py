@@ -208,5 +208,31 @@ class ProfileTest(InsightsCase):
                          (None, None, None, False, []))
 
 
+class ReceiverHistoryTest(InsightsCase):
+    def sample(self, ts, rate, local, nm):
+        self.sql("INSERT INTO stats_samples VALUES (?,?,?,0,?)",
+                 (ts, rate, local, nm))
+
+    def test_grouped_by_local_day(self):
+        before = days.shift(DAY, -2)
+        # 23:30 on the 20th in New York is the 21st in UTC.
+        self.sample(self.at(23, 30, day=before), 100.0, 10, 150.5)
+        self.sample(self.at(9), 200.0, 20, 180.0)
+        self.sample(self.at(10), 401.0, 25, 900.0)     # a bad decode
+        self.sample(self.at(11), None, 30, None)
+        self.sample(self.at(12, day=days.shift(DAY, -90)), 1, 1, 1)
+        self.ledger("400001", "A320")
+        self.flew("400001", nm=123.4)
+        data = insights.receiver_history(now=self.at(12))
+        self.assertEqual(data["days"], [
+            {"day": "2026-12-20", "range_nm": 150.5, "rate": 100.0,
+             "max_rate": 100.0, "local_count": 10.0, "samples": 1},
+            {"day": "2026-12-21"},
+            {"day": "2026-12-22", "range_nm": 180.0, "rate": 300.5,
+             "max_rate": 401.0, "local_count": 25.0, "samples": 3}])
+        self.assertEqual([(r["hex"], r["value"]) for r in data["records"]],
+                         [("400001", 123.4)])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -185,6 +185,22 @@ def profile(hex_id):
         emergencies=hist.emergencies_for(hex_id))
 
 
+def receiver_history(days_back=90, now=None):
+    """What /api/receiver-history sends: the receiver's numbers per
+    local day, from the first sampled day to today, and the furthest
+    aircraft. A day without samples has only its date."""
+    now = time.time() if now is None else now
+    today = days.day_key(now)
+    first = days.shift(today, 1 - days_back)
+    found = {row["day"]: row for row in historydb.history.range_by_day(
+        days.day_bounds(first)[0])}
+    window = [days.day_text(days.shift(today, -back))
+              for back in range(days_back)][::-1]
+    return {"days": [found.get(day, {"day": day}) for day in window
+                     if found and day >= min(found)],
+            "records": _records(now)["furthest"]}
+
+
 def _vehicle_kind(category, t):
     if category == "C1" or t == "EMER":
         return "Emergency vehicles"

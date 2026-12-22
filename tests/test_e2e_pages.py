@@ -65,7 +65,7 @@ def seed(path, today):
             _day_row(hist, before, hex_id, (8,), "OLD" + hex_id[-2:],
                      alt=30000)
     _day_row(hist, day, "ae5eed", (9, 10), "SEED01", military=1,
-             alt=45000, gs=480, nm=123.4)
+             alt=45000, gs=480, nm=423.4)
     _day_row(hist, day, "400001", (9, 23), "EZY12AB", alt=38000, gs=450)
     _day_row(hist, day, "400002", (9,), "EZY56", alt=36000, gs=510)
     _day_row(hist, day, "3c6444", (14,), "DLH4", alt=37000, gs=440)
@@ -99,6 +99,13 @@ def seed(path, today):
         "reg,military,heard,lat,lon,track,closed)"
         " VALUES ('ae5eed','7700',?,?,'SEED01','B52','N-SEED',1,1,"
         "40.8,-74.0,?,1)", (end - 600, end - 120, json.dumps(track)))
+    # Two weeks of receiver samples with a day missing.
+    for back in range(1, 15):
+        if back != 5:
+            hist._conn.execute(
+                "INSERT INTO stats_samples VALUES (?,?,50,300,?)",
+                (days.day_bounds(days.shift(today, -back))[0] + 43200,
+                 400 + back * 10, 60.5 + back))
     hist._conn.commit()
     with mock.patch.object(historydb, "history", hist), \
             mock.patch.object(stores, "pg_store", None):

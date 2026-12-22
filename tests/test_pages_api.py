@@ -22,7 +22,7 @@ ENDPOINTS = ["/api/report/live", "/api/report/2026-12-22",
              "/api/live-events", "/api/page-stats",
              "/api/collection",
              "/api/aircraft-profile/400001", "/api/aircraft-profile/no.hex",
-             "/api/vehicles"]
+             "/api/vehicles", "/api/receiver-history"]
 
 
 class PagesApiTest(test_dayreport.ReportCase):
@@ -107,6 +107,10 @@ class PagesApiTest(test_dayreport.ReportCase):
     def test_vehicles(self):
         data, code = self.get("/api/vehicles")
         self.assertEqual((code, data["total"]), (200, 0))
+
+    def test_receiver_history(self):
+        self.assertEqual(self.get("/api/receiver-history"),
+                         ({"days": [], "records": []}, 200))
 
 
 class RecorderStageTest(test_dayreport.ReportCase):

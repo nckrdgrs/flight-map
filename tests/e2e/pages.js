@@ -17,7 +17,7 @@ const PHOTO = {photos: [{thumbnail: "/airport.svg", photographer: "Seed Photogra
    (SEED01, N-SEED, an exact count), not just headings. */
 const PAGES = [
   {path: "/report/" + YESTERDAY, nav: "Daily", expect: [
-    "SEED01", "B52 · N-SEED", "first B52 ever seen", "squawked 7700", "123.4 nm",
+    "SEED01", "B52 · N-SEED", "first B52 ever seen", "squawked 7700", "423.4 nm",
     "+25% vs day before", "Highest: 3 aircraft (09:00)",
     "Photo: Seed Photographer"]},
   {path: "/report/" + DAY_BEFORE, nav: "Daily", expect: ["OLD44", "A320", "DH8D"]},
@@ -27,10 +27,13 @@ const PAGES = [
   // 300 aircraft of 10 types from the feed, 5 seeded ones of 3 more
   // types, of which the feed also has the A320.
   {path: "/stats", nav: "Stats", expect: [
-    "Aircraft seen305", "Types12", "G-SEED · A32042", "123.4", "45,000",
+    "Aircraft seen305", "Types12", "G-SEED · A32042", "423.4", "45,000",
     "absent 12 days", "DH8D"]},
   {path: "/collection", nav: "Collection", expect: [
     "Caught 12 of 268 types", "Helicopters (0 of 43)", "DH8D1"]},
+  {path: "/receiver", nav: "Receiver", expect: [
+    "Record range423.4 nm", "SEED01B52423.4", "Highest: 540 messages/s",
+    "Local receiver", "Dead sectors"]},
   {path: "/vehicles", nav: "Vehicles", expect: [
     "Vehicles seen1", "Service vehicles1", "FOLLOWME", "999"]},
   {path: "/aircraft/400099", nav: "", expect: ["V-SEED", "This is a ground vehicle"]},
@@ -163,6 +166,30 @@ function expect(cond, msg) { if (!cond) throw new Error(msg); }
     const drawn = await page.locator(".type-icon").first().evaluate(
       n => getComputedStyle(n).maskImage);
     expect(/\/icons\/\w+\.svg/.test(drawn), "icon mask: " + drawn);
+  });
+
+  await check("coverage shows the period before and dead sectors", async () => {
+    const asked = [];
+    const sectors = nm => [...Array(36).keys()].map(i =>
+      ({bearing_deg: i * 10, max_nm: i === 12 && nm === 170 ? 20 : nm + 10, count: 50}));
+    await page.route("**/api/coverage?*", route => {
+      asked.push(new URL(route.request().url()).searchParams.get("days"));
+      return route.fulfill({json: asked.length > 2
+        ? {settings: {available: false, required: ["READSB_LAT in .env"]}}
+        : {points: 9, sectors: sectors(170), previous: {points: 9, sectors: sectors(180)},
+           dead_sectors: [{bearing_deg: 120, max_nm: 20, prev_max_nm: 190}]}});
+    });
+    await page.goto(BASE + "/receiver");
+    await shows(["120°: 190 → 20 nm", "The 30 days before"]);
+    for (const part of [".previous", ".dead"])
+      expect(await page.locator(".polar " + part).count() === 1, "no " + part);
+    if (SHOTS) await page.screenshot({path: SHOTS + "coverage.png"});
+    await page.getByLabel("Period").selectOption("7");
+    await shows(["The 7 days before"]);
+    await page.getByLabel("Period").selectOption("90");
+    await shows(["READSB_LAT in .env"]);
+    expect(asked.join() === "30,7,90", "asked for " + asked);
+    await page.unroute("**/api/coverage?*");
   });
 
   await check("a profile draws past tracks", async () => {

@@ -520,7 +520,7 @@ From here on, "the test command" also has `--deselect tests/test_e2e_pages.py::E
 
 ### Phase 6: Receiver, Military, Overhead and Emergencies
 
-- [ ] **6.1** Receiver
+- [x] **6.1** Receiver
   - Details:
     - `insights.receiver_history(days=90)`, `GET /api/receiver-history`, cached 300 s, from a new `DailyMixin.range_by_day(since)`: per local day from `stats_samples`: maximum `max_range_nm` up to 450, mean and maximum `messages_rate`, mean `local_count`, sample count. Also `records`: the furthest list from `insights.stats()`.
     - `js/pages/receiver-page.js` (new), route `/receiver`, nav "Receiver": tiles from `/api/receiver-stats` (messages/s, aircraft now, range now, record range); coverage polar as SVG from `/api/coverage?days=N&compare=1` with a 7/14/30/90-day select, the previous period as an outline and dead sectors marked; the dead sectors as a list ("120°: 180 → 20 nm"); line charts of daily range and message rate; furthest aircraft; feed health from `/api/feed-health`. Add `polarChart(sectors, previous, dead)` to `charts.js`.
