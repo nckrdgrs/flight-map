@@ -475,6 +475,15 @@ function expect(cond, msg) { if (!cond) throw new Error(msg); }
       await p2.mouse.down();
       await p2.mouse.move(h.x + h.width / 2, n.y + 2, {steps: 5});
       await p2.mouse.up();
+      /* The drop itself must end the drag and save, before any other
+         click (a later tab click saves too and used to hide this). */
+      const dropped = await p2.evaluate(() => ({
+        dimmed: document.querySelectorAll(".cat-dragging").length,
+        saved: (JSON.parse(localStorage.getItem(STATE_KEY)) || {}).rightOrder}));
+      expect(dropped.dimmed === 0, "section still dragging after drop");
+      expect(Array.isArray(dropped.saved) &&
+             dropped.saved.slice(0, 2).join() === "stats,nearest",
+             "rightOrder not saved on drop: " + dropped.saved);
       await p2.locator("#analysisSection > summary").click();
       await p2.locator("#analysisDeviationsTab").click();
       await p2.locator("#analysisDeviationsTab").press("ArrowRight");

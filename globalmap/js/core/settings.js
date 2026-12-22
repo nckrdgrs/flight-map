@@ -91,6 +91,10 @@ function setupRearrange() {
       const dragNext = el.nextElementSibling;
       el.classList.add("cat-dragging");
       try { handle.setPointerCapture(ev.pointerId); } catch (e) {}
+      /* Move/up/cancel on window, not the handle: moving the section
+         detaches the handle for a moment, which drops the pointer
+         capture, and a handle-only pointerup then never arrived (the
+         section stayed dimmed and the drop never saved). */
       const group = el.parentNode;
       const onMove = mv => {
         for (const sib of group.querySelectorAll(":scope > details[data-cat]")) {
@@ -105,17 +109,17 @@ function setupRearrange() {
         group.appendChild(el);
       };
       const onUp = ev2 => {
-        handle.removeEventListener("pointermove", onMove);
-        handle.removeEventListener("pointerup", onUp);
-        handle.removeEventListener("pointercancel", onUp);
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
         el.classList.remove("cat-dragging");
         if (ev2 && ev2.type === "pointercancel" && el.parentNode)
           el.parentNode.insertBefore(el, dragNext || null);
         saveState();
       };
-      handle.addEventListener("pointermove", onMove);
-      handle.addEventListener("pointerup", onUp);
-      handle.addEventListener("pointercancel", onUp);
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
     });
     summary.appendChild(title);
     summary.appendChild(handle);
