@@ -296,6 +296,7 @@ class Handler(StaticRoutes,
         "/api/page-stats": PageRoutes.get_page_stats,
         "/api/collection": PageRoutes.get_collection,
         "/api/vehicles": PageRoutes.get_vehicles,
+        "/api/overhead": PageRoutes.get_overhead,
         "/api/special": PageRoutes.get_special,
         "/api/receiver-history": PageRoutes.get_receiver_history,
     }

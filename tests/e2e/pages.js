@@ -36,6 +36,8 @@ const PAGES = [
     "Local receiver", "Dead sectors"]},
   {path: "/military", nav: "Military", expect: [
     "Plane-Alert is off (PLANE_ALERT_ENABLE)", "All categories (1)", "SEED01B52N-SEED"]},
+  {path: "/overhead", nav: "Overhead", expect: [
+    "Passes within 2 nm of your antenna.", "DLH4A3201.22,400 ft", "EZY56A3200.436,000 ft"]},
   {path: "/vehicles", nav: "Vehicles", expect: [
     "Vehicles seen1", "Service vehicles1", "FOLLOWME", "999"]},
   {path: "/aircraft/400099", nav: "", expect: ["V-SEED", "This is a ground vehicle"]},
@@ -209,6 +211,27 @@ function expect(cond, msg) { if (!cond) throw new Error(msg); }
     await shows(["All categories (1)"]);
     await page.goto(BASE + "/military?category=nope");
     await shows(["No aircraft of this category in this period."]);
+  });
+
+  await check("the overhead log filters by height and sorts", async () => {
+    // Seeded passes only: the live feed may add its own.
+    const order = async () => (await page.locator("tbody tr").allTextContents())
+      .map(t => (t.match(/DLH4|EZY56/) || [""])[0]).filter(Boolean).join();
+    await page.goto(BASE + "/overhead");
+    await shows(["DLH4", "EZY56"]);
+    expect(await order() === "DLH4,EZY56", "newest first: " + await order());
+    await page.getByLabel("Order").selectOption("closest");
+    await page.waitForURL("**/overhead?order=closest");
+    await shows(["DLH4", "EZY56"]);
+    expect(await order() === "EZY56,DLH4", "closest first: " + await order());
+    await page.getByLabel("Height").selectOption("3000");
+    await page.waitForURL("**/overhead?order=closest&max_alt=3000");
+    await shows(["DLH4"]);
+    expect(await order() === "DLH4", "below 3,000 ft: " + await order());
+    // Going back shows the filter that belongs to the list.
+    await page.goBack();
+    await shows(["EZY56"]);
+    expect(await page.getByLabel("Height").inputValue() === "", "filter after back");
   });
 
   await check("a profile draws past tracks", async () => {

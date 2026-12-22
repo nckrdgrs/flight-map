@@ -91,6 +91,14 @@ def seed(path, today):
         "end_ts,min_nm,min_ts,min_alt,low_alt) VALUES ('400001','EZY12AB',"
         "'A320','G-SEED',0,?,?,3.7,?,38000,37000)",
         (start + 9 * 3600, start + 9 * 3600 + 540, start + 9 * 3600 + 300))
+    # Two passes over the antenna yesterday, the later one lower.
+    hist._conn.executemany(
+        "INSERT INTO nearby_visits (hex,flight,type,reg,military,start_ts,"
+        "end_ts,min_nm,min_ts,min_alt,low_alt) VALUES (?,?,?,?,0,?,?,?,?,?,?)",
+        [("400002", "EZY56", "A320", "G-SEEE", start + 34000, start + 34600,
+          0.4, start + 34300, 36000, 36000),
+         ("3c6444", "DLH4", "A320", "D-SEED", start + 51000, start + 51600,
+          1.2, start + 51300, 2400, 2400)])
     hist._conn.execute("INSERT INTO seen_gaps VALUES ('c01234',?,?)",
                        (12 * 86400 + 3600, int(start)))
     track = [[end - 1800 + i * 60, 40.7 + i / 100, -74.0, 30000 - i * 500,

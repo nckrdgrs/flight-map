@@ -1,14 +1,20 @@
 """Data for the report pages. Every route needs the history
 database: _history_ready answers for all of them when it is off."""
+import math
 import re
 import time
 import urllib.parse
 
+import config
 import dayreport
 import days
 import historydb
 import insights
 import net
+import values
+
+
+MAX_PASSES = 1000
 
 
 def _one_of(qs, name, allowed):
@@ -108,3 +114,20 @@ class PageRoutes:
         self.send_json(insights.special(
             int(_one_of(qs, "days", ("7", "1", "30"))),
             qs.get("category", [""])[0] or None))
+
+    def get_overhead(self, path, qs):
+        # GET /api/overhead?days=7|1|30&max_alt=
+        if not self._history_ready():
+            return
+        since = time.time() - 86400 * int(
+            _one_of(qs, "days", ("7", "1", "30")))
+        max_alt = float(qs["max_alt"][0]) if qs.get("max_alt") else None
+        if max_alt is not None and not math.isfinite(max_alt):
+            raise ValueError("max_alt")
+        rows = historydb.history.overhead(
+            since, config.OVERHEAD_RADIUS_NM, max_alt, limit=MAX_PASSES + 1)
+        self.send_json({
+            "items": rows[:MAX_PASSES], "truncated": len(rows) > MAX_PASSES,
+            "radius_nm": config.OVERHEAD_RADIUS_NM,
+            "receiver_set": values.valid_lat_lon(config.RECEIVER_LAT,
+                                                 config.RECEIVER_LON)})

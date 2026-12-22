@@ -536,7 +536,7 @@ From here on, "the test command" also has `--deselect tests/test_e2e_pages.py::E
   - Depends on: 5.1
   - Verify: tests for the category counts, the filter and `days=2` -> 400; `/military` in `pages.js` with a seeded military callsign
 
-- [ ] **6.3** Overhead log
+- [x] **6.3** Overhead log
   - Details: `GET /api/overhead?days=1|7|30&max_alt=` from `history.overhead(...)` with `config.OVERHEAD_RADIUS_NM`, at most 1,000 rows, plus `truncated`, `radius_nm` and `receiver_set`. `js/pages/overhead.js` (new), route `/overhead`, nav "Overhead": "Passes within 2 nm of your antenna", period select, height filter (any / below 10,000 / below 3,000 ft), order (newest / lowest / closest), tiles (passes, lowest, busiest hour), table (time, aircraft, type, distance, height). "Height", "lowest" and the filter all use `min_alt`, the altitude at the closest point. Say that height is barometric altitude above sea level, not height above the house. No receiver position: "Set READSB_LAT and READSB_LON in .env."
   - Depends on: 2.2, 4.3
   - Verify: a route test with passes at 1 nm and 3 nm returns only the first, and `max_alt=10000` drops a 35,000 ft pass; `/overhead` in `pages.js` with a seeded pass's callsign
