@@ -225,7 +225,7 @@ The recorder stores one row per aircraft per local day. Nothing visible changes.
   - Depends on: 1.4
   - Verify: `python3 -m pytest -q tests/test_daily.py` -> passes, including a report round trip
 
-- [ ] **1.6** Log long absences in `globalmap/historydb/sightings.py`, `note_seen()`
+- [x] **1.6** Log long absences in `globalmap/historydb/sightings.py`, `note_seen()`
   - Details: module constant `GAP_LOG_S = 7 * 86400`. Before the loop read `MAX(last_ts)` from `seen_aircraft`; if it is over 3,600 s old, the station itself was down, so log no gaps in this batch. In the branch for a known hex, when `now - row[1] >= GAP_LOG_S`, run `INSERT INTO seen_gaps VALUES (?,?,?) ON CONFLICT(hex) DO UPDATE SET gap_s=excluded.gap_s, returned_ts=excluded.returned_ts WHERE excluded.gap_s > gap_s` with `(hex_id, int(now - row[1]), int(now))`.
   - Depends on: 1.3
   - Verify: a new test in `tests/test_daily.py`: seen, back after 10 days, back after 8 more -> one `seen_gaps` row of 864000 s, with another aircraft seen throughout; without it (station down) -> no row

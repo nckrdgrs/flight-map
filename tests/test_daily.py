@@ -239,5 +239,39 @@ class ReaderTest(DailyCase):
         self.assertEqual(hist.load_reports(DAY, DAY), [])
 
 
+class SeenGapsTest(DailyCase):
+    def gaps(self):
+        return self.hist._reader().execute(
+            "SELECT hex,gap_s,returned_ts FROM seen_gaps").fetchall()
+
+    def seen(self, day, *hexes):
+        ts = self.midnight + day * 86400
+        self.hist.note_seen([rec(ts, h) for h in hexes], now=ts)
+
+    def test_longest_absence_is_kept(self):
+        # "other" is seen every half hour, so the station is up.
+        for half_hour in range(18 * 48 + 1):
+            day = half_hour / 48
+            back = day in (0, 10, 18)
+            self.seen(day, "other", *(["abc123"] if back else []))
+        self.assertEqual(self.gaps(), [
+            ("abc123", 864000, self.midnight + 10 * 86400)])
+
+    def test_station_outage_is_no_absence(self):
+        self.seen(0, "abc123", "def456")
+        self.seen(10, "abc123")
+        self.seen(10.001, "def456")  # returns after the first batch
+        self.assertEqual(self.gaps(), [])
+
+    def test_short_outage_keeps_a_real_absence(self):
+        self.seen(0, "abc123", "other")
+        for half_hour in range(1, 9 * 48):
+            if not 100 < half_hour < 110:
+                self.seen(half_hour / 48, "other")
+        self.seen(9, "abc123", "other")
+        self.assertEqual([g[:2] for g in self.gaps()],
+                         [("abc123", 9 * 86400)])
+
+
 if __name__ == "__main__":
     unittest.main()

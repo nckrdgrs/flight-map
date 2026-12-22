@@ -6,6 +6,9 @@ import values
 import config
 import airspace
 
+# Absences this long are kept in seen_gaps (longest per aircraft).
+GAP_LOG_S = 7 * 86400
+
 
 class SightingsMixin:
     """Sightings methods of History.
@@ -64,6 +67,13 @@ class SightingsMixin:
             ac_count, ac_first = self._conn.execute(
                 "SELECT COUNT(*), MIN(first_ts) FROM seen_aircraft"
             ).fetchone()
+            # Nothing seen for an hour: the station was down, and
+            # that time is no aircraft's absence. Remembered, since
+            # aircraft keep returning for days after an outage.
+            newest = self._conn.execute(
+                "SELECT MAX(last_ts) FROM seen_aircraft").fetchone()[0]
+            if newest is not None and now - newest > 3600:
+                self._outages.append((newest, now - newest))
             ty_count, ty_first = self._conn.execute(
                 "SELECT COUNT(*), MIN(first_ts) FROM seen_types"
             ).fetchone()
@@ -124,6 +134,17 @@ class SightingsMixin:
                              "not seen for %.0f days"
                              % ((now - row[1]) / 86400),
                              typ, flight, reg, military, lat, lon)
+                    gap = now - row[1]
+                    if gap >= GAP_LOG_S and gap - sum(
+                            length for start, length in self._outages
+                            if start >= row[1]) >= GAP_LOG_S:
+                        self._conn.execute(
+                            "INSERT INTO seen_gaps VALUES (?,?,?)"
+                            " ON CONFLICT(hex) DO UPDATE SET"
+                            " gap_s=excluded.gap_s,"
+                            " returned_ts=excluded.returned_ts"
+                            " WHERE excluded.gap_s > gap_s",
+                            (hex_id, int(gap), int(now)))
                     # sightings counts visits, not 5 s recorder
                     # passes; military is sticky (a source without
                     # dbFlags must not flip a known military hex).

@@ -29,6 +29,7 @@ class History(SightingsMixin, CoverageMixin, RhythmMixin, ReportsMixin,
         self._lock = threading.Lock()
         self._last = {}
         self._last_squawk = {}
+        self._outages = []  # (start, seconds), see note_seen
         self._rows_cache = (0, 0.0)
         self._conn = None
         self._read_local = threading.local()
