@@ -37,7 +37,7 @@ globalmap/hotcold.py    QuestDB -> Parquet compaction, routed reads
 globalmap/recorder.py   background loop: record, scan, compact, back up
 globalmap/analysis.py   detectors: interesting, passes, corridors,
                         dead sectors, receiver stats
-globalmap/dayreport.py  builds one day's report from the daily ledger
+globalmap/dayreport.py  day reports: build, store, compare; live events
 globalmap/feedhealth.py feed health + /api/stats
 globalmap/views.py      snapshot, search, detail payloads
 globalmap/trail.py      selected-trail backfill + GPX/KML/CSV export
@@ -45,7 +45,8 @@ globalmap/photos.py     Planespotters thumbnail cache
 globalmap/wikipedia.py  Wikipedia image fallback
 globalmap/enrichment.py parsers for external lookups
 globalmap/httpapi/      HTTP API: core.py (Server, Handler, routes) +
-                        static/live/history/exports/settings/lookups
+                        static/live/history/exports/settings/
+                        lookups/pages
 globalmap/storage/      storage layers, one module each: questdb (hot),
                         cold (Parquet/DuckDB), postgres (PostGIS),
                         router, geofence, common

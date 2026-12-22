@@ -1,0 +1,105 @@
+"""The report pages' API (httpapi/pages.py)."""
+import os
+import sys
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__),
+                                "..", "globalmap"))
+import test_dayreport  # noqa: E402
+import app  # noqa: E402,F401
+import days  # noqa: E402
+import historydb  # noqa: E402
+import httpapi  # noqa: E402
+import recorder  # noqa: E402
+
+DAY = test_dayreport.DAY
+# Every endpoint in httpapi/pages.py: add new ones here.
+ENDPOINTS = ["/api/report/live", "/api/report/2026-12-22",
+             "/api/report/nonsense", "/api/report-days",
+             "/api/live-events"]
+
+
+class PagesApiTest(test_dayreport.ReportCase):
+    def get(self, path):
+        """(json, status) of a GET through Handler.do_GET."""
+        h = object.__new__(httpapi.Handler)
+        sent = []
+        h.path = path
+        h.send_json = lambda obj, code=200: sent.append((obj, code))
+        h.send_body = lambda body, *_a, **_kw: sent.append((body, None))
+        h.do_GET()
+        self.assertEqual(len(sent), 1)
+        return sent[0]
+
+    def test_history_off(self):
+        off = historydb.History(self.hist.path, enabled=False)
+        for history in (None, off):
+            with mock.patch.object(historydb, "history", history):
+                for path in ENDPOINTS:
+                    self.assertEqual(
+                        self.get(path),
+                        ({"error": "history disabled"}, 404), path)
+
+    def test_report(self):
+        self.seed()
+        data, code = self.get("/api/report/2026-12-22")
+        self.assertEqual(code, 200)
+        self.assertEqual(data["totals"]["aircraft"], 5)
+        self.assertEqual(data["types"][0], {"key": "A320", "n": 3})
+
+    def test_report_errors(self):
+        self.assertEqual(self.get("/api/report/2026-02-30")[1], 400)
+        self.assertEqual(self.get("/api/report/today")[1], 400)
+        self.assertEqual(
+            self.get("/api/report/2020-01-01"),
+            ({"error": "no data recorded for 2020-01-01"}, 404))
+        self.assertEqual(self.get("/api/report/live")[1], 404)
+
+    def test_live_report(self):
+        self.flew("400001", (0,), day=days.day_key(time.time()))
+        data, code = self.get("/api/report/live")
+        self.assertEqual((code, data["totals"]["aircraft"]), (200, 1))
+        self.assertFalse(data["complete"])
+
+    def test_report_days(self):
+        self.assertEqual(self.get("/api/report-days"),
+                         ({"first": None, "last": None}, 200))
+        self.flew("400001", day=20261220)
+        self.flew("400001")
+        self.assertEqual(self.get("/api/report-days"), (
+            {"first": "2026-12-20", "last": "2026-12-22"}, 200))
+
+    def test_live_events(self):
+        now = time.time()
+        self.emergency("400001", now - 60)
+        self.assertEqual(self.get("/api/live-events"), ({"events": [
+            {"ts": now - 60, "kind": "emergency", "hex": "400001",
+             "flight": "", "text": "squawked 7700"}]}, 200))
+
+
+class RecorderStageTest(test_dayreport.ReportCase):
+    def test_yesterday_is_stored_by_the_recorder(self):
+        yesterday = days.shift(days.day_key(time.time()), -1)
+        self.flew("400001", day=yesterday)
+        noon = days.day_bounds(days.day_key(time.time()))[0] + 43200
+
+        class Stop(Exception):
+            pass
+        with mock.patch("recorder.time.sleep", side_effect=[None, Stop]), \
+                mock.patch("recorder.time.time", return_value=noon), \
+                mock.patch("recorder.threading.Thread"), \
+                mock.patch.object(recorder.config,
+                                  "HISTORY_BACKUP_ENABLE", False), \
+                self.assertLogs("recorder", "INFO") as logs, \
+                self.assertRaises(Stop):
+            recorder.recorder()
+        self.assertIn("day report stored: %s" % days.day_text(yesterday),
+                      "\n".join(logs.output))
+        self.assertIsNotNone(self.hist.load_report(yesterday))
+
+
+if __name__ == "__main__":
+    unittest.main()

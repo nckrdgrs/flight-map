@@ -402,7 +402,7 @@ Day reports are built, stored after midnight and served as JSON.
   - Depends on: 1.5, 2.3, 3.1, 3.2
   - Verify: `python3 -m pytest -q tests/test_dayreport.py` -> passes: a seeded day with 5 aircraft gives the exact totals, hours, countries, operators, record order and aircraft of the day; an empty day returns None; `stores.pg_store = None` and a store whose `last_error` is set both give `geofences: None`; samples 63 s apart all day give `recorder_pct` 100, and a 6-hour hole gives 75
 
-- [ ] **3.4** Compare, store and serve
+- [x] **3.4** Compare, store and serve
   - Details, in `dayreport.py`:
     - `finalise_due(now)`: return unless `now >= start of today + 600`. For the 7 days before today, oldest first, build and save the first with rows and no stored report. One per call. Return the day or `None`.
     - `get(day, now=None)`: a stored report, else `build` through `net.cached("dayreport:%d" % day, 60 if today else 600, ...)`.

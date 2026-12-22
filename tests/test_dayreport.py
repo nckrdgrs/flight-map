@@ -10,6 +10,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__),
                                 "..", "globalmap"))
+import alerts  # noqa: E402
 import app  # noqa: E402,F401
 import config  # noqa: E402
 import dayreport  # noqa: E402
@@ -284,6 +285,146 @@ class UptimeTest(ReportCase):
     def test_no_samples(self):
         self.assertEqual(self.uptime(),
                          {"recorder_pct": 0.0, "sources": {}})
+
+
+class StoreTest(ReportCase):
+    def test_finalise_waits_ten_minutes_after_midnight(self):
+        self.flew("400001")
+        self.assertIsNone(dayreport.finalise_due(self.end + 5 * 60))
+        self.assertIsNone(self.hist.load_report(DAY))
+        self.assertEqual(dayreport.finalise_due(self.end + 11 * 60), DAY)
+        self.assertEqual(self.hist.load_report(DAY)["totals"]["aircraft"],
+                         1)
+        self.assertTrue(self.hist.load_report(DAY)["complete"])
+        self.assertIsNone(dayreport.finalise_due(self.end + 12 * 60))
+
+    def test_finalise_catches_up_one_day_per_call(self):
+        days_back = [days.shift(DAY, -n) for n in (8, 3, 0)]
+        for day in days_back:
+            self.flew("400001", day=day)
+        now = self.end + 3600
+        self.assertEqual([dayreport.finalise_due(now) for _ in range(3)],
+                         [days_back[1], DAY, None])
+
+    def test_get_prefers_the_stored_report(self):
+        self.flew("400001")
+        self.assertEqual(
+            dayreport.get(DAY, self.end)["totals"]["aircraft"], 1)
+        self.hist.save_report(DAY, {"stored": True})
+        self.assertEqual(dayreport.get(DAY, self.end), {"stored": True})
+
+
+class PayloadTest(ReportCase):
+    def stored(self, back, hours=(), aircraft=10, fences=None):
+        grid = [0] * 24
+        for h, n in hours:
+            grid[h] = n
+        self.hist.save_report(days.shift(DAY, -back), {
+            "hours": grid, "totals": {"aircraft": aircraft,
+                                      "geofence_events": fences}})
+
+    def test_tables_are_cut_and_named(self):
+        self.seed()
+        self.hist.save_airline("EZY", "easyJet")
+        for i in range(30):
+            self.seen("a000%02d" % i, "T%02d" % i)
+            self.flew("a000%02d" % i)
+        data = dayreport.payload(DAY, self.end)
+        self.assertEqual(len(data["types"]), 20)
+        self.assertEqual(data["types"][0], {"key": "A320", "n": 3})
+        self.assertEqual(data["operators"], [
+            {"key": "EZY", "n": 2, "name": "easyJet"},
+            {"key": "BAW", "n": 1}, {"key": "DLH", "n": 1}])
+        self.assertEqual(data["distinct"],
+                         {"types": 32, "operators": 3, "countries": 3})
+        # The cached report itself is left alone.
+        self.assertEqual(dayreport.get(DAY, self.end)["types"]["A320"], 3)
+        self.assertIsNone(data["previous"])
+        self.assertIsNone(data["average"])
+        self.assertIsNone(data["pace"])
+        self.assertIsNone(dayreport.payload(days.shift(DAY, 1), self.end))
+
+    def test_comparisons(self):
+        self.flew("400001")
+        self.stored(1, aircraft=10, fences=4)
+        self.stored(2, aircraft=15)
+        self.stored(8, aircraft=1000)
+        data = dayreport.payload(DAY, self.end)
+        self.assertEqual(data["previous"],
+                         {"aircraft": 10, "geofence_events": 4})
+        self.assertEqual(data["average"], {"days": 2, "totals": {
+            "aircraft": 12.5, "geofence_events": 4.0}})
+
+    def fly(self, n, hour):
+        for i in range(n):
+            self.flew("a%05x" % i, (hour,))
+
+    def test_pace_against_the_same_weekday(self):
+        self.fly(120, 9)
+        self.flew("b00000", (10,))    # the running hour does not count
+        for back in (7, 14, 21, 28):
+            self.stored(back, [(9, 100), (10, 500)])
+        self.stored(35, [(9, 9999)])                     # a fifth one
+        self.stored(1, [(9, 1)])
+        now = self.at(10, 30)
+        self.assertEqual(dayreport.payload(DAY, now)["pace"], {
+            "pct": 20, "until_hour": 10, "basis": "Tuesday", "days": 4})
+        # A finished day has no pace.
+        self.assertIsNone(dayreport.payload(DAY, self.end)["pace"])
+
+    def test_pace_falls_back_to_any_day(self):
+        self.fly(50, 9)
+        now = self.at(10)
+        self.stored(7, [(9, 100)])
+        self.stored(1, [(9, 100)])
+        self.assertIsNone(dayreport.payload(DAY, now)["pace"])
+        self.stored(2, [(9, 100)])
+        self.assertEqual(dayreport.payload(DAY, now)["pace"], {
+            "pct": -50, "until_hour": 10, "basis": "day", "days": 3})
+        # Before the first full hour there is nothing to compare.
+        self.assertIsNone(dayreport.payload(DAY, self.at(0, 59))["pace"])
+
+
+class LiveEventsTest(ReportCase):
+    def note(self, ts, hex_id, **over):
+        rec = {"hex": hex_id, "_pos_time": ts, "lat": 40.0, "lon": -74.0,
+               "dbFlags": 0, "t": "B738", "flight": "TEST1"}
+        self.hist.note_seen([dict(rec, **over)], now=ts)
+
+    def test_merged_in_time_order(self):
+        self.note(self.start - 9e6, "000001")     # seeds the ledger
+        self.note(self.at(1), "400001")                # neither: left out
+        self.note(self.at(2), "ae0001", dbFlags=1)
+        # New aircraft and new type at once: logged as first-seen.
+        self.note(self.at(4), "400002", t="B52")
+        self.note(self.at(6), "400002", t="B52H")
+        self.emergency("400001", self.at(3))
+        stores.pg_store = FakeStore([{
+            "ts": self.at(5), "kind": "geofence_exit", "hex": "400001",
+            "details": {"geofence_name": "Home"}}])
+        fired = [{"ts": self.at(h), "hex": "400001", "flight": "",
+                  "rule": rule, "message": rule}
+                 for h, rule in ((3, "emergency-7700"), (7, "watchlist"),
+                                 (5, "geofence_exit"),
+                                 (2, "first-seen"), (-2, "military"))]
+        with mock.patch.object(alerts, "recent_alerts", fired):
+            events = dayreport.live_events(self.at(23))
+            self.assertEqual(
+                len(dayreport.live_events(self.at(23), limit=2)), 2)
+        self.assertEqual(
+            [(e["ts"], e["kind"], e["hex"], e["text"]) for e in events], [
+                (self.at(7), "watchlist", "400001", "watchlist"),
+                (self.at(6), "first-type", "400002", "first B52H seen"),
+                (self.at(5), "geofence_exit", "400001", "left Home"),
+                (self.at(4), "first-type", "400002",
+                 "first time this hex was seen; first B52 seen"),
+                (self.at(3), "emergency", "400001", "squawked 7700"),
+                (self.at(2), "first-seen", "ae0001",
+                 "first time this hex was seen")])
+        # A day later all of it has left the window.
+        with mock.patch.object(alerts, "recent_alerts", fired):
+            self.assertEqual(
+                dayreport.live_events(self.at(7) + 86401), [])
 
 
 if __name__ == "__main__":

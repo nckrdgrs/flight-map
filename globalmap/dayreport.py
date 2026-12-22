@@ -1,11 +1,16 @@
 """Day reports: one local day of the daily ledger reduced to a
-JSON-ready dict (build)."""
+JSON-ready dict (build), stored once the day is over (finalise_due)
+and compared with other days for the pages (payload). Also the
+last 24 hours' events (live_events)."""
 import time
 from collections import Counter
 
+import airspace
+import alerts
 import countries
 import days
 import historydb
+import net
 import operators
 import planealert
 import stores
@@ -16,6 +21,11 @@ MAX_NEW_AIRCRAFT = 24
 MAX_NEW_TYPES = 50
 MAX_SPECIAL = 300
 MAX_GEOFENCE_EVENTS = 50
+FINALISE_DELAY_S = 600    # after midnight: the last rows are written
+CATCH_UP_DAYS = 7
+TOP_KEYS = 20
+WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
+            "Saturday", "Sunday")
 
 
 def _row(r, **extra):
@@ -202,3 +212,132 @@ def build(day, now=None):
         "aircraft_of_day": _aircraft_of_day(
             day, rows, {r["hex"] for _t, _ts, r in new_types if r},
             emergencies, airframes)}
+
+
+def finalise_due(now=None):
+    """Build and store the oldest missing report of the last week.
+    One per call; returns its day, or None when nothing is due."""
+    now = time.time() if now is None else now
+    today = days.day_key(now)
+    if now < days.day_bounds(today)[0] + FINALISE_DELAY_S:
+        return None
+    for back in range(CATCH_UP_DAYS, 0, -1):
+        day = days.shift(today, -back)
+        if historydb.history.report_due(day):
+            historydb.history.save_report(day, build(day, now), now)
+            return day
+    return None
+
+
+def get(day, now=None):
+    """The stored report of a day, else one built now (cached).
+    None when nothing was recorded. Shared: do not modify it."""
+    stored = historydb.history.load_report(day)
+    if stored is not None:
+        return stored
+    now = time.time() if now is None else now
+    return net.cached("dayreport:%d" % day,
+                      60 if day == days.day_key(now) else 600,
+                      lambda: build(day, now))
+
+
+def _top(counts, names=None):
+    out = []
+    for key, n in sorted(counts.items(),
+                         key=lambda kv: (-kv[1], kv[0]))[:TOP_KEYS]:
+        entry = {"key": key, "n": n}
+        if names and key in names:
+            entry["name"] = names[key]
+        out.append(entry)
+    return out
+
+
+def _average(day):
+    """Mean totals of the stored reports of the 7 days before."""
+    reports = historydb.history.load_reports(days.shift(day, -7),
+                                             days.shift(day, -1))
+    if not reports:
+        return None
+    totals = {}
+    for key in reports[-1]["totals"]:
+        # Geofence events are null on days without Postgres.
+        found = [r["totals"][key] for r in reports
+                 if r["totals"].get(key) is not None]
+        totals[key] = round(sum(found) / len(found), 1) if found else None
+    return {"days": len(reports), "totals": totals}
+
+
+def _pace(day, hours, now):
+    """Today's completed clock hours against the same hours of a
+    normal day, or null when there is too little to compare."""
+    until = time.localtime(now).tm_hour
+    past = historydb.history.report_hours(day)
+    basis = WEEKDAYS[days.weekday(day)]
+    normal = [h for d, h in past if days.weekday(d) == days.weekday(day)][:4]
+    if len(normal) < 2:
+        basis = "day"
+        week_ago = days.shift(day, -7)
+        normal = [h for d, h in past if d >= week_ago]
+        if len(normal) < 3:
+            return None
+    mean = sum(sum(h[:until]) for h in normal) / len(normal)
+    if not mean:     # also when no hour is complete yet
+        return None
+    return {"pct": round(100 * (sum(hours[:until]) - mean) / mean),
+            "until_hour": until, "basis": basis, "days": len(normal)}
+
+
+def payload(day, now=None):
+    """What /api/report sends: the report with its long tables cut
+    to the top, compared with the days before. None without data."""
+    now = time.time() if now is None else now
+    report = get(day, now)
+    if report is None:
+        return None
+    before = get(days.shift(day, -1), now)
+    top_codes = [e["key"] for e in _top(report["operators"])]
+    return dict(
+        report,
+        types=_top(report["types"]),
+        countries=_top(report["countries"]),
+        operators=_top(report["operators"], operators.names(top_codes)),
+        distinct={"types": len(report["types"]),
+                  "operators": len(report["operators"]),
+                  "countries": len(set(report["countries"])
+                                   - {"Unknown"})},
+        previous=before["totals"] if before else None,
+        average=_average(day),
+        pace=_pace(day, report["hours"], now)
+        if day == days.day_key(now) else None)
+
+
+def live_events(now=None, limit=60):
+    """The last 24 hours' events, newest first:
+    [{ts, kind, hex, flight, text}]."""
+    now = time.time() if now is None else now
+    since = now - 86400
+    hist = historydb.history
+    out = []
+
+    def add(ts, kind, ev, text):
+        out.append({"ts": ts, "kind": kind, "hex": ev.get("hex") or "",
+                    "flight": ev.get("flight") or "", "text": text})
+
+    for ev in hist.emergencies(since):
+        add(ev["start_ts"], "emergency", ev, "squawked %s"
+            % ev["squawk"].replace(" ", " and "))
+    for ev in hist.visitors_since(since):
+        add(ev["ts"], ev["kind"], ev, ev["detail"])
+    for ev in geofence_events(since, now) or []:
+        add(ev["ts"], ev["kind"], ev, "%s %s" % (
+            "entered" if ev["kind"] == "geofence_entry" else "left",
+            ev["name"] or "a geofence"))
+    with airspace.lock:
+        recent = list(alerts.recent_alerts)
+    for ev in recent:
+        # The other three come from their own tables above.
+        if ev["ts"] >= since and alerts.alert_rule_category(ev["rule"]) \
+                not in ("emergency", "geofence", "visitor"):
+            add(ev["ts"], ev["rule"], ev, ev["message"])
+    out.sort(key=lambda ev: -ev["ts"])
+    return out[:limit]

@@ -246,6 +246,25 @@ class DailyMixin:
             "SELECT data FROM day_reports WHERE day BETWEEN ? AND ?"
             " ORDER BY day", (first, last))]
 
+    def report_due(self, day):
+        """True when a day was recorded but has no stored report."""
+        if not self.enabled:
+            return False
+        return bool(self._reader().execute(
+            "SELECT EXISTS(SELECT 1 FROM day_aircraft WHERE day=?)"
+            " AND NOT EXISTS(SELECT 1 FROM day_reports WHERE day=?)",
+            (day, day)).fetchone()[0])
+
+    def report_hours(self, day, limit=60):
+        """[(day, hours)] of the latest reports before day, newest
+        first."""
+        if not self.enabled:
+            return []
+        return [(r[0], json.loads(r[1])) for r in self._reader().execute(
+            "SELECT day,json_extract(data,'$.hours') FROM day_reports"
+            " WHERE day<? ORDER BY day DESC LIMIT ?",
+            (day, int(limit))) if r[1]]
+
     def recent_picks(self, day, limit=30):
         """Aircraft of the day in the latest reports before day."""
         if not self.enabled:

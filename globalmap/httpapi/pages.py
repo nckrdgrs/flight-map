@@ -1,0 +1,49 @@
+"""Data for the report pages. Every route needs the history
+database: _history_ready answers for all of them when it is off."""
+import time
+
+import dayreport
+import days
+import historydb
+import net
+
+
+class PageRoutes:
+    """Report-page routes, mixed into httpapi.core.Handler
+    (handlers take (self, path, qs); see Handler.dispatch)."""
+
+    def _history_ready(self):
+        """False, with the 404 sent, when history is off."""
+        if historydb.history is not None and historydb.history.enabled:
+            return True
+        self.send_json({"error": "history disabled"}, 404)
+        return False
+
+    def get_report(self, path, qs):
+        # GET /api/report/<YYYY-MM-DD|live>
+        if not self._history_ready():
+            return
+        now = time.time()
+        text = path.rsplit("/", 1)[1]
+        day = days.day_key(now) if text == "live" else days.parse_day(text)
+        data = dayreport.payload(day, now)
+        if data is None:
+            self.send_json({"error": "no data recorded for %s"
+                            % days.day_text(day)}, 404)
+        else:
+            self.send_json(data)
+
+    def get_report_days(self, path, qs):
+        # GET /api/report-days
+        if not self._history_ready():
+            return
+        first, last = historydb.history.recorded_days()
+        self.send_json({"first": first and days.day_text(first),
+                        "last": last and days.day_text(last)})
+
+    def get_live_events(self, path, qs):
+        # GET /api/live-events
+        if not self._history_ready():
+            return
+        self.send_json({"events": net.cached(
+            "live-events", 15, dayreport.live_events)})
