@@ -13,6 +13,9 @@ const STUBBED = /\/api\/(photo|route|aircraft-info|wikipedia-image|airframes)\b/
 const PHOTO = {photos: [{thumbnail: "/airport.svg", photographer: "Seed Photographer",
                          link: "https://www.planespotters.net/photo/1"}]};
 
+/* On January 2 the two seeded days are in different years. */
+const YEAR = YESTERDAY.slice(0, 4), ONE_YEAR = DAY_BEFORE.startsWith(YEAR);
+
 /* Every expect list needs a value that only the seeded data has
    (SEED01, N-SEED, an exact count), not just headings. */
 const PAGES = [
@@ -46,6 +49,10 @@ const PAGES = [
   {path: "/airports?day=" + YESTERDAY, nav: "Airports", expect: [
     "XSEEDXSEED111", "AROUND2A320XSEED",
     "Highest: 1 aircraft (09:00)"]},
+  {path: ONE_YEAR && YEAR === String(new Date().getUTCFullYear()) ? "/year" : "/year/" + YEAR,
+   nav: "Year", expect: [
+    YEAR + " in review", ONE_YEAR ? "Based on 2 recorded days." : "Based on 1 recorded day.",
+    "Different aircraft5", "SEED01B52423.4", "first B52 ever seen"]},
   {path: "/vehicles", nav: "Vehicles", expect: [
     "Vehicles seen1", "Service vehicles1", "FOLLOWME", "999"]},
   {path: "/aircraft/400099", nav: "", expect: ["V-SEED", "This is a ground vehicle"]},
@@ -156,6 +163,17 @@ function expect(cond, msg) { if (!cond) throw new Error(msg); }
     await shows(["There is no day 2026-02-30."]);
     await page.goto(BASE + "/report/tomorrow");
     await shows(["Page not found"]);
+  });
+
+  await check("the year page leads to other years", async () => {
+    await page.goto(BASE + "/year/2019");
+    await shows(["no days recorded in 2019", "← Previous"]);
+    await page.click("text=Next →");
+    await page.waitForURL("**/year/2020");
+    await page.goto(BASE + "/year/" + YEAR);
+    await shows(["Aircraft of the year"]);
+    await page.click('.photo-grid a[href="/report/' + YESTERDAY + '"]');
+    await page.waitForURL("**/report/" + YESTERDAY);
   });
 
   await check("the collection filters and searches", async () => {

@@ -72,8 +72,9 @@ globalmap/pages.html    shell of the report pages, served for every
                         page URL (/report, /stats, ...)
 globalmap/pages.css     their styling, on top of style.css
 globalmap/js/pages/     their code: ui.js (building blocks), charts.js
-                        (SVG), one file per page, router.js (picks the
-                        page from the URL; last)
+                        (SVG), track-map.js (Leaflet), one file per
+                        page, router.js (picks the page from the URL;
+                        last)
 globalmap/style.css     all map styling (linked from index.html);
                         colours are :root variables, and JS uses
                         the COLORS table in js/logic/colors.js
@@ -122,7 +123,11 @@ python3 -m unittest discover tests      # or: python3 -m pytest tests
 
 Tests are one file per module: `tests/test_<module>.py` covers
 `globalmap/<module>.py` (or the `historydb/`, `httpapi/`, `storage/`
-package); `test_frontend.py` holds the frontend source checks and
+package). The daily ledger, nearby visits, emergencies and ground
+vehicles of `historydb/` have their own: `test_daily.py`,
+`test_nearby.py`, `test_emergencies.py` and `test_ground.py`.
+`test_pages_api.py` covers `httpapi/pages.py`, `test_pages_frontend.py`
+the page sources; `test_frontend.py` holds the frontend source checks and
 `test_docs.py` the README/.env.example/compose consistency checks.
 
 Most tests are unit/text checks and need only Python 3.11+ (two

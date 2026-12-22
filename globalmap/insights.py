@@ -45,6 +45,10 @@ MOVEMENT_ROWS = 500
 AIRPORT_NM = 4          # a vehicle this close belongs to the airport
 AIRPORT_CELL = 0.05     # degrees: vehicles looked up together
 NEW_DAYS = 30
+YEAR_ROWS = 10
+YEAR_PICKS = 12
+FULL_DAY_PCT = 90       # recorder uptime of a day that can be quietest
+YEAR_CACHE_S = 3600
 CACHE_S = 600
 YOUNG_CACHE_S = 30      # in the first hour the numbers grow fast
 # A real type designator: sources also send free text.
@@ -69,15 +73,9 @@ def _aircraft(row, **extra):
                 country=countries.country_for_hex(row[0]), **extra)
 
 
-def _records(now):
-    """The best RECORD_ROWS aircraft of each kind over all days."""
-    today = days.day_key(now)
-    found = historydb.history.report_records()
-    # Yesterday too: its report is stored some minutes after midnight.
-    for day in (days.shift(today, -1), today):
-        report = dayreport.get(day, now)
-        if report:
-            found.append(report["records"])
+def _best(found):
+    """The best RECORD_ROWS aircraft of each kind in the records of
+    several day reports, each aircraft once."""
     # Reports older than a week are not rebuilt (dayreport.finalise_due).
     vehicles = historydb.history.ground_hexes()
     out = {}
@@ -93,6 +91,18 @@ def _records(now):
         out[kind] = sorted(best.values(), key=lambda r: (
             -r["value"], r["hex"]))[:RECORD_ROWS]
     return out
+
+
+def _records(now):
+    """The best aircraft of each kind over all days."""
+    today = days.day_key(now)
+    found = historydb.history.report_records()
+    # Yesterday too: its report is stored some minutes after midnight.
+    for day in (days.shift(today, -1), today):
+        report = dayreport.get(day, now)
+        if report:
+            found.append(report["records"])
+    return _best(found)
 
 
 def _new_per_day(now):
@@ -482,3 +492,54 @@ def vehicles():
             "airports_enabled": located, "distinct_airports": len(fields),
             "top_airports": dayreport._top(fields, names),
             "top_countries": dayreport._top(nations), "items": items}
+
+
+def year(yyyy):
+    """What /api/year sends: the stored day reports of a year reduced
+    to one, or None without any. The running day is not in it."""
+    hist = historydb.history
+    types, codes, nations, sums = (Counter() for _ in range(4))
+    seen, monthly, records, picks = [], [], [], []
+    vehicles = hist.ground_hexes()
+    for month in range(1, 13):
+        # A month at a time: a year of reports is up to 30 MB of JSON.
+        first = yyyy * 10000 + month * 100
+        found = [r for r in hist.load_reports(first + 1, first + 31)
+                 if r["complete"]]
+        counts = [r["totals"]["aircraft"] for r in found]
+        monthly.append(round(statistics.fmean(counts)) if counts else None)
+        for report in found:
+            types.update(report["types"])
+            codes.update(report["operators"])
+            nations.update(report["countries"])
+            sums.update({key: report["totals"][key] for key in (
+                "new_aircraft", "new_types", "emergencies")})
+            records.append(report["records"])
+            seen.append({"day": report["day"],
+                         "aircraft": report["totals"]["aircraft"],
+                         "recorder_pct": report["uptime"]["recorder_pct"]
+                         or 0})
+            pick = report["aircraft_of_day"]
+            if pick and pick["hex"] not in vehicles:
+                picks.append(dict(pick, day=report["day"]))
+    if not seen:
+        return None
+    # An outage would always win: days recorded in full come first.
+    full = [d for d in seen if d["recorder_pct"] >= FULL_DAY_PCT] or seen
+    top_codes = dayreport._top(codes)[:YEAR_ROWS]
+    names = operators.names([e["key"] for e in top_codes])
+    return {
+        "year": yyyy, "days_recorded": len(seen),
+        "first_year": hist.first_report_day() // 10000,
+        "ledger_since": hist.ledger_since(),
+        "aircraft": hist.distinct_between(*(
+            days.parse_day(d["day"]) for d in (seen[0], seen[-1]))),
+        "busiest": max(seen, key=lambda d: d["aircraft"]),
+        "quietest": min(full, key=lambda d: d["aircraft"]),
+        "totals": dict(sums), "months": monthly,
+        "types": dayreport._top(types)[:YEAR_ROWS],
+        "operators": dayreport._top(codes, names)[:YEAR_ROWS],
+        "countries": dayreport._top(nations)[:YEAR_ROWS],
+        "records": _best(records),
+        "picks": heapq.nsmallest(YEAR_PICKS, picks, key=lambda p: (
+            -p["score"], p["day"]))}

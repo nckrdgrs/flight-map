@@ -155,6 +155,71 @@ The global map (`:8081`) includes:
 - **Stats:** source/health status at `/api/health`, and
   graphs1090/collectd stats on the local tar1090 map (`:8080`).
 
+- **Reports and statistics pages:** thirteen pages beside the map (see
+  [below](#reports-and-statistics-pages)).
+
+## Reports and statistics pages
+
+The ▤ button at the top left of the map opens them; the bar at
+the top leads from one to the next. They need `HISTORY_ENABLE=true`
+(the default). Unless noted, they count **every aircraft on the map**,
+from all sources. **Nearby** means within `NEARBY_RADIUS_NM` (100) of
+your antenna, from any source, and needs `READSB_LAT`/`READSB_LON`.
+Ranges are always those of your own receivers.
+
+- **Daily** (`/report`, `/report/<YYYY-MM-DD>`) — one local day (`TZ`),
+  yesterday by default: totals against the day before and the average of
+  the 7 days before, first-ever aircraft and types with photos, military
+  and Plane-Alert aircraft, emergencies, geofence events, busiest hour,
+  records, uptime and an aircraft of the day.
+- **Live** (`/report/live`) — the same for today, redrawn every 30
+  seconds, with the pace against a usual day and the events of the last
+  24 hours.
+- **Stats** (`/stats`) — everything since recording began: the most
+  common airframes, types, operators and countries, records, longest
+  absences, rarest types and new aircraft per day.
+- **Patterns** (`/patterns`) — aircraft by weekday and hour, and hours of
+  the last week that were unusually busy or quiet, on the whole map.
+  Nearby only: regular flights with those that did not come today, and
+  anomalies (orbits, aircraft off the usual corridors, lost GPS accuracy).
+- **Collection** (`/collection`) — 268 aircraft types by category, caught
+  or missing, with the date of the first sighting.
+- **Receiver** (`/receiver`) — your own receiver: range, message rate and
+  aircraft per day, the furthest aircraft, coverage by bearing with dead
+  sectors, and the health of each source.
+- **Military** (`/military`) — military and Plane-Alert aircraft of the
+  last 1, 7 or 30 days by category.
+- **Overhead** (`/overhead`) — passes within `OVERHEAD_RADIUS_NM` (2) of
+  your antenna, with height and closest distance.
+- **Emergencies** (`/emergencies`) — every 7500, 7600 and 7700 on the
+  map, with a replay of the track and a filter for those your receiver
+  heard.
+- **Airports** (`/airports`) — nearby only: arrivals, departures and
+  go-arounds per airport and day. Needs `AIRPORTS_ENABLE=true`.
+- **Year** (`/year`, `/year/<yyyy>`) — a year in review from the stored
+  day reports: different aircraft, busiest and quietest day, average per
+  month, most common types, operators and countries, records and the most
+  remarkable aircraft. Today is not in it yet, and a new day can take an
+  hour to appear. Quietest is the quietest day with the recorder running
+  at least 90% of it, if there is one.
+- **Vehicles** (`/vehicles`) — airport vehicles and fixed obstacles, which
+  the other pages leave out.
+- **Aircraft profile** (`/aircraft/<hex>`) — opened by the aircraft links
+  on every page and in the map's detail panel: photo, recorded days,
+  usual hours, callsigns, nearby passes, and past tracks on a map for as
+  long as positions are stored.
+
+Limits:
+
+- Day reports start on the day this version is first run; earlier days
+  are not filled in. In the first weeks most aircraft count as
+  "first-ever".
+- Arrivals, departures and go-arounds are inferred from positions and
+  pressure altitude, so poor reception near the ground hides some.
+- Lost GPS accuracy is a hint of jamming, not proof.
+- The year page leaves out the number of different aircraft once the
+  first days of that year are older than `DAILY_RETENTION_DAYS` (400).
+
 ## Receiver stats, analysis, and ease-of-life
 
 All of it runs on

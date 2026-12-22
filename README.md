@@ -141,6 +141,10 @@ Then open:
   (graphs at `http://<server>:8080/graphs1090/`; set `TAR1090_MAP`
   in `.env` if you want the local map on a different host port)
 - Global merged map: `http://<server>:8081/`
+- Reports and statistics: `http://<server>:8081/report` (daily and live
+  reports, stats, patterns, collection, receiver, military, overhead,
+  emergencies, airports, year in review; see
+  [Features](docs/features.md#reports-and-statistics-pages))
 - Merger health/sources: `http://<server>:8081/api/health`
 
 ### First-run expectations
@@ -181,7 +185,7 @@ Then open:
 ## Documentation
 
 - [Environment variables](docs/env.md): every `.env` setting, its default and what it does.
-- [Features](docs/features.md): what the map and its backend do.
+- [Features](docs/features.md): what the map, the reports and statistics pages and the backend do.
 - [Alerts](docs/alerts.md): webhook alerts for watched and interesting aircraft.
 - [Sources and enrichment](docs/sources.md): position sources beyond the local receiver, what feeding unlocks, and lookup credits.
 - [History and storage](docs/storage.md): the SQLite history and the QuestDB / Parquet / PostGIS storage layers.

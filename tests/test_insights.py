@@ -333,5 +333,95 @@ class ReceiverHistoryTest(InsightsCase):
                          [("400001", 123.4)])
 
 
+class YearTest(InsightsCase):
+    """Reports on March 3, March 5 and April 1, 2026."""
+    FIRST, SECOND, THIRD = 20260303, 20260305, 20260401
+
+    def seed_year(self):
+        self.ledger("400001", "A320", first_ts=self.at(9, day=self.FIRST))
+        self.ledger("400002", "A320")
+        self.ledger("ae0001", "B52", first_ts=self.at(9, day=self.THIRD))
+        self.ledger("400099", "GND")
+        self.flew("400001", flights="EZY1", day=self.FIRST, alt=39000)
+        self.flew("400001", flights="EZY1", day=self.SECOND, alt=41000)
+        self.flew("400002", flights="EZY2 DLH4", day=self.SECOND)
+        self.flew("400099", day=self.SECOND, special=1, alt=90000)
+        self.flew("ae0001", day=self.THIRD, military=1, special=1,
+                  nm=200.0)
+        self.emergency("400002", self.at(9, day=self.SECOND))
+        for day in (self.FIRST, self.SECOND, self.THIRD):
+            self.hist.save_report(day, dayreport.build(day, self.start))
+
+    def test_three_days_in_two_months(self):
+        self.seed_year()
+        # Recognised as a vehicle only after its day was stored.
+        self.sql("INSERT INTO ground_vehicles VALUES ('400099','C2',0,0,0)")
+        # A running day and other years do not count.
+        self.flew("400003", day=DAY)
+        for day in (20251231, 20270101):
+            self.flew("400004", day=day)
+            self.hist.save_report(day, dayreport.build(
+                day, days.day_bounds(day)[1]))
+        with mock.patch.object(operators, "_names", {"EZY": ("easyJet", 0)}):
+            data = insights.year(2026)
+        self.assertEqual((data["year"], data["days_recorded"],
+                          data["first_year"], data["aircraft"]),
+                         (2026, 3, 2025, 3))
+        self.assertEqual((data["busiest"]["day"], data["busiest"]["aircraft"]),
+                         ("2026-03-05", 3))
+        self.assertEqual(data["quietest"]["day"], "2026-03-03")
+        self.assertEqual(data["totals"], {
+            "new_aircraft": 2, "new_types": 0, "emergencies": 1})
+        self.assertEqual(data["months"], [None, None, 2, 1] + [None] * 8)
+        self.assertEqual(data["types"][0], {"key": "A320", "n": 3})
+        self.assertEqual(data["operators"], [
+            {"key": "EZY", "n": 3, "name": "easyJet"},
+            {"key": "DLH", "n": 1}])
+        self.assertEqual(data["countries"][0],
+                         {"key": "United Kingdom", "n": 4})
+        self.assertEqual([(r["hex"], r["value"])
+                          for r in data["records"]["highest"]],
+                         [("400001", 41000)])
+        self.assertEqual([(r["hex"], r["value"])
+                          for r in data["records"]["furthest"]],
+                         [("ae0001", 200.0)])
+        self.assertEqual(data["picks"][0]["hex"], "ae0001")
+        self.assertEqual(data["picks"][0]["day"], "2026-04-01")
+        self.assertNotIn("400099", [p["hex"] for p in data["picks"]])
+
+    def test_lists_and_picks_are_cut(self):
+        for i in range(14):
+            day = self.FIRST + i
+            self.flew("ae%04d" % i, day=day, military=1, special=1,
+                      flights=" ".join("%sAA1" % chr(65 + n)
+                                       for n in range(12)))
+            report = dayreport.build(day, self.start)
+            report["aircraft_of_day"]["score"] = i
+            self.hist.save_report(day, report)
+        data = insights.year(2026)
+        self.assertEqual(len(data["operators"]), 10)
+        self.assertEqual([p["score"] for p in data["picks"]],
+                         list(range(13, 1, -1)))
+
+    def test_pruned_days_leave_the_count_out(self):
+        self.seed_year()
+        self.assertEqual(insights.year(2026)["aircraft"], 4)
+        self.sql("DELETE FROM day_aircraft WHERE day=?", (self.FIRST,))
+        self.assertIsNone(insights.year(2026)["aircraft"])
+
+    def test_an_outage_is_not_the_quietest_day(self):
+        self.seed_year()
+        for day in (self.SECOND, self.THIRD):
+            report = self.hist.load_report(day)
+            report["uptime"]["recorder_pct"] = \
+                99.0 if day == self.SECOND else 20.0
+            self.hist.save_report(day, report)
+        self.assertEqual(insights.year(2026)["quietest"]["day"],
+                         "2026-03-05")
+
+    def test_nothing_recorded(self):
+        self.assertIsNone(insights.year(2026))
+
+
 if __name__ == "__main__":
     unittest.main()
