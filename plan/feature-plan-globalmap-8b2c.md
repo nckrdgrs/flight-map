@@ -658,3 +658,8 @@ Independently reviewed on 2026-12-22 by a read-only subagent: 1 blocker, 8 gaps,
   - 1.6: skipping only the first batch after an outage would still log false absences for every aircraft that returns later. Outages are now remembered (in memory) and subtracted: an absence is logged only if at least 7 days remain. The logged `gap_s` is the full absence.
   - 1.7: expired days are deleted in `DailyMixin._prune_days()`, called from `prune()`, because `prune()` has a local variable named `days`.
   - Phase check, 70 s with 12,000 synthetic aircraft: 12,000 rows, equal to `tracked`. `docker compose exec globalmap date` after deploying is still to be checked by hand.
+- 2026-12-22: Phase 2 done. Corrections, none of which changes an interface or a table:
+  - 2.2: visits are written at the start of a recorder pass, before new positions, so a visit about to be replaced by the next one is saved first. A visit therefore appears in the table up to a minute after it begins.
+  - 2.3: `merge.py` carries a squawk forward for up to 60 s onto positions that report none, so one bad decode would have confirmed itself. The 10 s are measured on `_ft["squawk"]`, the time the code was really reported; `end_ts` uses it too.
+  - 2.3: a second code during an open event needs the same confirmation before it is added to `squawk`. An unconfirmed code is forgotten after 300 s, or as soon as the aircraft reports another one.
+  - Phase check, 80 s with 12,000 synthetic aircraft: 261 visits, all with `min_nm` under 100, and both injected 7700s stored. The two stages take about 8 ms per recorder pass.
