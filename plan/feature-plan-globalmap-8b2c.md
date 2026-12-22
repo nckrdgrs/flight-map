@@ -580,7 +580,7 @@ From here on, "the test command" also has `--deselect tests/test_e2e_pages.py::E
   - Depends on: 2.2
   - Verify: `python3 -m pytest -q tests/test_anomalies.py tests/test_analysis.py tests/test_merge.py` (first one new) -> passes: a circling trail logs one orbit across two runs; a `nac_p` drop from 9 to 0 held 60 s logs once; one from 3 to 0 does not; existing deviation tests are unchanged
 
-- [ ] **7.4** Patterns page
+- [x] **7.4** Patterns page
   - Details: `GET /api/patterns`, cached 300 s: `{heatmap, volume, regulars, regulars_total, anomalies (last 7 days), gps_alert, nearby_radius_nm, receiver_set}`. `gps_alert` is `{ts, aircraft}` for the latest clock hour with at least 3 distinct `gps-degraded` hexes, else null. `js/pages/patterns.js` (new), route `/patterns`, nav "Patterns", `every: 300000`: heatmap ("Average aircraft per hour, last 8 weeks, whole map"); GPS notice ("3 aircraft lost GPS accuracy around 14:00: possible jamming"); Regulars, missing first ("Did not show up", "Expected later", "Came today", "Other regulars"); anomalies filtered by kind, with unusual volume. State "within 100 nm of your receiver" for the last two. Too little data: "Regulars appear after about a week of recording."
   - Depends on: 7.1, 7.2, 7.3
   - Verify: a route test for the shape and for `gps_alert`; `/patterns` in `pages.js` with a seeded regular's callsign

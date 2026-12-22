@@ -102,6 +102,12 @@ class PageRoutes:
             return
         self.send_json(net.cached("vehicles", 60, insights.vehicles))
 
+    def get_patterns(self, path, qs):
+        # GET /api/patterns
+        if not self._history_ready():
+            return
+        self.send_json(net.cached("patterns", 300, insights.patterns))
+
     def get_receiver_history(self, path, qs):
         # GET /api/receiver-history
         if not self._history_ready():

@@ -14,6 +14,7 @@ import config  # noqa: E402
 import days  # noqa: E402
 import historydb  # noqa: E402
 import httpapi  # noqa: E402
+import insights  # noqa: E402
 import planealert  # noqa: E402
 import recorder  # noqa: E402
 
@@ -24,7 +25,7 @@ ENDPOINTS = ["/api/report/live", "/api/report/2026-12-22",
              "/api/live-events", "/api/page-stats",
              "/api/collection",
              "/api/aircraft-profile/400001", "/api/aircraft-profile/no.hex",
-             "/api/vehicles", "/api/receiver-history",
+             "/api/vehicles", "/api/receiver-history", "/api/patterns",
              "/api/special", "/api/special?days=2",
              "/api/overhead", "/api/emergencies", "/api/emergencies/1"]
 
@@ -191,6 +192,44 @@ class PagesApiTest(test_dayreport.ReportCase):
         self.assertEqual(hexes("?heard=1"), ["2"])
         for bad in ("days=1", "squawk=1200", "heard=x"):
             self.assertEqual(self.get("/api/emergencies?" + bad)[1], 400, bad)
+
+    def test_patterns(self):
+        now = time.time()
+        with mock.patch.object(config, "RECEIVER_LAT", None):
+            data, code = self.get("/api/patterns")
+        self.assertEqual((code, data["regulars"], data["regulars_total"],
+                          data["anomalies"], data["volume"],
+                          data["gps_alert"], data["receiver_set"]),
+                         (200, [], 0, [], [], None, False))
+        self.assertEqual([len(r) for r in data["heatmap"]["mean"]], [24] * 7)
+
+        def log(ts, hex_id, kind="gps-degraded"):
+            self.hist.log_anomaly({
+                "ts": ts, "hex": hex_id, "kind": kind, "flight": "",
+                "t": "", "lat": 1.0, "lon": 2.0, "detail": ""})
+        hour = now // 3600 * 3600 - 7200
+        # Two aircraft (one twice) in the later hour are no alert.
+        for ts, hexes in ((hour, "ab"), (hour - 3600, "abcd"),
+                          (hour - 7200, "abcde")):
+            for i, name in enumerate(hexes):
+                log(ts + i * 60, "40000" + name)
+        log(hour + 300, "40000a")
+        log(hour + 400, "40000f", "orbit")
+        log(now - 8 * 86400, "40000a", "orbit")
+        for back in range(1, 8):
+            self.sql("INSERT INTO nearby_visits (hex,flight,start_ts,min_ts,"
+                     "end_ts) VALUES ('400001','EZY12',?,?,?)",
+                     (now - back * 86400,) * 3)
+        with mock.patch("httpapi.pages.net._cache", {}), \
+                mock.patch.object(insights, "ANOMALY_ROWS", 11):
+            data = self.get("/api/patterns")[0]
+        self.assertEqual(data["gps_alert"],
+                         {"ts": hour - 3600, "aircraft": 4})
+        self.assertEqual(data["regulars_total"], 1)
+        self.assertEqual(data["regulars"][0]["flight"], "EZY12")
+        self.assertEqual(len(data["anomalies"]), 12)
+        self.assertEqual(data["anomalies"][0]["kind"], "orbit")
+        self.assertTrue(data["anomalies_truncated"])
 
     def test_one_emergency(self):
         self.emergency("400001", 1000.0)

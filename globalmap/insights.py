@@ -10,6 +10,7 @@ from collections import Counter
 
 import airports
 import airspace
+import anomalies
 import config
 import countries
 import dayreport
@@ -20,6 +21,7 @@ import icons
 import net
 import operators
 import planealert
+import values
 
 TOP_ROWS = 20
 RECORD_ROWS = 5
@@ -35,6 +37,9 @@ REGULAR_ROWS = 300
 MIN_REGULAR_DAYS = 4
 MAX_SPREAD_MIN = 45      # mean distance from the usual time
 LATE_MIN = 60
+ANOMALY_DAYS = 7
+ANOMALY_ROWS = 300       # of each kind
+GPS_ALERT_AIRCRAFT = 3   # in one clock hour
 AIRPORT_NM = 4          # a vehicle this close belongs to the airport
 AIRPORT_CELL = 0.05     # degrees: vehicles looked up together
 NEW_DAYS = 30
@@ -343,6 +348,46 @@ def regulars(rows, now):
     found.sort(key=lambda r: (order.index(r["status"]), r["usual_minute"],
                               r["flight"]))
     return {"items": found[:REGULAR_ROWS], "total": len(found)}
+
+
+def _gps_alert(items):
+    """{ts, aircraft} of the latest clock hour in which several
+    aircraft lost their GPS accuracy, or None."""
+    hours = {}
+    for item in items:
+        t = time.localtime(item["ts"])
+        start = int(item["ts"]) - t.tm_min * 60 - t.tm_sec
+        hours.setdefault(start, set()).add(item["hex"])
+    busy = [ts for ts, found in hours.items()
+            if len(found) >= GPS_ALERT_AIRCRAFT]
+    return {"ts": max(busy), "aircraft": len(hours[max(busy)])} \
+        if busy else None
+
+
+def patterns(now=None):
+    """What /api/patterns sends."""
+    now = time.time() if now is None else now
+    hist = historydb.history
+    traffic = heatmap(now)
+    # Whole days: a flight of 28 days ago counts all day today.
+    first = days.shift(days.day_key(now), -REGULAR_DAYS)
+    regular = regulars(hist.visits_since(days.day_bounds(first)[0]), now)
+    found = {kind: hist.anomalies(now - ANOMALY_DAYS * 86400, kind=kind,
+                                  limit=ANOMALY_ROWS + 1)
+             for kind in anomalies.KINDS}
+    return {
+        "heatmap": {"mean": traffic["mean"], "n": traffic["n"]},
+        "volume": traffic["volume"],
+        "regulars": regular["items"], "regulars_total": regular["total"],
+        "anomalies": sorted((a for rows in found.values()
+                             for a in rows[:ANOMALY_ROWS]),
+                            key=lambda a: -a["ts"]),
+        "anomalies_truncated": any(len(rows) > ANOMALY_ROWS
+                                   for rows in found.values()),
+        "gps_alert": _gps_alert(found["gps-degraded"]),
+        "nearby_radius_nm": config.NEARBY_RADIUS_NM,
+        "receiver_set": values.valid_lat_lon(config.RECEIVER_LAT,
+                                             config.RECEIVER_LON)}
 
 
 def _vehicle_kind(category, t):

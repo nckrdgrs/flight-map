@@ -116,6 +116,23 @@ body.pages { height: auto; min-height: 100dvh; background: var(--ink);
 .page-chart .crosshair { stroke: var(--muted); opacity: 0;
   vector-effect: non-scaling-stroke; }
 .page-chart g:hover .crosshair { opacity: 1; }
+.heatmap { display: grid; gap: 4px 8px; align-items: center;
+  grid-template-columns: auto minmax(0, 1fr); }
+.heatmap figcaption { grid-column: 1 / -1; }
+.heatmap-rows { display: grid; grid-auto-rows: 1fr; height: 100%;
+  align-items: center; font-size: 11px; color: var(--muted); }
+.page-chart.heatmap svg { height: 190px; border: 0; }
+.heatmap .mark:hover { stroke: var(--white); stroke-width: 1.5px;
+  vector-effect: non-scaling-stroke; }
+.heatmap .chart-labels, .heatmap-scale { grid-column: 2; }
+.heatmap-scale { display: flex; align-items: center; gap: 8px;
+  font-size: 11px; }
+.heatmap-scale > span { width: 120px; height: 10px; border-radius: 2px;
+  background: linear-gradient(to right,
+    rgb(from var(--sky) r g b / 0.12), var(--sky)); }
+.page-alert { margin: 0 0 16px; padding: 10px 14px; border-radius: 8px;
+  background: var(--field); border: 1px solid var(--border);
+  border-left: 4px solid var(--amber); }
 .polar { display: block; width: 100%; max-width: 460px; }
 .polar .mark { fill: var(--sky); fill-opacity: 0.55; }
 .polar .ring { fill: none; stroke: var(--field-border); stroke-width: 0.5; }

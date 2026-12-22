@@ -99,6 +99,29 @@ def seed(path, today):
           0.4, start + 34300, 36000, 36000),
          ("3c6444", "DLH4", "A320", "D-SEED", start + 51000, start + 51600,
           1.2, start + 51300, 2400, 2400)])
+    # A flight daily at noon for four weeks, and anomalies yesterday:
+    # three aircraft that lost GPS accuracy at 14:00, and an orbit.
+    for back in range(1, 29):
+        noon = days.day_bounds(days.shift(today, -back))[0] + 43200
+        hist._conn.execute(
+            "INSERT INTO nearby_visits (hex,flight,type,reg,military,"
+            "start_ts,end_ts,min_nm,min_ts,min_alt,low_alt) VALUES"
+            " ('c01234','REG77','DH8D','C-SEED',0,?,?,40,?,24000,24000)",
+            (noon, noon, noon))
+        # 100 aircraft each hour, a third as many yesterday at 18:00.
+        hist._conn.executemany(
+            "INSERT INTO rhythm_hours VALUES (?,0,?)",
+            [(noon - 43200 + h * 3600, 33 if (back, h) == (1, 18)
+              else 100 + h) for h in range(24)])
+    for hex_id, kind, detail in (
+            ("400001", "gps-degraded", "position accuracy (NACp) fell"),
+            ("400002", "gps-degraded", "position accuracy (NACp) fell"),
+            ("3c6444", "gps-degraded", "position accuracy (NACp) fell"),
+            ("c01234", "orbit", "720 degrees of turn within 3 nm")):
+        hist.log_anomaly({"ts": start + 14 * 3600 + 600, "hex": hex_id,
+                          "kind": kind, "flight": "ODD" + hex_id[-2:],
+                          "t": "A320", "lat": 40.7, "lon": -74.0,
+                          "detail": detail})
     hist._conn.execute("INSERT INTO seen_gaps VALUES ('c01234',?,?)",
                        (12 * 86400 + 3600, int(start)))
     track = [[end - 1800 + i * 60, 40.7 + i / 100, -74.0, 30000 - i * 500,
