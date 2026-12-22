@@ -498,7 +498,7 @@ From here on, "the test command" also has `--deselect tests/test_e2e_pages.py::E
   - Depends on: 3.3, 4.3
   - Verify: `python3 -m pytest -q tests/test_insights.py` -> passes with exact values for a seeded ledger; `/stats` added to `pages.js` with the seeded most-seen registration
 
-- [ ] **5.2** Collection
+- [x] **5.2** Collection
   - Details:
     - `insights.collection()`, `GET /api/collection`, cached 600 s: `{groups: [{category, caught, total, types: [{t, icon, aircraft, visits, first_ts}]}], extra: [...], caught, total}`. Known types are `icons.TYPE_CATEGORY` minus its 13 codes over four characters, which no feed can send, plus the real helicopter designators `A109 A119 A139 A169 A189` (icons `aw109` to `aw189`), kept as a constant in `insights.py`; `icon` is `icons.icons_manifest()["types"][t]`; missing types have `aircraft: 0`. `extra` holds caught types outside the table that match the regex in 5.1, at most 500 by most aircraft.
     - `js/pages/collection.js` (new), route `/collection`, nav "Collection": "Caught 214 of 268 types" (both numbers from the API), a filter (All / Caught / Missing), a search box, one grid per category. A cell shows the icon as a CSS mask (`mask: url(/icons/<icon>.svg) center / contain no-repeat` plus the `-webkit-` form) coloured by the text colour, dimmed when missing, the typecode and the aircraft count; its title gives the first-caught date.

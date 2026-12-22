@@ -10,6 +10,7 @@ import countries
 import dayreport
 import days
 import historydb
+import icons
 import operators
 
 TOP_ROWS = 20
@@ -20,6 +21,10 @@ CACHE_S = 600
 YOUNG_CACHE_S = 30      # in the first hour the numbers grow fast
 # A real type designator: sources also send free text.
 TYPE_RE = re.compile(r"[A-Z][A-Z0-9]{1,3}")
+MAX_EXTRA_TYPES = 500
+# The icon table names these helicopters AW109 to AW189, which no
+# feed sends: designators have at most four characters.
+HELICOPTERS = ("A109", "A119", "A139", "A169", "A189")
 
 
 def cache_s(now=None):
@@ -107,3 +112,32 @@ def stats(now=None):
         "longest_gaps": [_aircraft(row, gap_s=row[8], returned_ts=row[9])
                          for row in hist.longest_gaps(GAP_ROWS)],
         "new_per_day": _new_per_day(now)}
+
+
+def collection():
+    """What /api/collection sends: the known types, caught or not,
+    by category, and the caught types outside that table."""
+    known = {t: cat for t, cat in icons.TYPE_CATEGORY.items() if len(t) <= 4}
+    known.update(dict.fromkeys(HELICOPTERS, "helicopter"))
+    names = icons.icons_manifest()["types"]
+    totals = historydb.history.type_totals()
+
+    def entry(t):
+        aircraft, visits, first_ts = totals.get(t, (0, 0, None))
+        return {"t": t, "icon": names.get(t, "fallback"),
+                "aircraft": aircraft, "visits": visits,
+                "first_ts": first_ts}
+
+    groups = []
+    for category in icons.ICON_CATEGORIES:
+        types = [entry(t) for t in sorted(known) if known[t] == category]
+        if types:
+            groups.append({"category": category, "types": types,
+                           "caught": sum(e["aircraft"] > 0 for e in types),
+                           "total": len(types)})
+    extra = [entry(t) for t in totals
+             if t not in known and TYPE_RE.fullmatch(t)]
+    extra.sort(key=lambda e: (-e["aircraft"], e["t"]))
+    return {"groups": groups, "extra": extra[:MAX_EXTRA_TYPES],
+            "caught": sum(g["caught"] for g in groups),
+            "total": len(known)}

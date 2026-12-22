@@ -29,6 +29,8 @@ const PAGES = [
   {path: "/stats", nav: "Stats", expect: [
     "Aircraft seen305", "Types12", "G-SEED · A32042", "123.4", "45,000",
     "absent 12 days", "DH8D"]},
+  {path: "/collection", nav: "Collection", expect: [
+    "Caught 12 of 268 types", "Helicopters (0 of 43)", "DH8D1"]},
 ];
 
 let failed = 0;
@@ -131,6 +133,28 @@ function expect(cond, msg) { if (!cond) throw new Error(msg); }
     await shows(["There is no day 2026-02-30."]);
     await page.goto(BASE + "/report/tomorrow");
     await shows(["Page not found"]);
+  });
+
+  await check("the collection filters and searches", async () => {
+    await page.goto(BASE + "/collection");
+    await shows(["Caught 12 of 268 types"]);
+    const cells = page.locator(".type-cell:visible");
+    const count = async (want, what) => {
+      const n = await cells.count();
+      expect(n === want, what + ": " + n + " cells, want " + want);
+    };
+    await count(268, "all");
+    await page.click('button:text-is("Caught")');
+    await count(12, "caught");
+    await page.click('button:text-is("Missing")');
+    await count(256, "missing");
+    await page.fill('input[type="search"]', "a38");
+    await count(1, "missing a38");
+    await page.fill('input[type="search"]', "zzzz");
+    await shows(["No type matches."]);
+    const drawn = await page.locator(".type-icon").first().evaluate(
+      n => getComputedStyle(n).maskImage);
+    expect(/\/icons\/\w+\.svg/.test(drawn), "icon mask: " + drawn);
   });
 
   // Last: the fake clock stays on this page.

@@ -293,6 +293,7 @@ class Handler(StaticRoutes,
         "/api/report-days": PageRoutes.get_report_days,
         "/api/live-events": PageRoutes.get_live_events,
         "/api/page-stats": PageRoutes.get_page_stats,
+        "/api/collection": PageRoutes.get_collection,
     }
     GET_PREFIX_ROUTES = [
         (lambda path: path.startswith("/api/detail/"),

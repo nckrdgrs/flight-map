@@ -55,3 +55,10 @@ class PageRoutes:
             return
         self.send_json(net.cached("page-stats", insights.cache_s(),
                                   insights.stats))
+
+    def get_collection(self, path, qs):
+        # GET /api/collection
+        if not self._history_ready():
+            return
+        self.send_json(net.cached("collection", insights.cache_s(),
+                                  insights.collection))

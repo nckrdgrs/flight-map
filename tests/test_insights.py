@@ -135,5 +135,31 @@ class StatsTest(InsightsCase):
         self.assertEqual(insights.cache_s(self.at(13)), 600)
 
 
+class CollectionTest(InsightsCase):
+    def test_caught_and_missing(self):
+        self.ledger("400001", "B738", visits=3, first_ts=self.at(9))
+        self.ledger("400002", "B738", visits=2, first_ts=self.at(8))
+        self.ledger("400003", "A139")
+        self.ledger("400004", "ZZ9")       # not in the table
+        self.ledger("400005", "AW139")     # no real designator
+        self.ledger("400006", "")
+        data = insights.collection()
+        groups = {g["category"]: g for g in data["groups"]}
+        types = {e["t"]: e for g in data["groups"] for e in g["types"]}
+        self.assertEqual((data["caught"], data["total"]), (2, 268))
+        self.assertEqual(len(types), 268)
+        self.assertEqual(types["B738"], {
+            "t": "B738", "icon": "b738", "aircraft": 2, "visits": 5,
+            "first_ts": self.at(8)})
+        self.assertEqual(types["A388"], {
+            "t": "A388", "icon": "a388", "aircraft": 0, "visits": 0,
+            "first_ts": None})
+        self.assertIn(types["A139"], groups["helicopter"]["types"])
+        self.assertEqual(groups["helicopter"]["caught"], 1)
+        self.assertNotIn("AW139", types)
+        self.assertEqual([(e["t"], e["icon"], e["aircraft"])
+                          for e in data["extra"]], [("ZZ9", "fallback", 1)])
+
+
 if __name__ == "__main__":
     unittest.main()

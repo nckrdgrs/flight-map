@@ -323,6 +323,14 @@ class DailyMixin:
             "SELECT hex,first_ts,last_ts,type,flight,reg,military,"
             "sightings FROM seen_aircraft"))
 
+    def type_totals(self):
+        """{type: (aircraft, visits, first_ts)} ever seen."""
+        if not self.enabled:
+            return {}
+        return {r[0]: r[1:] for r in self._reader().execute(
+            "SELECT type,COUNT(*),SUM(sightings),MIN(first_ts)"
+            " FROM seen_aircraft WHERE type<>'' GROUP BY type")}
+
     def new_per_day(self, since):
         """{"YYYY-MM-DD": aircraft first seen on that local day}."""
         if not self.enabled:

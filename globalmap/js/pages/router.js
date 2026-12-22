@@ -1,6 +1,6 @@
 "use strict";
 /* global $, schedule, setupScheduler, el, note, renderReport,
-   renderStats */
+   renderStats, renderCollection */
 
 (() => {
 /* ---------- which page is this? ----------
@@ -17,6 +17,9 @@ const ROUTES = [
    render: () => renderReport("live"), every: 30000},
   {path: /^\/stats$/, title: "Stats", nav: {href: "/stats", label: "Stats"},
    render: () => renderStats(), every: 0},
+  {path: /^\/collection$/, title: "Collection",
+   nav: {href: "/collection", label: "Collection"},
+   render: () => renderCollection(), every: 0},
 ];
 
 function errorText(e) {
