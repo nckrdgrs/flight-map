@@ -103,7 +103,11 @@ async function renderAircraft(hex) {
   catch (e) {
     throw e.message === "never seen" ? new Error(hex + " was never seen.") : e;
   }
-  return [el("h1", {text: data.r || data.flight || data.hex.toUpperCase()}),
+  const title = el("h1", {text: data.r || data.flight || data.hex.toUpperCase()});
+  if (data.vehicle) return [title, header(data),
+    note("This is a ground vehicle or obstacle: days, callsigns and passes " +
+         "are only recorded for aircraft.")];
+  return [title,
           header(data), usualHours(data), callsigns(data.callsigns),
           passes(data.passes), emergencies(data.emergencies),
           everyDay(data)].filter(Boolean);

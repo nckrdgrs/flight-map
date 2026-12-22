@@ -28,7 +28,7 @@ globalmap/watchlists.py named watchlists: storage + CRUD
 globalmap/alerts.py     alert rules, tuning, webhooks, evaluation
 globalmap/historydb/    SQLite history: core.py (History) plus
                         sightings/coverage/rhythm/daily/nearby/
-                        emergencies/reports mixins
+                        emergencies/ground/reports mixins
 globalmap/airports.py   OurAirports layer: parse, cache, bbox queries
 globalmap/stores.py     storage layers: setup, status, writes,
                         event alerts; hooks for geofences.py

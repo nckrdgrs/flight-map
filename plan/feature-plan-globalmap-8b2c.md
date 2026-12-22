@@ -92,6 +92,7 @@ Pollers (`feeds.py`) normalise source payloads and `merge.py` keeps one record p
 **Conventions:**
 - Modules read shared names through their owner (`config.X`, `historydb.history`), so tests can replace them.
 - SQLite writes hold `self._lock` and use `self._conn`; reads use `self._reader()`. Every new `History` method returns an empty value when `self.enabled` is false.
+- Ground vehicles are no aircraft: only `/vehicles` and their own profile show them. New `History` readers behind the pages add `NOT_GROUND` (`historydb/ground.py`), and new recorder detectors get `flying`, not `recs`.
 - Each recorder stage has its own `try` / `except Exception as exc: _warn("<stage>", exc)`.
 - Log with lazy `%s` arguments; never log secrets.
 - JS: `"use strict";` first line, `/* global */` header, `(() => { ... })()` wrapper, closing `Object.assign(globalThis, {...})`, no function over 100 lines, no `setInterval` outside `js/core/`, no `fetch(` outside `helpers.js`, no hex colours outside `colors.js` and the `:root` block of `style.css`.
@@ -690,3 +691,8 @@ Independently reviewed on 2026-12-22 by a read-only subagent: 1 blocker, 8 gaps,
   - 5.3: `HOURS` moved from `report.js` to `charts.js`. `createTrackMap().setTime()` and `remove()` have no page using them until 6.4; the browser test covers them.
   - Measured on 500,000 synthetic aircraft: stats 1.2 s, collection 0.3 s, at most once per cache period.
   - Phase check: both browser tests and the test command pass; lint has no errors.
+- 2026-12-22: Added after Phase 5, on request: airport vehicles and fixed obstacles no longer count on any page and have their own, `/vehicles`.
+  - New table `ground_vehicles` (`historydb/ground.py`): a hex is added when a source sends emitter category C or the type GND, GRND, SERV, EMER or TWR, and removed when it moves faster than 150 kt or reports an aircraft category. Readers filter on it, so days recorded earlier are corrected too.
+  - A stored report of the last 7 days that still counts such a hex is rebuilt, at most once an hour.
+  - A vehicle recorded earlier without a type stays counted until it is seen again with its category.
+  - `rhythm_hours` still counts vehicles, so the heatmap of 7.1 would include them: exclude them there when Phase 7 is done.

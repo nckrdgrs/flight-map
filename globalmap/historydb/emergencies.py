@@ -8,6 +8,7 @@ import values
 import alerts
 import config
 import feeds
+from .ground import NOT_GROUND
 
 CONFIRM_S = 10     # the code must still be reported this much later
 PENDING_S = 300    # an unconfirmed code is forgotten after this
@@ -210,7 +211,8 @@ class EmergencyMixin:
                 for r in self._reader().execute(
                     "SELECT id,hex,squawk,start_ts,end_ts,flight,type,reg,"
                     "military,heard,lat,lon,closed,%s"
-                    " FROM emergencies WHERE %s" % (track, where), args)]
+                    " FROM emergencies WHERE %s AND %s"
+                    % (track, NOT_GROUND, where), args)]
 
     def emergencies(self, since, squawk=None, heard=False, limit=500,
                     until=None):

@@ -21,7 +21,8 @@ ENDPOINTS = ["/api/report/live", "/api/report/2026-12-22",
              "/api/report/nonsense", "/api/report-days",
              "/api/live-events", "/api/page-stats",
              "/api/collection",
-             "/api/aircraft-profile/400001", "/api/aircraft-profile/no.hex"]
+             "/api/aircraft-profile/400001", "/api/aircraft-profile/no.hex",
+             "/api/vehicles"]
 
 
 class PagesApiTest(test_dayreport.ReportCase):
@@ -103,18 +104,27 @@ class PagesApiTest(test_dayreport.ReportCase):
             self.assertEqual(self.get("/api/aircraft-profile/" + bad),
                              ({"error": "bad hex"}, 400), bad)
 
+    def test_vehicles(self):
+        data, code = self.get("/api/vehicles")
+        self.assertEqual((code, data["total"]), (200, 0))
+
 
 class RecorderStageTest(test_dayreport.ReportCase):
     def test_yesterday_is_stored_by_the_recorder(self):
         yesterday = days.shift(days.day_key(time.time()), -1)
         self.flew("400001", day=yesterday)
         noon = days.day_bounds(days.day_key(time.time()))[0] + 43200
+        # One aircraft and one vehicle on the map.
+        live = {h: {"hex": h, "category": c, "lat": 40.0, "lon": -74.0,
+                    "_pos_time": noon, "_source": "x"}
+                for h, c in (("400005", "A3"), ("400006", "C2"))}
 
         class Stop(Exception):
             pass
         with mock.patch("recorder.time.sleep", side_effect=[None, Stop]), \
                 mock.patch("recorder.time.time", return_value=noon), \
                 mock.patch("recorder.threading.Thread"), \
+                mock.patch.object(recorder.airspace, "aircraft", live), \
                 mock.patch.object(recorder.config,
                                   "HISTORY_BACKUP_ENABLE", False), \
                 self.assertLogs("recorder", "INFO") as logs, \
@@ -123,6 +133,10 @@ class RecorderStageTest(test_dayreport.ReportCase):
         self.assertIn("day report stored: %s" % days.day_text(yesterday),
                       "\n".join(logs.output))
         self.assertIsNotNone(self.hist.load_report(yesterday))
+        self.assertEqual(self.hist.ground_hexes(), {"400006"})
+        self.assertEqual([r[0] for r in self.hist._conn.execute(
+            "SELECT hex FROM day_aircraft WHERE day=?",
+            (days.day_key(noon),))], ["400005"])
 
 
 if __name__ == "__main__":

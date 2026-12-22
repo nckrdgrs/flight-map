@@ -5,6 +5,7 @@ import time
 import values
 import config
 import airspace
+from .ground import NOT_GROUND
 
 # Absences this long are kept in seen_gaps (longest per aircraft).
 GAP_LOG_S = 7 * 86400
@@ -226,7 +227,8 @@ class SightingsMixin:
                     "SELECT * FROM (SELECT ts,hex,kind,detail,type,"
                     "flight,reg,military,(kind='first-type' OR"
                     " detail LIKE '%; first % seen') AS new_type"
-                    " FROM visitor_log WHERE ts>=?)"
+                    " FROM visitor_log WHERE ts>=? AND " + NOT_GROUND
+                    + ")"
                     " WHERE new_type OR military=1"
                     " ORDER BY ts DESC LIMIT ?", (since, int(limit)))]
 

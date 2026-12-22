@@ -2,14 +2,17 @@
 ledger, the daily ledger and the stored day reports. Every function
 needs the history database to be on (httpapi/pages.py checks)."""
 import heapq
+import math
 import re
 import time
 from collections import Counter
 
+import airports
 import airspace
 import countries
 import dayreport
 import days
+import geo
 import historydb
 import icons
 import operators
@@ -19,6 +22,9 @@ TOP_ROWS = 20
 RECORD_ROWS = 5
 GAP_ROWS = 10
 PASS_ROWS = 50
+VEHICLE_ROWS = 500
+AIRPORT_NM = 4          # a vehicle this close belongs to the airport
+AIRPORT_CELL = 0.05     # degrees: vehicles looked up together
 NEW_DAYS = 30
 CACHE_S = 600
 YOUNG_CACHE_S = 30      # in the first hour the numbers grow fast
@@ -53,11 +59,15 @@ def _records(now):
         report = dayreport.get(day, now)
         if report:
             found.append(report["records"])
+    # Reports older than a week are not rebuilt (dayreport.finalise_due).
+    vehicles = historydb.history.ground_hexes()
     out = {}
     for kind in ("furthest", "highest", "fastest"):
         best = {}
         for records in found:
             for row in records[kind]:
+                if row["hex"] in vehicles:
+                    continue
                 old = best.get(row["hex"])
                 if old is None or row["value"] > old["value"]:
                     best[row["hex"]] = row
@@ -164,6 +174,7 @@ def profile(hex_id):
         row, first_ts=row[1], last_ts=row[2], op=code,
         op_name=operators.names([code]).get(code) if code else None,
         pa=planealert.plane_alert_lookup(hex_id), live=live,
+        vehicle=hex_id in hist.ground_hexes(),
         days=[{"day": days.day_text(d["day"]),
                **{k: d[k] for k in ("first_ts", "last_ts", "visits",
                                     "flights")}} for d in seen],
@@ -172,3 +183,60 @@ def profile(hex_id):
             callsigns.items(), key=lambda kv: (-kv[1], kv[0]))],
         passes=hist.visits_for(hex_id, PASS_ROWS),
         emergencies=hist.emergencies_for(hex_id))
+
+
+def _vehicle_kind(category, t):
+    if category == "C1" or t == "EMER":
+        return "Emergency vehicles"
+    if category == "C2" or t == "SERV":
+        return "Service vehicles"
+    if category in ("C3", "C4", "C5") or t == "TWR":
+        return "Fixed obstacles"
+    return "Other ground vehicles"
+
+
+def _airport_near(lat, lon):
+    """(ident, name) of the closest airport, or None. Small fields
+    count only where there is no larger airport."""
+    dlat = AIRPORT_NM / 60
+    dlon = dlat / max(0.1, math.cos(math.radians(lat)))
+    box = (lat - dlat, lon - dlon, lat + dlat, lon + dlon)
+    for types in (("large_airport", "medium_airport"), ("small_airport",)):
+        near = [(geo.haversine_nm(lat, lon, a["lat"], a["lon"]),
+                 a.get("ident", ""), a.get("name", ""))
+                for a in airports.airports_db.query(box, types)["airports"]]
+        if near and min(near)[0] <= AIRPORT_NM:
+            return min(near)[1:]
+    return None
+
+
+def vehicles():
+    """What /api/vehicles sends: the ground vehicles and obstacles,
+    which every other page leaves out."""
+    rows = historydb.history.vehicles()
+    with airspace.lock:
+        live = {row[0] for row in rows if row[0] in airspace.aircraft}
+    located = airports.airports_db is not None and airports.airports_db.enabled
+    kinds, nations, fields = Counter(), Counter(), Counter()
+    cells, names, items = {}, {}, []
+    for row in rows:
+        kind = _vehicle_kind(row[8], row[3])
+        kinds[kind] += 1
+        nations[countries.country_for_hex(row[0]) or "Unknown"] += 1
+        airport = None
+        if located and row[9] is not None:
+            cell = (round(row[9] / AIRPORT_CELL), round(row[10] / AIRPORT_CELL))
+            if cell not in cells:
+                cells[cell] = _airport_near(row[9], row[10])
+            airport = cells[cell]
+        if airport:
+            fields[airport[0]] += 1
+            names[airport[0]] = airport[1]
+        if len(items) < VEHICLE_ROWS:
+            items.append(_aircraft(
+                row, last_ts=row[2], kind=kind, live=row[0] in live,
+                airport=airport[1] if airport else None))
+    return {"total": len(rows), "live": len(live), "kinds": dict(kinds),
+            "airports_enabled": located, "distinct_airports": len(fields),
+            "top_airports": dayreport._top(fields, names),
+            "top_countries": dayreport._top(nations), "items": items}

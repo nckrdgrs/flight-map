@@ -5,6 +5,7 @@ import time
 import values
 import config
 import geo
+from .ground import NOT_GROUND
 
 FLUSH_S = 60      # changed visits written this often
 IDLE_S = 900      # a longer silence starts a new visit
@@ -159,8 +160,8 @@ class NearbyMixin:
                  "start_ts": r[5], "end_ts": r[6], "min_nm": r[7],
                  "min_ts": r[8], "min_alt": r[9], "low_alt": r[10]}
                 for r in self._reader().execute(
-                    "SELECT %s FROM nearby_visits WHERE %s"
-                    % (",".join(COLS), where), args)]
+                    "SELECT %s FROM nearby_visits WHERE %s AND %s"
+                    % (",".join(COLS), NOT_GROUND, where), args)]
 
     def overhead(self, since, radius_nm, max_alt=None, limit=1000):
         """Visits that came within radius_nm, newest first; with

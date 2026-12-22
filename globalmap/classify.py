@@ -36,6 +36,28 @@ EMITTER_CLASS = {"B1": "glider", "B2": "balloon", "B3": "parachutist",
                  "A7": "helicopter"}
 
 
+# Types the aircraft databases give to vehicles and masts.
+GROUND_TYPECODES = ("EMER", "GND", "GRND", "SERV", "TWR")
+MAX_VEHICLE_KT = 150
+
+
+def ground_vehicle(rec):
+    """True for a ground vehicle or obstacle, False for an aircraft,
+    None when the record does not say (many sources send neither a
+    category nor a type). Stricter than class "ground" below: what
+    moves at flying speed is an aircraft with a wrong category."""
+    gs = rec.get("gs")
+    if values.finite_number(gs) and gs > MAX_VEHICLE_KT:
+        return False
+    category = str(rec.get("category") or "").strip().upper()
+    if category.startswith("C") or rec.get("t") in GROUND_TYPECODES:
+        return True
+    # A0 and B0 mean "no information".
+    if category[:1] in ("A", "B") and category[1:] != "0":
+        return False
+    return None
+
+
 _PA_UNSET = object()  # classify_aircraft: look the entry up itself
 
 

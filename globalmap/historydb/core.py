@@ -14,6 +14,7 @@ import alerts
 from .coverage import CoverageMixin
 from .daily import DailyMixin
 from .emergencies import EmergencyMixin
+from .ground import GroundMixin
 from .nearby import NearbyMixin
 from .reports import ReportsMixin
 from .rhythm import RhythmMixin
@@ -23,7 +24,7 @@ logger = logging.getLogger(__name__)
 
 
 class History(SightingsMixin, CoverageMixin, RhythmMixin, ReportsMixin,
-              DailyMixin, NearbyMixin, EmergencyMixin):
+              DailyMixin, NearbyMixin, EmergencyMixin, GroundMixin):
     def __init__(self, path, enabled=True):
         self.enabled = False
         self.error = None
@@ -48,6 +49,8 @@ class History(SightingsMixin, CoverageMixin, RhythmMixin, ReportsMixin,
         # Visits near the receiver by hex (nearby.py), read from
         # the table on first use.
         self._visits = None
+        self._ground = None
+        self._ground_flushed = 0.0
         self._visits_flushed = 0.0
         # Open emergencies by hex, read from the table on first use,
         # and codes seen once (emergencies.py).
@@ -182,6 +185,11 @@ class History(SightingsMixin, CoverageMixin, RhythmMixin, ReportsMixin,
                 "CREATE TABLE IF NOT EXISTS seen_gaps ("
                 " hex TEXT PRIMARY KEY, gap_s INTEGER,"
                 " returned_ts INTEGER)",
+                # Ground vehicles and obstacles, left out of every
+                # report (see ground.py), with their last position.
+                "CREATE TABLE IF NOT EXISTS ground_vehicles ("
+                " hex TEXT PRIMARY KEY, category TEXT, marked_ts REAL,"
+                " lat REAL, lon REAL)",
                 "CREATE INDEX IF NOT EXISTS idx_seen_first"
                 " ON seen_aircraft(first_ts)",
                 # One row per pass near the receiver (see nearby.py):

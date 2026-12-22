@@ -31,6 +31,9 @@ const PAGES = [
     "absent 12 days", "DH8D"]},
   {path: "/collection", nav: "Collection", expect: [
     "Caught 12 of 268 types", "Helicopters (0 of 43)", "DH8D1"]},
+  {path: "/vehicles", nav: "Vehicles", expect: [
+    "Vehicles seen1", "Service vehicles1", "FOLLOWME", "999"]},
+  {path: "/aircraft/400099", nav: "", expect: ["V-SEED", "This is a ground vehicle"]},
   {path: "/aircraft/400001", nav: "", expect: [
     "G-SEED", "United Kingdom", "EZY12AB", "OLD01", "3.7", YESTERDAY, DAY_BEFORE]},
 ];
@@ -84,6 +87,9 @@ function expect(cond, msg) { if (!cond) throw new Error(msg); }
       await shows(texts);
       const current = await page.locator('#pageNav [aria-current="page"]').allTextContents();
       expect(current.join() === nav, "current nav entry: " + current);
+      if (!/vehicles|400099/.test(path))
+        expect(!/FOLLOWME|V-SEED|GND/.test(await page.textContent("#pageMain")),
+               "a ground vehicle is counted as an aircraft");
       await shot(1200);
       expect(!errors.length, "page errors: " + errors.join("; "));
     });

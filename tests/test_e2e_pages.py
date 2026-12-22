@@ -70,6 +70,14 @@ def seed(path, today):
     _day_row(hist, day, "400002", (9,), "EZY56", alt=36000, gs=510)
     _day_row(hist, day, "3c6444", (14,), "DLH4", alt=37000, gs=440)
     _day_row(hist, day, "c01234", (15,), "", alt=24000, gs=300)
+    # A service vehicle, on every list if it were an aircraft.
+    hist._conn.execute(
+        "INSERT INTO seen_aircraft VALUES ('400099',?,?,'GND','FOLLOWME',"
+        "'V-SEED',0,999)", (start - 80 * 86400, end - 60))
+    hist._conn.execute("INSERT INTO ground_vehicles VALUES"
+                       " ('400099','C2',?,40.7,-74.0)", (start,))
+    _day_row(hist, day, "400099", (9,), "FOLLOWME", alt=60000, gs=900,
+             nm=400)
     # Two flights of G-SEED yesterday, hours apart.
     for hour in (9, 23):
         hist._conn.executemany(

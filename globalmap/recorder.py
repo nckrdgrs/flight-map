@@ -92,16 +92,22 @@ def recorder():
                      len(recs), "on" if hist_on else "off", len(events))
         now = time.time()
         if hist_on:
+            # The report pages cover aircraft; vehicles have their own.
+            flying = recs
             try:
-                historydb.history.note_day(recs, now)
+                flying = historydb.history.note_ground(recs, now)
+            except Exception as exc:
+                _warn("ground vehicles", exc)
+            try:
+                historydb.history.note_day(flying, now)
             except Exception as exc:
                 _warn("day ledger", exc)
             try:
-                historydb.history.note_visits(recs, now)
+                historydb.history.note_visits(flying, now)
             except Exception as exc:
                 _warn("nearby visits", exc)
             try:
-                historydb.history.note_emergencies(recs, now)
+                historydb.history.note_emergencies(flying, now)
             except Exception as exc:
                 _warn("emergency capture", exc)
         if hist_on and now - last_sample >= 60:

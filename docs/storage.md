@@ -38,6 +38,12 @@ days (400), so allow about 2 GB. Day reports (`day_reports`, one
 stored ten minutes after each midnight, under 100 KB) and each
 aircraft's longest absence (`seen_gaps`) are small and never pruned.
 
+Airport vehicles and fixed obstacles are listed in `ground_vehicles`
+(one small row each, kept forever) and left out of every report page
+except `/vehicles`. They are recognised by emitter category C or a
+type such as `GND`, so one that never sends either counts as an
+aircraft.
+
 Two more detailed tables are kept equally long. `nearby_visits` has
 one row per pass within `NEARBY_RADIUS_NM` (100) of the receiver,
 from any source, with the time, distance and altitude of its
