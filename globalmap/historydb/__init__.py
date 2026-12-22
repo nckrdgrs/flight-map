@@ -6,17 +6,19 @@ coverage.py  coverage polar rollups, dead sectors
 rhythm.py    traffic rhythm rollups
 daily.py     one row per aircraft per local day, stored day reports
 nearby.py    one row per pass near the receiver
+emergencies.py  one row per emergency squawk event, with its track
 reports.py   corridors, icon coverage (+ export), feed health,
              receiver stats, the "what history needs" report
 
 History combines core.py with the mixins from the other files.
 """
-from . import coverage, daily, nearby, reports, rhythm, sightings
+from . import (coverage, daily, emergencies, nearby, reports, rhythm,
+               sightings)
 from .core import History
 
 # The History instance the app uses: created in main() (app.py);
 # tests may assign their own.
 history = None
 
-__all__ = ["History", "history", "coverage", "daily", "nearby",
-           "reports", "rhythm", "sightings"]
+__all__ = ["History", "history", "coverage", "daily",
+           "emergencies", "nearby", "reports", "rhythm", "sightings"]

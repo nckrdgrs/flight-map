@@ -268,7 +268,7 @@ The recorder also stores passes near the receiver and every emergency with its t
   - Depends on: 2.1
   - Verify: `python3 -m pytest -q tests/test_nearby.py` -> passes with cases for: a pass whose two positions straddle the receiver has `min_nm` under 0.1; a 16-minute gap makes two rows; a new `History` on the same file 5 minutes later extends the row; no receiver position stores nothing
 
-- [ ] **2.3** Capture emergencies in `globalmap/historydb/emergencies.py` (new), `EmergencyMixin`
+- [x] **2.3** Capture emergencies in `globalmap/historydb/emergencies.py` (new), `EmergencyMixin`
   - Details:
     - Table: `emergencies (id INTEGER PRIMARY KEY, hex TEXT, squawk TEXT, start_ts REAL, end_ts REAL, flight TEXT, type TEXT, reg TEXT, military INTEGER, heard INTEGER, lat REAL, lon REAL, track TEXT, closed INTEGER DEFAULT 0)`, index `idx_emerg_start (start_ts)`. `track` is JSON `[[ts, lat, lon, alt|null, gs|null], ...]`. Mix in and export as in 1.4.
     - `note_emergencies(records, now=None)`:
