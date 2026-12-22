@@ -14,6 +14,8 @@ import geofences
 import hotcold
 import feedhealth
 import analysis
+import days
+import dayreport
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +123,13 @@ def recorder():
                                st["max_range_nm"], now=now)
             except Exception as exc:
                 _warn("history sample", exc)
+            try:
+                stored = dayreport.finalise_due(now)
+                if stored is not None:
+                    logger.info("day report stored: %s",
+                                days.day_text(stored))
+            except Exception as exc:
+                _warn("day report", exc)
         if (config.INTERESTING_WEBHOOK or config.PASS_ALERT_ENABLE) \
                 and now - last_scan >= 60:
             # Webhook detection must run without a browser open;

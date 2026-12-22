@@ -34,9 +34,9 @@ positions: one row per aircraft per local day (`TZ`) for the whole
 map, with first and last time, hours seen, visits, callsigns and
 maximum altitude, speed and range (`day_aircraft`). It takes about
 5 MB a day at 60,000 aircraft and is kept `DAILY_RETENTION_DAYS`
-days (400), so allow about 2 GB. Day reports (`day_reports`) and
-each aircraft's longest absence (`seen_gaps`) are small and never
-pruned.
+days (400), so allow about 2 GB. Day reports (`day_reports`, one
+stored ten minutes after each midnight, under 100 KB) and each
+aircraft's longest absence (`seen_gaps`) are small and never pruned.
 
 Two more detailed tables are kept equally long. `nearby_visits` has
 one row per pass within `NEARBY_RADIUS_NM` (100) of the receiver,

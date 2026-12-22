@@ -421,6 +421,12 @@ Override the CSV URLs if you mirror the files yourself.
 
 Wikipedia lead-image fallback in the aircraft detail panel when Planespotters and plane-alert images both miss. Shows a clearly labelled type/operator article image (not that airframe), cached under data/globalmap/wikipedia-images/. No key needed.
 
+### `OPERATOR_LOOKUP_ENABLE`
+
+Default: `true`
+
+Airline names on the report pages. Asks adsbdb.com once per airline code and keeps the answer in `history.db`; only the 3-letter code (such as `EZY`) is sent, never a callsign or your position. With `false` the pages show codes. Needs `HISTORY_ENABLE=true`.
+
 ### `WATCHLIST_FILE`
 
 Default: `/data/watchlist.json`

@@ -358,6 +358,10 @@ WIKIPEDIA_IMAGE_CACHE_DIR = os.environ.get(
     "WIKIPEDIA_IMAGE_CACHE_DIR", "/data/wikipedia-images")
 WIKIPEDIA_IMAGE_TTL_DAYS = _env_float("WIKIPEDIA_IMAGE_TTL_DAYS", 30)
 
+# Airline names for the report pages, asked once per code from
+# adsbdb.com; only the 3-letter code is sent (operators.py).
+OPERATOR_LOOKUP_ENABLE = _env_bool("OPERATOR_LOOKUP_ENABLE", True)
+
 # How long merge carries forward a volatile field (altitude, speed,
 # track, vertical rate, squawk) a newer record omits; see merge.py.
 VOLATILE_CARRY_S = _env_float("VOLATILE_CARRY_S", 60)

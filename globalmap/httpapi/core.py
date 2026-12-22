@@ -12,6 +12,7 @@ from .exports import ExportRoutes
 from .history import HistoryRoutes
 from .live import LiveRoutes
 from .lookups import LookupRoutes
+from .pages import PageRoutes
 from .settings import SettingsRoutes
 from .static import StaticRoutes
 
@@ -44,6 +45,7 @@ class Handler(StaticRoutes,
               ExportRoutes,
               SettingsRoutes,
               LookupRoutes,
+              PageRoutes,
               BaseHTTPRequestHandler):
     """HTTP handler. Infrastructure lives here (responses, cross-site
     check, do_* entry points, dispatch and the route tables at the
@@ -273,6 +275,8 @@ class Handler(StaticRoutes,
         "/api/export/history.csv": ExportRoutes.get_export_history_csv,
         "/api/icons": StaticRoutes.get_icons,
         "/api/wikipedia-image": LookupRoutes.get_wikipedia_image,
+        "/api/report-days": PageRoutes.get_report_days,
+        "/api/live-events": PageRoutes.get_live_events,
     }
     GET_PREFIX_ROUTES = [
         (lambda path: path.startswith("/api/detail/"),
@@ -301,6 +305,8 @@ class Handler(StaticRoutes,
          LookupRoutes.get_aircraft_info),
         (lambda path: path.startswith("/api/airframes/"),
          LookupRoutes.get_airframes),
+        (lambda path: path.startswith("/api/report/"),
+         PageRoutes.get_report),
     ]
 
     POST_ROUTES = {

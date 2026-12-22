@@ -211,6 +211,25 @@ class SightingsMixin:
                         "military": bool(r[7]), "lat": lat, "lon": lon})
         return out
 
+    def visitors_since(self, since, limit=200):
+        """First-ever types and military visitors, newest first, in
+        the shape of visitors(). A new aircraft of a new type is
+        logged as one first-seen event whose detail names both, so
+        its type is found in the detail."""
+        if not self.enabled:
+            return []
+        return [{"ts": r[0], "hex": r[1],
+                 "kind": "first-type" if r[8] else r[2],
+                 "detail": r[3], "t": r[4] or "", "flight": r[5] or "",
+                 "r": r[6] or "", "military": bool(r[7])}
+                for r in self._reader().execute(
+                    "SELECT * FROM (SELECT ts,hex,kind,detail,type,"
+                    "flight,reg,military,(kind='first-type' OR"
+                    " detail LIKE '%; first % seen') AS new_type"
+                    " FROM visitor_log WHERE ts>=?)"
+                    " WHERE new_type OR military=1"
+                    " ORDER BY ts DESC LIMIT ?", (since, int(limit)))]
+
     def type_sightings(self):
         if not self.enabled:
             return {}

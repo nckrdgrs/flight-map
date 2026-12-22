@@ -9,9 +9,11 @@ history.py   recorded history and detectors
 exports.py   JSON/CSV downloads
 settings.py  watchlists, tuning, geofences, events
 lookups.py   photo / route / aircraft-info lookups
+pages.py     data for the report pages
 """
-from . import common, exports, history, live, lookups, settings, static
+from . import (common, exports, history, live, lookups, pages, settings,
+               static)
 from .core import Handler, Server
 
 __all__ = ["Handler", "Server", "common", "exports", "history", "live",
-           "lookups", "settings", "static"]
+           "lookups", "pages", "settings", "static"]

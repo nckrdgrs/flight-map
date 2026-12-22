@@ -10,6 +10,7 @@ modules, each describing what it owns in its docstring:
   logutil                   log throttle; secret masking
   net, merge, feeds         HTTP + cache; merging positions; sources
   geo, classify, icons      helpers; aircraft classes; icon resolution
+  countries, operators      country by hex; airline names by callsign
   planealert, watchlists    plane-alert-db; named watchlists
   alerts, analysis          alert rules/webhooks; detectors
   historydb/                SQLite history (History + mixins)
@@ -17,6 +18,7 @@ modules, each describing what it owns in its docstring:
   recorder                  the background loop
   airports, photos,         airport layer; photo cache; Wikipedia
   wikipedia, enrichment     fallback; external lookup parsers
+  dayreport                 daily reports
   feedhealth, views, trail  status/stats; API views; selected trail
   httpapi/                  HTTP handler and routes
 
@@ -37,6 +39,7 @@ import airspace
 import merge
 import feeds
 import planealert
+import operators
 import alerts
 import historydb
 import airports
@@ -93,6 +96,10 @@ def main():
     if config.AIRPORTS_ENABLE:
         threads.append(threading.Thread(target=airports.airports_refresher,
                                         name="airports-refresh",
+                                        daemon=True))
+    if config.OPERATOR_LOOKUP_ENABLE and historydb.history.enabled:
+        threads.append(threading.Thread(target=operators.resolver,
+                                        name="operator-names",
                                         daemon=True))
     if config.LOCAL_URL:
         threads.append(threading.Thread(
