@@ -1,0 +1,139 @@
+"""All-time statistics of the report pages (insights.py)."""
+import os
+import sys
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__),
+                                "..", "globalmap"))
+from test_dayreport import DAY, ReportCase  # noqa: E402
+import dayreport  # noqa: E402
+import days  # noqa: E402
+import insights  # noqa: E402
+import operators  # noqa: E402
+
+
+class InsightsCase(ReportCase):
+    def ledger(self, hex_id, t="", flight="", visits=1, reg="",
+               first_ts=None, military=0):
+        first_ts = self.start - 90 * 86400 if first_ts is None else first_ts
+        self.sql("INSERT INTO seen_aircraft VALUES (?,?,?,?,?,?,?,?)",
+                 (hex_id, first_ts, self.start, t, flight, reg, military,
+                  visits))
+
+    def seed_ledger(self):
+        self.ledger("400001", "A320", "EZY12AB", 9, "G-EZAA")
+        self.ledger("400002", "A320", "EZY34", 2)
+        self.ledger("3c6444", "B738", "DLH4", 9, "D-ABCD")
+        self.ledger("ae0001", "B52", "DOOM11", 1, "60-0001", military=1)
+        self.ledger("~29ab01", "glider?", "", 1)
+        self.ledger("a00001", "", "N1", 3)
+
+
+class StatsTest(InsightsCase):
+    def stats(self, hour=12):
+        return insights.stats(self.at(hour))
+
+    def test_ledger_numbers(self):
+        self.seed_ledger()
+        with mock.patch.object(operators, "_names", {"EZY": ("easyJet", 0)}):
+            data = self.stats()
+        self.assertEqual(data["total"], 6)
+        self.assertEqual(data["since"], self.start - 90 * 86400)
+        self.assertEqual(data["distinct"],
+                         {"types": 4, "operators": 2, "countries": 3})
+        # Equal visits: the lower hex first.
+        self.assertEqual([(r["hex"], r["visits"])
+                          for r in data["top_airframes"]],
+                         [("3c6444", 9), ("400001", 9), ("a00001", 3),
+                          ("400002", 2), ("ae0001", 1), ("~29ab01", 1)])
+        self.assertEqual(data["top_airframes"][1], {
+            "hex": "400001", "flight": "EZY12AB", "r": "G-EZAA",
+            "t": "A320", "military": False, "visits": 9,
+            "country": "United Kingdom"})
+        self.assertEqual(data["top_types"], [
+            {"t": "A320", "aircraft": 2, "visits": 11},
+            {"t": "B738", "aircraft": 1, "visits": 9},
+            {"t": "B52", "aircraft": 1, "visits": 1},
+            {"t": "glider?", "aircraft": 1, "visits": 1}])
+        self.assertEqual(data["top_operators"], [
+            {"key": "EZY", "n": 2, "name": "easyJet"},
+            {"key": "DLH", "n": 1}])
+        self.assertEqual(data["top_countries"], [
+            {"key": "United Kingdom", "n": 2},
+            {"key": "United States", "n": 2},
+            {"key": "Germany", "n": 1}, {"key": "Unknown", "n": 1}])
+        # Free text is no type designator.
+        self.assertEqual([e["t"] for e in data["rarest_types"]],
+                         ["B52", "B738", "A320"])
+
+    def test_lists_stop_at_twenty(self):
+        for i in range(25):
+            self.ledger("4000%02d" % i, "A%03d" % i, visits=i)
+        data = self.stats()
+        self.assertEqual(data["total"], 25)
+        for key in ("top_airframes", "top_types", "rarest_types"):
+            self.assertEqual(len(data[key]), 20, key)
+        self.assertEqual(data["top_airframes"][0]["visits"], 24)
+
+    def test_records_merge_stored_days_and_today(self):
+        old, yesterday = days.shift(DAY, -5), days.shift(DAY, -1)
+        for hex_id in ("400001", "400002", "3c6444"):
+            self.ledger(hex_id, "A320")
+        self.flew("400001", day=old, alt=39000, nm=210.0)
+        self.flew("400002", day=old, alt=41000)
+        self.hist.save_report(old, dayreport.build(old, self.start))
+        # Yesterday is not stored yet, today still runs.
+        self.flew("3c6444", day=yesterday, alt=40000)
+        self.flew("400001", alt=43000, nm=180.0)
+        records = self.stats()["records"]
+        self.assertEqual([(r["hex"], r["value"], r["ts"])
+                          for r in records["highest"]],
+                         [("400001", 43000, self.at(12)),
+                          ("400002", 41000, self.at(12, day=old)),
+                          ("3c6444", 40000, self.at(12, day=yesterday))])
+        self.assertEqual([(r["hex"], r["value"])
+                          for r in records["furthest"]],
+                         [("400001", 210.0)])
+        self.assertEqual(records["fastest"], [])
+
+    def test_longest_gaps(self):
+        self.seed_ledger()
+        for hex_id, days_away in (("400002", 8), ("ae0001", 12)):
+            self.sql("INSERT INTO seen_gaps VALUES (?,?,?)",
+                     (hex_id, days_away * 86400, int(self.start)))
+        gaps = self.stats()["longest_gaps"]
+        self.assertEqual([(g["hex"], g["r"], g["gap_s"], g["returned_ts"])
+                          for g in gaps],
+                         [("ae0001", "60-0001", 12 * 86400, self.start),
+                          ("400002", "", 8 * 86400, self.start)])
+
+    def test_new_per_day_uses_local_days(self):
+        # 23:30 on the 21st in New York is the 22nd in UTC.
+        self.ledger("400001", first_ts=self.start - 1800)
+        self.ledger("400002", first_ts=self.start)
+        self.ledger("400003", first_ts=self.at(11))
+        first = days.shift(DAY, -29)
+        self.ledger("400004", first_ts=self.at(0, day=first))
+        self.ledger("400005", first_ts=self.at(0, day=first) - 1)
+        rows = self.stats()["new_per_day"]
+        self.assertEqual(len(rows), 30)
+        self.assertEqual({r["day"]: r["n"] for r in rows if r["n"]}, {
+            "2026-11-23": 1, "2026-12-21": 1, "2026-12-22": 2})
+        self.assertEqual(rows[-1]["day"], "2026-12-22")
+
+    def test_nothing_recorded(self):
+        data = self.stats()
+        self.assertEqual((data["total"], data["since"]), (0, None))
+        self.assertEqual(len(data["new_per_day"]), 30)
+
+    def test_young_ledger_is_cached_briefly(self):
+        self.assertEqual(insights.cache_s(self.at(12)), 30)
+        self.ledger("400001", first_ts=self.at(11, 30))
+        self.assertEqual(insights.cache_s(self.at(12)), 30)
+        self.assertEqual(insights.cache_s(self.at(13)), 600)
+
+
+if __name__ == "__main__":
+    unittest.main()

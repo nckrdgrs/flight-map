@@ -19,7 +19,7 @@ DAY = test_dayreport.DAY
 # Every endpoint in httpapi/pages.py: add new ones here.
 ENDPOINTS = ["/api/report/live", "/api/report/2026-12-22",
              "/api/report/nonsense", "/api/report-days",
-             "/api/live-events"]
+             "/api/live-events", "/api/page-stats"]
 
 
 class PagesApiTest(test_dayreport.ReportCase):
@@ -78,6 +78,11 @@ class PagesApiTest(test_dayreport.ReportCase):
         self.assertEqual(self.get("/api/live-events"), ({"events": [
             {"ts": now - 60, "kind": "emergency", "hex": "400001",
              "flight": "", "text": "squawked 7700"}]}, 200))
+
+    def test_page_stats(self):
+        self.seed()
+        data, code = self.get("/api/page-stats")
+        self.assertEqual((code, data["total"]), (200, 4))
 
 
 class RecorderStageTest(test_dayreport.ReportCase):

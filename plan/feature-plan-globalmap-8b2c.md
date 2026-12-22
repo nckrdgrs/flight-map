@@ -488,7 +488,7 @@ From here on, "the test command" also has `--deselect tests/test_e2e_pages.py::E
 
 ### Phase 5: Stats, Collection and Aircraft profile
 
-- [ ] **5.1** Stats
+- [x] **5.1** Stats
   - Details:
     - `globalmap/insights.py` (new), `stats(now=None)`, served as `GET /api/page-stats`, cached 600 s. Its SQL lives in new `DailyMixin` readers: `ledger()` (iterates `seen_aircraft`), `new_per_day(since)`, `longest_gaps(limit)`. One pass over `ledger()` for `total`, `since`, `top_airframes` (20 by `sightings`), `top_types` (20: `t`, aircraft, visits), `top_operators` (20, by last callsign, with names), `top_countries` (20), `rarest_types` (20 with the fewest airframes, then fewest visits; only codes matching `^[A-Z][A-Z0-9]{1,3}$`).
     - `records`: merge `records` from all stored reports and today's `dayreport.get`, best 5 distinct hexes each. `most_seen` is `top_airframes`; `longest_gaps` is the top 10 of `seen_gaps`.

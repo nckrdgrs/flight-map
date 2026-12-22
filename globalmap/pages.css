@@ -72,6 +72,7 @@ body.pages { height: auto; min-height: 100dvh; background: var(--ink);
   background: var(--sky); border-radius: 0 4px 4px 0; }
 .columns { display: grid; gap: 16px;
   grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.columns.pairs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 
 .chips { list-style: none; margin: 0; padding: 0; display: flex;
   flex-wrap: wrap; gap: 4px 14px; }
@@ -88,5 +89,5 @@ body.pages { height: auto; min-height: 100dvh; background: var(--ink);
 .chart-labels span { overflow: visible; white-space: nowrap; }
 
 @media (max-width: 700px) {
-  .feature, .columns { grid-template-columns: minmax(0, 1fr); }
+  .feature, .columns, .columns.pairs { grid-template-columns: minmax(0, 1fr); }
 }

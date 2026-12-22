@@ -5,6 +5,7 @@ import time
 import dayreport
 import days
 import historydb
+import insights
 import net
 
 
@@ -47,3 +48,10 @@ class PageRoutes:
             return
         self.send_json({"events": net.cached(
             "live-events", 15, dayreport.live_events)})
+
+    def get_page_stats(self, path, qs):
+        # GET /api/page-stats
+        if not self._history_ready():
+            return
+        self.send_json(net.cached("page-stats", insights.cache_s(),
+                                  insights.stats))

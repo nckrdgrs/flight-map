@@ -24,6 +24,11 @@ const PAGES = [
   {path: "/report/live", nav: "Live", expect: [
     "Today so far", "Pace appears after a few recorded days.",
     "SEED01", "squawked 7700"]},
+  // 300 aircraft of 10 types from the feed, 5 seeded ones of 3 more
+  // types, of which the feed also has the A320.
+  {path: "/stats", nav: "Stats", expect: [
+    "Aircraft seen305", "Types12", "G-SEED · A32042", "123.4", "45,000",
+    "absent 12 days", "DH8D"]},
 ];
 
 let failed = 0;

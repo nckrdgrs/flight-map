@@ -1,5 +1,5 @@
 "use strict";
-/* global getJSON, fmtNum, el, note, section, tiles, table, barList,
+/* global getJSON, fmtNum, el, note, section, tiles, table, keyBars,
    fmtCount, fmtWhen, fmtDay, aircraftLink, photoCard, columnChart */
 
 (() => {
@@ -170,9 +170,7 @@ function geofences(report) {
 function topLists(report) {
   const list = (title, total, items) => el("div", null,
     el("h3", {text: title + " (" + fmtCount(total) + ")"}),
-    items.length ? barList(items.map(i => ({
-      label: i.name ? i.name + " (" + i.key + ")" : i.key, n: i.n})))
-      : note("None identified."));
+    keyBars(items));
   return section("Top types, operators and countries", el("div", {class: "columns"},
     list("Types", report.distinct.types, report.types),
     list("Operators", report.distinct.operators, report.operators),
