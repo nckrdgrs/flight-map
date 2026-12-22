@@ -622,7 +622,7 @@ From here on, "the test command" also has `--deselect tests/test_e2e_pages.py::E
   - Depends on: 5.1
   - Verify: an `insights` test over three seeded reports in two months; `/year` in `pages.js` with "Based on 2 recorded days" (seed both days in the current year; when today is 1 or 2 January open the year that holds them)
 
-- [ ] **9.2** Documentation
+- [x] **9.2** Documentation
   - Details: `docs/features.md`: a "Reports and statistics pages" section, one short paragraph per page with its URL, what is whole-map and what is nearby, and the limits (starts at deployment, inferred airports, GPS signs are hints). `README.md`: add the pages to "Then open:" and the feature list. `docs/sources.md`: the adsbdb airline lookup. `docs/development.md`: every new module, test file and `js/pages/`. `docs/storage.md`: the full table list with retention.
   - Depends on: 9.1
   - Verify: `python3 -m pytest -q tests/test_docs.py`, then the test command and both browser tests -> all pass. Every page in "Done when" is linked from the nav, or from aircraft links for `/aircraft/<hex>`

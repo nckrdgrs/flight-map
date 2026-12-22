@@ -84,6 +84,10 @@ from the one decoder and merge, which is what this package does.
   with each photo and respect their terms.
 - **Routes:** origin/destination lookup (adsbdb) is best-effort and
   can be stale or wrong; treat it as a hint, not ground truth.
+- **Airline names:** the report pages ask adsbdb.com once per airline
+  code and keep the answer in `history.db`; a code without a name is
+  tried again after 30 days. Only the 3-letter code (such as `EZY`) is
+  sent. `OPERATOR_LOOKUP_ENABLE=false` turns it off and shows codes.
 - **METAR:** weather data from aviationweather.gov (NOAA), gated by
   `METAR_ENABLE`.
 - **Airports:** OurAirports data, released to the public domain

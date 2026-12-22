@@ -66,6 +66,30 @@ pressure altitude. It needs `READSB_LAT`/`READSB_LON` and
 The scheduled backups include all of these tables, so each backup
 file grows by the same amount.
 
+All tables of `history.db`:
+
+| Table | One row per | Kept |
+|---|---|---|
+| `positions` | sampled position | `HISTORY_MILITARY_RETENTION_DAYS` (90) / `HISTORY_OTHER_RETENTION_DAYS` (7) |
+| `hourly_rollups` | hour and source, of compacted civil positions | `HISTORY_ROLLUP_RETENTION_DAYS` (365) |
+| `coverage_rollup` | hour, source and 10° sector | 400 days |
+| `coverage_rollup_meta` | receiver: how far that rollup has got | forever |
+| `rhythm_hours` | hour, military and civil | 400 days |
+| `source_samples` | source and minute | 7 days |
+| `stats_samples` | minute | 90 days |
+| `visitor_log` | first-seen or rare-return event | 365 days |
+| `seen_aircraft` | aircraft ever seen | forever |
+| `seen_types` | type ever seen | forever |
+| `seen_gaps` | aircraft: its longest absence | forever |
+| `ground_vehicles` | airport vehicle or obstacle | forever |
+| `airline_names` | airline code | forever |
+| `day_aircraft` | aircraft and local day | `DAILY_RETENTION_DAYS` (400) |
+| `day_reports` | local day | forever |
+| `nearby_visits` | pass near the receiver | `DAILY_RETENTION_DAYS` (400) |
+| `emergencies` | 7500/7600/7700 event | `DAILY_RETENTION_DAYS` (400) |
+| `airport_movements` | arrival, departure or go-around | `DAILY_RETENTION_DAYS` (400) |
+| `anomalies` | orbit, off-corridor flight or GPS loss | 90 days |
+
 Set `HISTORY_ENABLE=false` to stop recording (playback
 then only covers whatever is already stored — or routed
 QuestDB/Parquet when `STORAGE_READS=true`, below). The database files
