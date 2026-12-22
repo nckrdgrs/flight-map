@@ -42,3 +42,4 @@
 
 ## Log
 - 2026-12-22 @04dcb95, phase 1: validated, usable. 1.1 valid (no code changes since ffd0f02).
+- 2026-12-22 @3593619, phase 1: applied. 1.1 done, waiting only on the user's real-browser drag check. Q1 (wheel stall) still open; it may add phase 2.
