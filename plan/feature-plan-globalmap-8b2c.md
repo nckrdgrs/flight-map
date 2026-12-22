@@ -681,3 +681,12 @@ Independently reviewed on 2026-12-22 by a read-only subagent: 1 blocker, 8 gaps,
   - Aircraft links lead to `/aircraft/<hex>`, which says "Page not found" until 5.3 adds that page.
   - 4.5: the test waits on `/api/report-days`, not `/api/report/live`: asked before the first ledger write, the latter caches "no data" for 60 s.
   - Phase check: done by the browser test (map link to yesterday, Live redraws after 30 s, both widths, history off).
+- 2026-12-22: Phase 5 done. Corrections, none of which changes a table or a planned interface:
+  - 5.1: `/api/page-stats` and `/api/collection` are cached 30 s instead of 600 s while the ledger is under an hour old, so a new install does not show zeros for ten minutes.
+  - 5.1: records also read yesterday's report through `dayreport.get`, because it is stored only some minutes after midnight. Only the `records` part of stored reports is read, not the whole JSON.
+  - 5.1: "Most seen" shows the first 5 of `top_airframes`; all 20 are in the bar list. `/api/page-stats` also has `distinct` counts, as the day report does.
+  - 5.2: a type's first-caught date is the first sighting of its earliest aircraft. The "Also caught" group lists `extra` and does not count towards the total.
+  - 5.3: in the profile, `visits` is the number of all visits and the nearby ones are in `passes`. The page also lists the aircraft's emergencies, if any, and links each day to its report.
+  - 5.3: `HOURS` moved from `report.js` to `charts.js`. `createTrackMap().setTime()` and `remove()` have no page using them until 6.4; the browser test covers them.
+  - Measured on 500,000 synthetic aircraft: stats 1.2 s, collection 0.3 s, at most once per cache period.
+  - Phase check: both browser tests and the test command pass; lint has no errors.
