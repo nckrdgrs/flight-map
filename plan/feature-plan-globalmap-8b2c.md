@@ -3,7 +3,8 @@
 - **Tag:** globalmap-8b2c
 - **Date:** 2026-12-22
 - **Based on:** claude/sweet-bell-54p43q @ beb8ff4 (same commit as main, clean)
-- **Status:** Ready
+- **Status:** In progress
+- **Base branch:** main
 - **Run with:** `/feature-apply globalmap-8b2c phase <n>`, one phase per session
 
 > Self-contained: carry it out in order without the conversation that produced it. Tick a step only after its Verify check passes. If the code no longer matches a step, stop and revise the plan first.
