@@ -1,5 +1,6 @@
 """Daily ledger: one row per aircraft per local day for the whole
 map, buffered in memory and written once a minute (History mixin)."""
+import json
 import time
 
 import values
@@ -146,3 +147,83 @@ class DailyMixin:
         self._day_flushed = now
         self._day_prev = {h: p for h, p in self._day_prev.items()
                           if now - p[0] <= PAIR_S}
+
+    # ---- readers ----
+    def day_rows(self, day):
+        """Every aircraft of a day, with type, registration and
+        first-ever time from the seen_aircraft ledger."""
+        if not self.enabled:
+            return []
+        return [{"hex": r[0], "first_ts": r[1], "last_ts": r[2],
+                 "hours": r[3], "visits": r[4],
+                 "flights": (r[5] or "").split(),
+                 "military": bool(r[6]), "special": bool(r[7]),
+                 "max_alt": r[8], "max_gs": r[9], "max_nm": r[10],
+                 "t": r[11] or "", "r": r[12] or "",
+                 "ledger_first_ts": r[13]}
+                for r in self._reader().execute(
+                    "SELECT d.hex,d.first_ts,d.last_ts,d.hours,d.visits,"
+                    "d.flights,d.military,d.special,d.max_alt,d.max_gs,"
+                    "d.max_nm,s.type,s.reg,s.first_ts"
+                    " FROM day_aircraft d"
+                    " LEFT JOIN seen_aircraft s ON s.hex=d.hex"
+                    " WHERE d.day=?", (day,))]
+
+    def day_hours(self, day):
+        """Aircraft on the map in each local clock hour, 24 counts."""
+        if not self.enabled:
+            return [0] * 24
+        row = self._reader().execute(
+            "SELECT " + ",".join("SUM((hours>>%d)&1)" % h
+                                 for h in range(24))
+            + " FROM day_aircraft WHERE day=?", (day,)).fetchone()
+        return [n or 0 for n in row]
+
+    def aircraft_days(self, hex_id, limit=400):
+        """One aircraft's recorded days, newest first."""
+        if not self.enabled:
+            return []
+        return [{"day": r[0], "first_ts": r[1], "last_ts": r[2],
+                 "hours": r[3], "visits": r[4],
+                 "flights": (r[5] or "").split(),
+                 "military": bool(r[6]), "special": bool(r[7]),
+                 "max_alt": r[8], "max_gs": r[9], "max_nm": r[10]}
+                for r in self._reader().execute(
+                    "SELECT day,first_ts,last_ts,hours,visits,flights,"
+                    "military,special,max_alt,max_gs,max_nm"
+                    " FROM day_aircraft WHERE hex=?"
+                    " ORDER BY day DESC LIMIT ?", (hex_id, int(limit)))]
+
+    def recorded_days(self):
+        """(first, last) recorded day, or (None, None)."""
+        if not self.enabled:
+            return (None, None)
+        # Two subqueries: each is one step in the primary key,
+        # MIN and MAX in one SELECT would scan the table.
+        return self._reader().execute(
+            "SELECT (SELECT MIN(day) FROM day_aircraft),"
+            " (SELECT MAX(day) FROM day_aircraft)").fetchone()
+
+    # ---- stored day reports ----
+    def save_report(self, day, data, now=None):
+        if not self.enabled:
+            return
+        now = time.time() if now is None else now
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO day_reports VALUES (?,?,?)",
+                (day, now, json.dumps(data, separators=(",", ":"))))
+            self._conn.commit()
+
+    def load_report(self, day):
+        """The stored report of a day, or None."""
+        found = self.load_reports(day, day)
+        return found[0] if found else None
+
+    def load_reports(self, first, last):
+        """Stored reports from first to last (inclusive), by day."""
+        if not self.enabled:
+            return []
+        return [json.loads(r[0]) for r in self._reader().execute(
+            "SELECT data FROM day_reports WHERE day BETWEEN ? AND ?"
+            " ORDER BY day", (first, last))]

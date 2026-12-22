@@ -56,9 +56,9 @@ class DailyCase(unittest.TestCase):
     def at(self, hour, minute=0, second=0):
         return self.midnight + hour * 3600 + minute * 60 + second
 
-    def note(self, ts, hist=None, **over):
+    def note(self, ts, hex_id="abc123", hist=None, **over):
         """One recorder pass with one aircraft."""
-        (hist or self.hist).note_day([rec(ts, **over)], now=ts)
+        (hist or self.hist).note_day([rec(ts, hex_id, **over)], now=ts)
 
     def rows(self, cols="*"):
         self.hist.flush_day(self.at(23))
@@ -174,6 +174,69 @@ class WriterTest(DailyCase):
         hist.flush_day(self.at(9))
         self.assertEqual(hist._day_buf, {})
         self.assertEqual(self.rows(), [])
+
+
+class ReaderTest(DailyCase):
+    def test_day_rows_join_the_ledger(self):
+        ts = self.at(9)
+        self.hist.note_seen([rec(ts)], now=ts)
+        self.note(ts)
+        self.note(self.at(9, 1), flight="AAA1")
+        self.note(self.at(9, 2), "zzz999", t="", r="")
+        self.hist.flush_day(self.at(9, 3))
+        rows = {r["hex"]: r for r in self.hist.day_rows(DAY)}
+        self.assertEqual(rows["abc123"], {
+            "hex": "abc123", "first_ts": ts, "last_ts": self.at(9, 1),
+            "hours": 1 << 9, "visits": 1, "flights": ["TEST1", "AAA1"],
+            "military": False, "special": False, "max_alt": 10000,
+            "max_gs": 250, "max_nm": 30.0, "t": "B738", "r": "N1",
+            "ledger_first_ts": ts})
+        self.assertIsNone(rows["zzz999"]["ledger_first_ts"])
+        self.assertEqual(rows["zzz999"]["t"], "")
+        self.assertEqual(self.hist.day_rows(20250101), [])
+
+    def test_day_hours(self):
+        self.note(self.at(0))
+        self.note(self.at(9), "def456")
+        self.note(self.at(9, 5))
+        self.note(self.at(23), "def456")
+        self.hist.flush_day(self.at(23, 1))
+        want = [0] * 24
+        want[0], want[9], want[23] = 1, 2, 1
+        self.assertEqual(self.hist.day_hours(DAY), want)
+        self.assertEqual(self.hist.day_hours(20250101), [0] * 24)
+
+    def test_aircraft_days_and_range(self):
+        self.assertEqual(self.hist.recorded_days(), (None, None))
+        for back in (2, 1, 0):
+            self.note(self.at(9) - back * 86400)
+        self.hist.flush_day(self.at(10))
+        self.assertEqual(self.hist.recorded_days(), (20261220, DAY))
+        got = self.hist.aircraft_days("abc123", limit=2)
+        self.assertEqual([r["day"] for r in got], [DAY, 20261221])
+        self.assertEqual(got[0]["flights"], ["TEST1"])
+        self.assertEqual(self.hist.aircraft_days("ffffff"), [])
+
+    def test_report_round_trip(self):
+        self.assertIsNone(self.hist.load_report(DAY))
+        first = {"day": "2026-12-21", "n": [1, None, 2.5]}
+        self.hist.save_report(DAY, {"old": True}, now=1)
+        self.hist.save_report(DAY, {"name": "Z\u00fcrich"}, now=2)
+        self.hist.save_report(20261221, first, now=3)
+        self.assertEqual(self.hist.load_report(DAY), {"name": "Z\u00fcrich"})
+        self.assertEqual(self.hist.load_reports(20261201, DAY),
+                         [first, {"name": "Z\u00fcrich"}])
+        self.assertEqual(self.hist.load_reports(DAY + 1, DAY + 9), [])
+
+    def test_history_disabled_reads_empty(self):
+        hist = self.open(enabled=False)
+        hist.save_report(DAY, {}, now=1)
+        self.assertEqual(hist.day_rows(DAY), [])
+        self.assertEqual(hist.day_hours(DAY), [0] * 24)
+        self.assertEqual(hist.aircraft_days("abc123"), [])
+        self.assertEqual(hist.recorded_days(), (None, None))
+        self.assertIsNone(hist.load_report(DAY))
+        self.assertEqual(hist.load_reports(DAY, DAY), [])
 
 
 if __name__ == "__main__":

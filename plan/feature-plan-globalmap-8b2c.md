@@ -215,7 +215,7 @@ The recorder stores one row per aircraft per local day. Nothing visible changes.
   - Depends on: 1.2, 1.3
   - Verify: `python3 -m pytest -q tests/test_daily.py` -> passes with cases for: two passes in one hour give one row; a 20-minute gap makes `visits` 2; hours 9 and 14 give bitmask `1<<9 | 1<<14`; two callsigns give `"AAA1 BBB2"`; a single 90,000 ft reading between normal ones never becomes `max_alt`; `max_nm` stays NULL for source `adsbfi`; passes either side of local midnight give two rows; `HISTORY_ENABLE=false` writes nothing
 
-- [ ] **1.5** Add the readers and stored reports to `DailyMixin`
+- [x] **1.5** Add the readers and stored reports to `DailyMixin`
   - Details:
     - `day_rows(day)`: list of dicts from `day_aircraft d LEFT JOIN seen_aircraft s ON s.hex=d.hex`, keys `hex, first_ts, last_ts, hours, visits, flights` (list), `military, special, max_alt, max_gs, max_nm, t, r, ledger_first_ts`.
     - `day_hours(day) -> [24 ints]`: one SELECT with 24 `SUM((hours>>h)&1)` columns, NULL as 0.
