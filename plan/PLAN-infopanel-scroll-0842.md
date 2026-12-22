@@ -3,7 +3,9 @@
 - **Tag:** infopanel-scroll-0842
 - **Review:** [CODE_REVIEW-infopanel-scroll-0842.md](CODE_REVIEW-infopanel-scroll-0842.md)
 - **Base commit:** ffd0f02
-- **Status:** Not started
+- **Status:** In progress
+- **Base branch:** main
+- **Phase branch (phase 1):** claude/gracious-cray-xif1k0 (this session may push only there, so it stands in for `cleanup/infopanel-scroll-0842-phase-1`)
 - **Run with:** `/cleanup-apply infopanel-scroll-0842 phase <n>`, one phase per session
 
 ## Phase 1: Section drag ends and saves on drop
@@ -38,3 +40,4 @@
   - (e) clears it: an extension, no code change.
 
 ## Log
+- 2026-12-22 @04dcb95, phase 1: validated, usable. 1.1 valid (no code changes since ffd0f02).
