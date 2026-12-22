@@ -118,6 +118,9 @@ def normalize(payload, source, received_at):
                    _pos_time=pos_time, _source=source)
         if isinstance(row.get("type"), str):
             rec["_pos_type"] = row["type"].strip().lower()[:24]
+        # Always set, so that merging never revives an old value.
+        nac_p = row.get("nac_p")
+        rec["_nac_p"] = nac_p if values.finite_number(nac_p) else None
         yield hex_id, rec
 
 
@@ -207,7 +210,7 @@ def merge_partial(hex_id, fields, source, ts):
     if values.valid_lat_lon(lat, lon):
         rec = dict(cleaned)
         rec.update(hex=hex_id, lat=lat, lon=lon,
-                    _pos_time=ts, _source=source)
+                    _pos_time=ts, _source=source, _nac_p=None)
         return merge([(hex_id, rec)])
     with airspace.lock:
         old = airspace.aircraft.get(hex_id)

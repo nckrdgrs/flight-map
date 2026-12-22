@@ -53,6 +53,11 @@ from 30 minutes before to 10 minutes after. A code counts only when
 it is reported again at least 10 seconds later, so a single bad
 decode is ignored. Both are small beside the daily ledger.
 
+`anomalies` logs unusual flying within `NEARBY_RADIUS_NM`: orbits,
+aircraft off the usual corridors and aircraft that lose their GPS
+accuracy, each at most once per aircraft in 6 hours. It is kept 90
+days.
+
 The scheduled backups include all of these tables, so each backup
 file grows by the same amount.
 

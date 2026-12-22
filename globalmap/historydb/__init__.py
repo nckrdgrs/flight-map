@@ -5,7 +5,7 @@ sightings.py visitors, type sightings, squawk history, summaries
 coverage.py  coverage polar rollups, dead sectors
 rhythm.py    traffic rhythm rollups
 daily.py     one row per aircraft per local day, stored day reports
-nearby.py    one row per pass near the receiver
+nearby.py    one row per pass near the receiver; anomalies there
 emergencies.py  one row per emergency squawk event, with its track
 ground.py    ground vehicles, left out of the daily and all-time data
 reports.py   corridors, icon coverage (+ export), feed health,

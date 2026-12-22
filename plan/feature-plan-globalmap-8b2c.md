@@ -565,7 +565,7 @@ From here on, "the test command" also has `--deselect tests/test_e2e_pages.py::E
   - Depends on: 2.2
   - Verify: tests for: daily at 14:05 and absent at 15:30 -> missing; same at 13:00 -> due; times around midnight average to midnight, not noon; scattered times -> not listed
 
-- [ ] **7.3** Detect and log anomalies
+- [x] **7.3** Detect and log anomalies
   - Details:
     - `merge.py`, `normalize()`: after `rec.update(...)` set `rec["_nac_p"] = row.get("nac_p")` if finite else `None` (always set, so `_carry_forward` never revives an old one). `merge_partial()` builds its own record: set `_nac_p` to `None` there too, in its position branch. Underscore keys never reach the API or the storage layers.
     - `reports.py`, `corridors(self, days=7, cell=0.25, limit=300, source=None, max_rows=600000)`: with `source` add `AND source=?`; replace the literals 600001/600000 with `max_rows + 1` / `max_rows`. Defaults keep today's behaviour for `analysis.corridors_cached`.

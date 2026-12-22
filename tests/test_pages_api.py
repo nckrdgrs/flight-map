@@ -221,6 +221,8 @@ class RecorderStageTest(test_dayreport.ReportCase):
                 mock.patch.object(recorder.airspace, "aircraft", live), \
                 mock.patch.object(recorder.config,
                                   "HISTORY_BACKUP_ENABLE", False), \
+                mock.patch.object(recorder.config, "RECEIVER_LAT", 40.0), \
+                mock.patch.object(recorder.anomalies, "detect") as detect, \
                 self.assertLogs("recorder", "INFO") as logs, \
                 self.assertRaises(Stop):
             recorder.recorder()
@@ -228,6 +230,8 @@ class RecorderStageTest(test_dayreport.ReportCase):
                       "\n".join(logs.output))
         self.assertIsNotNone(self.hist.load_report(yesterday))
         self.assertEqual(self.hist.ground_hexes(), {"400006"})
+        (recs, at), = [call.args for call in detect.call_args_list]
+        self.assertEqual(([r["hex"] for r in recs], at), (["400005"], noon))
         self.assertEqual([r[0] for r in self.hist._conn.execute(
             "SELECT hex FROM day_aircraft WHERE day=?",
             (days.day_key(noon),))], ["400005"])
