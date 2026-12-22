@@ -427,7 +427,7 @@ Day reports are built, stored after midnight and served as JSON.
 ### Phase 4: Page shell, Daily and Live reports
 The first two pages open from the map.
 
-- [ ] **4.1** Serve one shell for all page URLs
+- [x] **4.1** Serve one shell for all page URLs
   - Details:
     - `globalmap/pages.html` (new): head like `index.html` but with absolute URLs (`/leaflet/leaflet.css` with the same SRI, `/style.css`, `/pages.css`) and title `Flight reports`. Body: `<body class="pages">`, `<header><a href="/" class="to-map">← Map</a><nav id="pageNav" aria-label="Pages"></nav></header>`, `<main id="pageMain" aria-live="off"></main>`, then `/leaflet/leaflet.js` with SRI and the scripts in order: `/js/logic/colors.js`, `/js/core/helpers.js`, `/js/core/schedule.js`. Each script in `js/pages/` gets its tag in the step that creates the file, before `router.js`, which stays last.
     - `globalmap/pages.css` (new): undo the map's full-height rules (`body.pages { height: auto; }`), dark page background from existing variables, sticky header with a horizontally scrolling nav, content max-width 1100px, tile and photo grids with `auto-fill`, tables that scroll inside their section, one column under 700px. No new colours.
@@ -437,7 +437,7 @@ The first two pages open from the map.
   - Depends on: none
   - Verify: new cases in `tests/test_httpapi.py` -> `/stats`, `/report/2026-12-21` and `/aircraft/abc123` return 200 and contain `id="pageMain"`; `/pages.css` returns 200; `/nope` is 404
 
-- [ ] **4.2** Extend the frontend checks to two HTML files
+- [x] **4.2** Extend the frontend checks to two HTML files
   - Details:
     - `tests/test_frontend_split.py`: `PAGE_TAGS` from `pages.html` (`src="/(js/[^"]+)"`). `test_tags_and_files_match` compares files with the union of both sets. `ScriptRouteTest` covers the union.
     - `tests/test_frontend_scope.py`: `TAGS` becomes the union without duplicates.
@@ -445,7 +445,7 @@ The first two pages open from the map.
   - Depends on: 4.1
   - Verify: `python3 -m pytest -q tests/test_frontend_split.py tests/test_frontend_scope.py tests/test_pages_frontend.py` -> passes (there are no `js/pages/` files yet, so only the shared scripts are covered)
 
-- [ ] **4.3** Build the shared UI, the router and the Daily and Live pages in `js/pages/` (new)
+- [x] **4.3** Build the shared UI, the router and the Daily and Live pages in `js/pages/` (new)
   - Details: one commit, because `tests/test_frontend_scope.py` fails for any shared name no other file uses. For the same reason, **share a helper from `ui.js` or `charts.js` only once a page uses it**; if one below has no user yet, add it in the step that first needs it.
     - `ui.js`: `el(tag, props, ...children)` where props are `class`, `text`, `href` (through `safeUrl`), `title`, `on: {event: fn}` and other attributes; `section(title, ...children)`; `tiles([{label, value, sub}])`; `table([{title, cell}], rows)`; `barList([{label, n, href}])`; `note(text)`; `aircraftLink(row)` to `/aircraft/<hex>` showing callsign, else registration, else hex, with `mil-text` for military; `photoCard(row, caption)`; `fmtWhen(ts)`; `fmtDay(text)`. Text is always set with `textContent`.
     - `photoCard` requests `/api/photo/<hex>` only for 6-digit hexes, at most 2 at a time through a small queue, caches results per hex in a `Map`, and always shows the photographer credit linked to the photo page (Planespotters' terms). No photo: a plain card.
@@ -466,7 +466,7 @@ The first two pages open from the map.
   - Depends on: 3.4, 4.2
   - Verify: lint -> no errors; the command in 4.2 -> passes; with the app running against a feed, `/report/live` shows an aircraft count that matches `totals.aircraft` in `/api/report/live`
 
-- [ ] **4.4** Link from the map
+- [x] **4.4** Link from the map
   - Details:
     - `index.html`: in `#menuRail` after `railFilters`: `<a id="railPages" href="/report" title="Reports and stats" aria-label="Reports and stats">▤</a>`.
     - `tests/test_pages_frontend.py`: the `railPages` check named in 4.2.
@@ -474,7 +474,7 @@ The first two pages open from the map.
   - Depends on: 4.1
   - Verify: `python3 -m pytest -q tests/test_frontend.py tests/test_frontend_layout.py tests/test_frontend_colors.py tests/test_pages_frontend.py` -> passes, and the new check fails with the link removed
 
-- [ ] **4.5** Add a browser test for the pages
+- [x] **4.5** Add a browser test for the pages
   - Details:
     - `tests/test_e2e_pages.py` (new), class `E2EPagesTest`: reuse `_Feed(count=300)`, `_free_port`, `_skip` and `app_env` from `test_e2e_smoke`. Set `HISTORY_ENABLE=true`, `TZ=UTC`, and in `setUpClass` also set `os.environ["TZ"] = "UTC"` and call `time.tzset()` (restored in `tearDownClass`), so seeding and the app agree on days. Before starting the app, create the database with `historydb.History` and seed two earlier days of `day_aircraft`, `seen_aircraft` and one emergency with a track, then call `dayreport.finalise_due` with the clock set to today 00:11 until it returns `None`.
     - `tests/e2e/pages.js` (new): same output format and exit codes as `smoke.js`, same stubbing of outside lookups. A list of `{path, expect: [texts]}` that later phases extend. Every `expect` must include at least one value that exists only in the seeded data (callsign `SEED01`, registration `N-SEED`, or an exact count), not just headings. Also start a second app with `HISTORY_ENABLE=false` and check that each page shows "History is off". For each path: the texts appear, no page error, no horizontal page scroll at 390px width.
@@ -672,3 +672,12 @@ Independently reviewed on 2026-12-22 by a read-only subagent: 1 blocker, 8 gaps,
   - 3.4: `pace` looks for the same weekday in the latest 60 stored reports.
   - A stored report is about 75 KB on synthetic data at 60,000 aircraft, not 40 KB: about 27 MB a year.
   - Phase check, 90 s with 12,000 synthetic aircraft: `/api/report/live` has 12,000 aircraft and `complete` false in 0.2 s, 2020-01-01 is 404. Building and storing a day of 60,000 aircraft takes about 0.6 s, once a night in the recorder.
+- 2026-12-22: Phase 4 done. Corrections, none of which changes an interface or a table:
+  - 4.3: tiles say "vs day before", not "vs yesterday", because the page also shows older days. The average names its real length ("vs 3-day avg") and is left out when it covers one day.
+  - 4.3: a dated page for a day that is not over compares with nothing, like Live, and says so.
+  - 4.3: a day without data keeps the date controls; a failed refresh of Live keeps the page and adds "Could not refresh: ..." above it.
+  - 4.3: "yesterday" for `/report` and all clock times on the pages use the browser's time zone, while days and the hour chart use the station's `TZ`. The two agree when `TZ` is set to where the reader is.
+  - 4.3: `barList` has no `href` yet, as nothing uses it; add it in the step that first needs it. New page classes must not reuse a name from `style.css`, which these pages also load (`.chart` did).
+  - Aircraft links lead to `/aircraft/<hex>`, which says "Page not found" until 5.3 adds that page.
+  - 4.5: the test waits on `/api/report-days`, not `/api/report/live`: asked before the first ledger write, the latter caches "no data" for 60 s.
+  - Phase check: done by the browser test (map link to yesterday, Live redraws after 30 s, both widths, history off).

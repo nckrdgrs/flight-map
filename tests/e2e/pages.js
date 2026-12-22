@@ -1,0 +1,157 @@
+/* Browser test of the report pages against two running globalmaps
+   (started by tests/test_e2e_pages.py): BASE_URL has a seeded
+   history, BASE_OFF_URL has history off. Output and exit codes as in
+   smoke.js: "PASS name" / "FAIL name: detail"; 1 if a check failed,
+   3 if there is no browser. SHOTS=<folder> saves a screenshot of
+   every page at both widths. */
+const { chromium } = require("playwright");
+
+const { BASE_URL: BASE, BASE_OFF_URL: BASE_OFF, YESTERDAY, DAY_BEFORE,
+        SHOTS } = process.env;
+/* These make the server call outside APIs: never let them through. */
+const STUBBED = /\/api\/(photo|route|aircraft-info|wikipedia-image|airframes)\b/;
+const PHOTO = {photos: [{thumbnail: "/airport.svg", photographer: "Seed Photographer",
+                         link: "https://www.planespotters.net/photo/1"}]};
+
+/* Every expect list needs a value that only the seeded data has
+   (SEED01, N-SEED, an exact count), not just headings. */
+const PAGES = [
+  {path: "/report/" + YESTERDAY, nav: "Daily", expect: [
+    "SEED01", "B52 · N-SEED", "first B52 ever seen", "squawked 7700", "123.4 nm",
+    "+25% vs day before", "Highest: 3 aircraft (09:00)",
+    "Photo: Seed Photographer"]},
+  {path: "/report/" + DAY_BEFORE, nav: "Daily", expect: ["OLD44", "A320", "DH8D"]},
+  {path: "/report/live", nav: "Live", expect: [
+    "Today so far", "Pace appears after a few recorded days.",
+    "SEED01", "squawked 7700"]},
+];
+
+let failed = 0;
+async function check(name, fn) {
+  try {
+    const detail = await fn();
+    console.log("PASS " + name + (detail ? " (" + detail + ")" : ""));
+  } catch (err) {
+    failed++;
+    console.log("FAIL " + name + ": " + (err && err.message || err));
+  }
+}
+function expect(cond, msg) { if (!cond) throw new Error(msg); }
+
+(async () => {
+  let browser;
+  try { browser = await chromium.launch(); }
+  catch (err) { console.log("ENV no browser: " + err.message); process.exit(3); }
+  const page = await browser.newPage({viewport: {width: 1200, height: 900}});
+  page.setDefaultTimeout(15000);
+  const errors = [];
+  page.on("pageerror", e => errors.push(String(e)));
+  await page.route("**/*", route => {
+    const url = route.request().url();
+    if (!url.startsWith(BASE) && !url.startsWith(BASE_OFF)) return route.abort();
+    if (!STUBBED.test(url)) return route.continue();
+    return route.fulfill({status: 200, contentType: "application/json",
+      body: JSON.stringify(url.endsWith("/ae5eed") ? PHOTO : {})});
+  });
+  /* The given texts appear within 15 s; textContent, so a text below
+     the fold counts too. */
+  const shows = async texts => {
+    for (const text of texts)
+      await page.waitForFunction(
+        t => document.getElementById("pageMain").textContent.includes(t),
+        text).catch(async () => {
+        throw new Error("no \"" + text + "\" in: " + (await page.evaluate(() =>
+          document.getElementById("pageMain").innerText)).slice(0, 600));
+      });
+  };
+
+  for (const {path, nav, expect: texts} of PAGES) {
+    const shot = async width => SHOTS && page.screenshot({fullPage: true,
+      path: SHOTS + path.replace(/\//g, "_") + "-" + width + ".png"});
+    await check(path, async () => {
+      errors.length = 0;
+      await page.setViewportSize({width: 1200, height: 900});
+      await page.goto(BASE + path);
+      await shows(texts);
+      const current = await page.locator('#pageNav [aria-current="page"]').allTextContents();
+      expect(current.join() === nav, "current nav entry: " + current);
+      await shot(1200);
+      expect(!errors.length, "page errors: " + errors.join("; "));
+    });
+    await check(path + " fits a phone", async () => {
+      await page.setViewportSize({width: 390, height: 844});
+      const width = await page.evaluate(() => document.documentElement.scrollWidth);
+      await shot(390);
+      expect(width <= 390, "page is " + width + " px wide");
+    });
+    await check(path + " with history off", async () => {
+      await page.goto(BASE_OFF + path);
+      await shows(["History is off. Set HISTORY_ENABLE=true in .env."]);
+    });
+  }
+  await page.setViewportSize({width: 1200, height: 900});
+
+  await check("the map's link opens yesterday's report", async () => {
+    await page.goto(BASE + "/");
+    await page.click("#railPages");
+    await page.waitForURL("**/report/" + YESTERDAY);
+    await shows(["SEED01"]);
+  });
+
+  await check("previous, next and the date field change the day", async () => {
+    await page.click("text=← Previous");
+    await page.waitForURL("**/report/" + DAY_BEFORE);
+    await shows(["OLD44"]);
+    expect(await page.locator(".day-nav button:disabled").textContent() === "← Previous",
+           "Previous is still active on the first recorded day");
+    await page.fill('input[type="date"]', YESTERDAY);
+    await page.waitForURL("**/report/" + YESTERDAY);
+    await shows(["SEED01"]);
+  });
+
+  await check("live tiles match the API", async () => {
+    await page.goto(BASE + "/report/live");
+    await shows(["Today so far"]);
+    const shown = await page.locator(".tile-value").first().textContent();
+    const total = (await (await page.request.get(BASE + "/api/report/live")).json())
+      .totals.aircraft;
+    expect(shown === String(total), "page " + shown + ", API " + total);
+    return total + " aircraft";
+  });
+
+  await check("a day without data and a wrong address say so", async () => {
+    await page.goto(BASE + "/report/2020-01-01");
+    await shows(["no data recorded for 2020-01-01", "Next →"]);
+    await page.goto(BASE + "/report/2026-02-30");
+    await shows(["There is no day 2026-02-30."]);
+    await page.goto(BASE + "/report/tomorrow");
+    await shows(["Page not found"]);
+  });
+
+  // Last: the fake clock stays on this page.
+  await check("live refreshes itself and survives a failed refresh", async () => {
+    let aircraft = 4242, photos = 0;
+    await page.route("**/api/report/live", async route => {
+      if (!aircraft) return route.abort();
+      const response = await route.fetch(), report = await response.json();
+      report.totals.aircraft = aircraft;
+      return route.fulfill({response, json: report});
+    });
+    page.on("request", r => { if (/\/api\/photo\//.test(r.url())) photos++; });
+    await page.clock.install();
+    await page.goto(BASE + "/report/live");
+    await shows(["4,242"]);
+    await page.waitForLoadState("networkidle");
+    const asked = photos;
+    aircraft = 5353;
+    await page.clock.runFor(31000);
+    await shows(["5,353"]);
+    expect(photos === asked, "photos were looked up again");
+    aircraft = 0;
+    await page.clock.runFor(31000);
+    await shows(["Could not refresh: ", "5,353"]);
+  });
+
+  await browser.close();
+  process.exit(failed ? 1 : 0);
+})().catch(err => { console.log("FAIL harness: " + (err && err.stack || err)); process.exit(1); });

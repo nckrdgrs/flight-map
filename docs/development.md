@@ -63,6 +63,12 @@ globalmap/js/           the map's code, one file per section, loaded
                         /* global */ (used from other files),
                         /* exported */ and a closing
                         Object.assign(globalThis, {...}) (given out)
+globalmap/pages.html    shell of the report pages, served for every
+                        page URL (/report, /stats, ...)
+globalmap/pages.css     their styling, on top of style.css
+globalmap/js/pages/     their code: ui.js (building blocks), charts.js
+                        (SVG), one file per page, router.js (picks the
+                        page from the URL; last)
 globalmap/style.css     all map styling (linked from index.html);
                         colours are :root variables, and JS uses
                         the COLORS table in js/logic/colors.js
@@ -79,6 +85,7 @@ scripts/install-icon-pack.sh  expand a family icon pack to typecodes
 scripts/generate-family-icons.py  regenerate the 36 exact icons
 tests/                  unit tests (python3 -m unittest discover tests)
 tests/e2e/smoke.js      browser smoke test (see Tests)
+tests/e2e/pages.js      browser test of the report pages (see Tests)
 tests/bench_poll.py     aircraft-poll benchmark (see Tests)
 tests/js/logic.test.js  node tests of globalmap/js/logic/ (see Tests)
 data/                   globe_history + collectd volumes,
@@ -100,8 +107,8 @@ at real endpoints to merge live data.
 
 GitHub runs everything below on every pull request and every push to
 `main` (`.github/workflows/tests.yml`): ESLint in one job, the Python
-and Node tests in another, the browser smoke test in a third; the PR page shows the
-result before you merge. There, tests that need Node, Playwright or
+and Node tests in another, the two browser tests in a third; the PR
+page shows the result before you merge. There, tests that need Node, Playwright or
 Leaflet fail instead of skipping (`FLIGHTMAP_REQUIRE_ALL=1`).
 
 ```sh
@@ -118,8 +125,10 @@ storage tests skip without `duckdb`). `tests/test_e2e_smoke.py`
 starts the real `globalmap/app.py` against a synthetic local feed
 (aircraft + airports) and drives the map in headless Chromium:
 drawing, clicks/drag, follow and search-follow, cluster badges,
-airports, trails vs METAR, playback and image export (~35 s). It
-needs Node 18+ with Playwright, and skips otherwise:
+airports, trails vs METAR, playback and image export (~35 s).
+`tests/test_e2e_pages.py` opens every report page against a seeded
+history database, at desktop and phone width and with history off
+(~20 s). Both need Node 18+ with Playwright, and skip otherwise:
 
 ```sh
 cd tests/e2e && npm install playwright && npx playwright install chromium
@@ -149,7 +158,7 @@ npm install --no-save --no-package-lock eslint@10 globals@17
 npx eslint globalmap/js
 ```
 
-The smoke test sends nothing off the machine: Leaflet comes from the
+The browser tests send nothing off the machine: Leaflet comes from the
 app itself, basemap tiles are blocked and detail-panel lookups are
 stubbed.
 

@@ -1,0 +1,59 @@
+"use strict";
+/* global $, schedule, setupScheduler, el, note, renderReport */
+
+(() => {
+/* ---------- which page is this? ----------
+   pages.html is served for every page URL; the first route whose
+   path matches draws it. render(match) resolves to the page's nodes.
+   every: redraw this often (ms), 0 for never. A route with a nav
+   entry is listed in the header, in this order. */
+const ROUTES = [
+  {path: /^\/report(?:\/(\d{4}-\d{2}-\d{2}))?$/, title: "Daily report",
+   nav: {href: "/report", label: "Daily"},
+   render: m => renderReport(m[1]), every: 0},
+  {path: /^\/report\/live$/, title: "Live report",
+   nav: {href: "/report/live", label: "Live"},
+   render: () => renderReport("live"), every: 30000},
+];
+
+function errorText(e) {
+  return e.message === "history disabled"
+    ? "History is off. Set HISTORY_ENABLE=true in .env." : e.message;
+}
+function fillNav(current) {
+  $("pageNav").replaceChildren(...ROUTES.filter(r => r.nav).map(r =>
+    el("a", {href: r.nav.href, text: r.nav.label,
+             "aria-current": r === current ? "page" : null})));
+}
+function startPage() {
+  const main = $("pageMain");
+  const path = location.pathname.replace(/\/+$/, "");
+  const route = ROUTES.find(r => r.path.test(path));
+  fillNav(route);
+  if (!route) { main.replaceChildren(note("Page not found")); return; }
+  document.title = route.title + " – Flight reports";
+  main.replaceChildren(note("Loading…"));
+
+  let drawn = false, failed = null;
+  const run = async () => {
+    try {
+      const nodes = await route.render(route.path.exec(path));
+      main.replaceChildren(...nodes);
+      drawn = true; failed = null;
+    } catch (e) {
+      // A failed refresh keeps the page and says so above it.
+      const message = note((drawn ? "Could not refresh: " : "") + errorText(e));
+      if (!drawn) main.replaceChildren(message);
+      else if (failed) failed.replaceWith(message);
+      else main.prepend(message);
+      failed = message;
+    }
+  };
+  run();
+  if (route.every) {
+    setupScheduler();
+    schedule(route.title, run, route.every);
+  }
+}
+startPage();
+})();

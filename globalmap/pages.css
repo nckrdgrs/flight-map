@@ -1,0 +1,92 @@
+/* The report pages (pages.html), loaded after style.css: its colour
+   variables and shared classes (.muted, .mil-text) apply here too. */
+html:has(body.pages) { height: auto; background: var(--ink); }
+body.pages { height: auto; min-height: 100dvh; background: var(--ink);
+  color: var(--text); font-size: 14px; line-height: 1.45;
+  overscroll-behavior: auto; }
+.pages a { color: var(--pale-blue); }
+.pages a.mil-text { color: var(--magenta); }
+
+.pages > header { position: sticky; top: 0; z-index: 1000; display: flex;
+  align-items: center; gap: 12px; background: var(--field);
+  border-bottom: 1px solid var(--border);
+  padding: env(safe-area-inset-top, 0px) 12px 0; }
+.pages > header a { display: inline-flex; align-items: center;
+  min-height: 44px; padding: 0 10px; white-space: nowrap;
+  text-decoration: none; color: var(--text-soft); }
+.pages .to-map { flex: 0 0 auto; font-weight: 600; }
+#pageNav { display: flex; overflow-x: auto; min-width: 0; }
+#pageNav a[aria-current="page"] { color: var(--white);
+  box-shadow: inset 0 -3px var(--sky); }
+
+#pageMain { max-width: 1100px; margin: 0 auto; padding: 16px 12px 40px; }
+#pageMain h1 { font-size: 22px; margin: 0 0 8px; }
+#pageMain h2 { font-size: 16px; margin: 0 0 10px; }
+#pageMain h3 { font-size: 13px; margin: 14px 0 6px; color: var(--pale); }
+#pageMain section { margin: 0 0 16px; padding: 14px;
+  background: var(--field); border: 1px solid var(--border);
+  border-radius: 8px; overflow-x: auto; }
+.page-note { color: var(--text-soft); margin: 8px 0; }
+
+.day-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  margin-bottom: 16px; }
+.pages .day-nav > * { min-height: 40px; box-sizing: border-box;
+  display: inline-flex; align-items: center; padding: 0 12px;
+  background: var(--field); color: var(--text); font: inherit;
+  border: 1px solid var(--field-border); border-radius: 6px;
+  text-decoration: none; color-scheme: dark; }
+.pages .day-nav > button:disabled { color: var(--text-dim); }
+
+.tiles { display: grid; gap: 10px; margin-bottom: 16px;
+  grid-template-columns: repeat(auto-fill, minmax(155px, 1fr)); }
+.tile { padding: 10px 12px; background: var(--field);
+  border: 1px solid var(--border); border-radius: 8px; min-width: 0; }
+.tile > * { display: block; overflow-wrap: anywhere; }
+.tile-value { font-size: 24px; font-weight: 600; }
+
+.photo-grid { display: grid; gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
+.photo-card { margin: 0; background: var(--ink); min-width: 0;
+  border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.photo-card img { display: block; width: 100%; aspect-ratio: 3 / 2;
+  object-fit: cover; }
+.photo-card figcaption { padding: 8px 10px; overflow-wrap: anywhere; }
+.photo-card figcaption > * { display: block; }
+.feature { display: grid; gap: 16px; align-items: start;
+  grid-template-columns: minmax(0, 320px) minmax(0, 1fr); }
+.feature ul { margin: 0; padding-left: 18px; }
+
+.pages table { border-collapse: collapse; width: 100%; }
+.pages th, .pages td { text-align: left; padding: 6px 12px 6px 0;
+  border-bottom: 1px solid var(--divider); vertical-align: top; }
+.pages th { color: var(--muted); font-size: 12px; font-weight: 600; }
+
+.bars { list-style: none; margin: 0; padding: 0; }
+.bars li { display: grid; gap: 10px; align-items: center; padding: 3px 0;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) 4.5em; }
+.bars li > :first-child { overflow-wrap: anywhere; }
+.bars li > :last-child { text-align: right;
+  font-variant-numeric: tabular-nums; }
+.bar-track { height: 10px; }
+.bar-track > span { display: block; height: 100%; min-width: 2px;
+  background: var(--sky); border-radius: 0 4px 4px 0; }
+.columns { display: grid; gap: 16px;
+  grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+.chips { list-style: none; margin: 0; padding: 0; display: flex;
+  flex-wrap: wrap; gap: 4px 14px; }
+
+.page-chart { margin: 0; }
+.page-chart svg { display: block; width: 100%; height: 160px;
+  border-bottom: 1px solid var(--field-border); }
+.page-chart .mark { fill: var(--sky); }
+.page-chart .hit { fill: transparent; }
+.page-chart g:hover .mark { fill: var(--pale-blue); }
+.chart-labels { display: grid; grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr); font-size: 11px;
+  color: var(--muted); text-align: center; }
+.chart-labels span { overflow: visible; white-space: nowrap; }
+
+@media (max-width: 700px) {
+  .feature, .columns { grid-template-columns: minmax(0, 1fr); }
+}
