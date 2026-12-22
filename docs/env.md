@@ -22,7 +22,7 @@ Back to the [README](../README.md).
 
 Required.
 
-Time zone, as a tz database name, e.g. `America/New_York`.
+Time zone, as a tz database name, e.g. `America/New_York`. Also sets where a day starts on the report pages, and the time in globalmap's log lines.
 
 ### `READSB_RTLSDR_DEVICE`
 
@@ -428,6 +428,12 @@ Watchlist entries added in the map UI persist to this file inside the container 
 - `HISTORY_ROLLUP_RETENTION_DAYS`: `365`
 
 Civil positions older than HISTORY_OTHER_RETENTION_DAYS are folded into hourly rollups (kept HISTORY_ROLLUP_RETENTION_DAYS) instead of being deleted outright; military raw data is never compacted.
+
+### `DAILY_RETENTION_DAYS`
+
+Default: `400`
+
+Days to keep the daily ledger: one row per aircraft per local day, about 5 MB a day for whole-map traffic. Minimum 8.
 
 ### `HISTORY_BACKUP_ENABLE` · `HISTORY_BACKUP_INTERVAL_H` · `HISTORY_BACKUP_KEEP`
 

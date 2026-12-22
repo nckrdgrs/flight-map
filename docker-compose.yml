@@ -131,6 +131,7 @@ services:
     ports:
       - "${GLOBALMAP_PORT:-8081}:8081"
     environment:
+      TZ: ${TZ:-UTC}
       # Optional. Without it the map still gets local + adsb.fi data.
       # The query is a 1000 km radius (the feeder API maximum)
       # centred on READSB_LAT/LON.
@@ -239,6 +240,7 @@ services:
       # History rollup compaction + scheduled backups.
       HISTORY_COMPACT_ENABLE: ${HISTORY_COMPACT_ENABLE:-true}
       HISTORY_ROLLUP_RETENTION_DAYS: ${HISTORY_ROLLUP_RETENTION_DAYS:-365}
+      DAILY_RETENTION_DAYS: ${DAILY_RETENTION_DAYS:-400}
       HISTORY_BACKUP_ENABLE: ${HISTORY_BACKUP_ENABLE:-true}
       HISTORY_BACKUP_INTERVAL_H: ${HISTORY_BACKUP_INTERVAL_H:-24}
       HISTORY_BACKUP_KEEP: ${HISTORY_BACKUP_KEEP:-7}

@@ -144,7 +144,7 @@ none
 ### Phase 1: Daily ledger
 The recorder stores one row per aircraft per local day. Nothing visible changes.
 
-- [ ] **1.1** Pass the time zone and add the retention setting
+- [x] **1.1** Pass the time zone and add the retention setting
   - Details:
     - `docker-compose.yml`, service `globalmap`, `environment`: add `TZ: ${TZ:-UTC}` as the first entry. Next to `HISTORY_ROLLUP_RETENTION_DAYS` add `DAILY_RETENTION_DAYS: ${DAILY_RETENTION_DAYS:-400}`.
     - `globalmap/config.py`, after `HISTORY_ROLLUP_RETENTION_DAYS`: `DAILY_RETENTION_DAYS = max(8.0, _env_float("DAILY_RETENTION_DAYS", 400))`.

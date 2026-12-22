@@ -16,7 +16,7 @@ WORKDIR /app
 # still builds (scheduled dumps then fail loudly in the log until
 # rebuilt; `docker compose exec postgis pg_dump` always works).
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl ca-certificates \
+    && apt-get install -y --no-install-recommends curl ca-certificates tzdata \
     && { install -d /usr/share/postgresql-common/pgdg \
       && curl -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
            --fail https://www.postgresql.org/media/keys/ACCC4CF8.asc \
