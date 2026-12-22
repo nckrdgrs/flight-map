@@ -273,5 +273,26 @@ class SeenGapsTest(DailyCase):
                          [("abc123", 9 * 86400)])
 
 
+class PruneTest(DailyCase):
+    def test_two_expired_days_per_run(self):
+        now = self.at(12)
+        for back in (403, 402, 401, 400, 1):
+            self.note(now - back * 86400)
+        self.hist.flush_day(now)
+        self.hist.save_report(20250101, {"kept": True}, now=now)
+        today = days.day_key(now)
+
+        def left():
+            return [r["day"] for r in self.hist.aircraft_days("abc123")]
+        kept = [days.shift(today, -1), days.shift(today, -400)]
+        self.hist.prune(now=now)
+        self.assertEqual(left(), kept + [days.shift(today, -401)])
+        self.hist.prune(now=now)
+        self.assertEqual(left(), kept)
+        self.hist.prune(now=now)
+        self.assertEqual(left(), kept)
+        self.assertEqual(self.hist.load_report(20250101), {"kept": True})
+
+
 if __name__ == "__main__":
     unittest.main()

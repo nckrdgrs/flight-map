@@ -4,6 +4,7 @@ import json
 import time
 
 import values
+import config
 import days
 import feeds
 import geo
@@ -147,6 +148,22 @@ class DailyMixin:
         self._day_flushed = now
         self._day_prev = {h: p for h, p in self._day_prev.items()
                           if now - p[0] <= PAIR_S}
+
+    def _prune_days(self, now):
+        """Delete at most two expired days per run, one per commit,
+        so a backlog never stalls recording. day_reports and
+        seen_gaps are kept."""
+        cutoff = days.day_key(now - config.DAILY_RETENTION_DAYS * 86400)
+        expired = self._reader().execute(
+            "SELECT DISTINCT day FROM day_aircraft WHERE day<?"
+            " ORDER BY day LIMIT 2", (cutoff,)).fetchall()
+        deleted = 0
+        for row in expired:
+            with self._lock:
+                deleted += self._conn.execute(
+                    "DELETE FROM day_aircraft WHERE day=?", row).rowcount
+                self._conn.commit()
+        return deleted
 
     # ---- readers ----
     def day_rows(self, day):

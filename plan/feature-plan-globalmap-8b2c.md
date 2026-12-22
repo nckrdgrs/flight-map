@@ -230,7 +230,7 @@ The recorder stores one row per aircraft per local day. Nothing visible changes.
   - Depends on: 1.3
   - Verify: a new test in `tests/test_daily.py`: seen, back after 10 days, back after 8 more -> one `seen_gaps` row of 864000 s, with another aircraft seen throughout; without it (station down) -> no row
 
-- [ ] **1.7** Prune and record
+- [x] **1.7** Prune and record
   - Details:
     - `core.py`, `prune()`: after the 400-day rollup deletes, remove at most two expired days per run: select the two smallest `DISTINCT day` below `days.day_key(now - config.DAILY_RETENTION_DAYS*86400)` and `DELETE FROM day_aircraft WHERE day=?` for each, committing after each. Never prune `day_reports` or `seen_gaps`.
     - `recorder.py`: after `now = time.time()` that follows the "recorder cycle" debug line, add a stage: if `hist_on`, call `historydb.history.note_day(recs, now)`; on error `_warn("day ledger", exc)`.

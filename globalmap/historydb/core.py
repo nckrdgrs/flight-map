@@ -354,6 +354,8 @@ class History(SightingsMixin, CoverageMixin, RhythmMixin, ReportsMixin,
                 "DELETE FROM rhythm_hours WHERE hour < ?",
                 (now - 400 * 86400,))
             self._conn.commit()
+        deleted += self._prune_days(now)
+        with self._lock:
             self._conn.execute("PRAGMA optimize")
         return deleted
 

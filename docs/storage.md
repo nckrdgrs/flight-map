@@ -29,6 +29,16 @@ mkdir -p data/globalmap
 sudo chown -R 65534:65534 data/globalmap
 ```
 
+The same database keeps a daily ledger that outlives the raw
+positions: one row per aircraft per local day (`TZ`) for the whole
+map, with first and last time, hours seen, visits, callsigns and
+maximum altitude, speed and range (`day_aircraft`). It takes about
+5 MB a day at 60,000 aircraft and is kept `DAILY_RETENTION_DAYS`
+days (400), so allow about 2 GB. Day reports (`day_reports`) and
+each aircraft's longest absence (`seen_gaps`) are small and never
+pruned. The scheduled backups include all of it, so each backup
+file grows by the same amount.
+
 Set `HISTORY_ENABLE=false` to stop recording (playback
 then only covers whatever is already stored — or routed
 QuestDB/Parquet when `STORAGE_READS=true`, below). The database files
