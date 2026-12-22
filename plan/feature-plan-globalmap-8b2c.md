@@ -165,7 +165,7 @@ The recorder stores one row per aircraft per local day. Nothing visible changes.
   - Depends on: none
   - Verify: `python3 -m pytest -q tests/test_days.py` -> passes, including: bounds of 20260308 are 23 h apart, of 20261101 25 h apart, `shift(20261231, 1) == 20270101`, and `parse_day("2026-02-30")` raises
 
-- [ ] **1.3** Create the tables in `globalmap/historydb/core.py`, `History.__init__()`
+- [x] **1.3** Create the tables in `globalmap/historydb/core.py`, `History.__init__()`
   - Details: add to the DDL tuple, before `idx_visitor_ts`:
     ```sql
     CREATE TABLE IF NOT EXISTS day_aircraft (

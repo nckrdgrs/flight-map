@@ -136,6 +136,30 @@ class History(SightingsMixin, CoverageMixin, RhythmMixin, ReportsMixin):
                 " hour INTEGER, military INTEGER,"
                 " aircraft INTEGER,"
                 " PRIMARY KEY (hour, military))",
+                # One row per aircraft per local day (see daily.py).
+                # hours is a bitmask: bit h set = on the map in
+                # local clock hour h; flights is that day's
+                # callsigns, space-separated.
+                "CREATE TABLE IF NOT EXISTS day_aircraft ("
+                " day INTEGER, hex TEXT, first_ts INTEGER,"
+                " last_ts INTEGER, hours INTEGER, visits INTEGER,"
+                " flights TEXT DEFAULT '',"
+                " military INTEGER DEFAULT 0,"
+                " special INTEGER DEFAULT 0,"
+                " max_alt INTEGER, max_gs INTEGER, max_nm REAL,"
+                " PRIMARY KEY (day, hex)) WITHOUT ROWID",
+                "CREATE INDEX IF NOT EXISTS idx_day_hex"
+                " ON day_aircraft(hex, day)",
+                "CREATE INDEX IF NOT EXISTS idx_day_special"
+                " ON day_aircraft(day, hex) WHERE special=1",
+                "CREATE TABLE IF NOT EXISTS day_reports ("
+                " day INTEGER PRIMARY KEY, built_ts REAL, data TEXT)",
+                # Longest absence (a week or more) per aircraft.
+                "CREATE TABLE IF NOT EXISTS seen_gaps ("
+                " hex TEXT PRIMARY KEY, gap_s INTEGER,"
+                " returned_ts INTEGER)",
+                "CREATE INDEX IF NOT EXISTS idx_seen_first"
+                " ON seen_aircraft(first_ts)",
                 "CREATE INDEX IF NOT EXISTS idx_visitor_ts"
                 " ON visitor_log(ts)",
                 "CREATE INDEX IF NOT EXISTS idx_stats_ts"
