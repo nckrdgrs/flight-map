@@ -134,6 +134,9 @@ body.pages { height: auto; min-height: 100dvh; background: var(--ink);
 .choice > select { min-height: 40px; padding: 0 10px; font: inherit;
   background: var(--field); color: var(--text); color-scheme: dark;
   border: 1px solid var(--field-border); border-radius: 6px; }
+.page-filters { display: flex; flex-wrap: wrap; gap: 8px 16px;
+  margin: 0 0 16px; }
+.bars a[aria-current] { color: var(--white); font-weight: 600; }
 .chart-labels { display: grid; grid-auto-flow: column;
   grid-auto-columns: minmax(0, 1fr); font-size: 11px;
   color: var(--muted); text-align: center; }

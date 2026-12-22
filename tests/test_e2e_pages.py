@@ -55,8 +55,9 @@ def seed(path, today):
         ("c01234", "DH8D", "C-SEED", start - 90 * 86400)]
     for hex_id, typ, reg, first in fleet:
         hist._conn.execute(
-            "INSERT INTO seen_aircraft VALUES (?,?,?,?,'',?,?,?)",
-            (hex_id, first, end - 60, typ, reg, int(typ == "B52"),
+            "INSERT INTO seen_aircraft VALUES (?,?,?,?,?,?,?,?)",
+            (hex_id, first, end - 60, typ,
+             "SEED01" if typ == "B52" else "", reg, int(typ == "B52"),
              42 if hex_id == "400001" else 1))
         hist._conn.execute(
             "INSERT OR IGNORE INTO seen_types VALUES (?,?,?,1)",

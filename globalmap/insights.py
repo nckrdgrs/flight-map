@@ -9,12 +9,14 @@ from collections import Counter
 
 import airports
 import airspace
+import config
 import countries
 import dayreport
 import days
 import geo
 import historydb
 import icons
+import net
 import operators
 import planealert
 
@@ -23,6 +25,7 @@ RECORD_ROWS = 5
 GAP_ROWS = 10
 PASS_ROWS = 50
 VEHICLE_ROWS = 500
+SPECIAL_ROWS = 500
 AIRPORT_NM = 4          # a vehicle this close belongs to the airport
 AIRPORT_CELL = 0.05     # degrees: vehicles looked up together
 NEW_DAYS = 30
@@ -199,6 +202,36 @@ def receiver_history(days_back=90, now=None):
     return {"days": [found.get(day, {"day": day}) for day in window
                      if found and day >= min(found)],
             "records": _records(now)["furthest"]}
+
+
+def _special_rows(days_back):
+    today = days.day_key(time.time())
+    return [dayreport._row(
+        dict(row, special=True,
+             flights=[row["flight"]] if row["flight"] else []),
+        **{k: row[k] for k in ("days", "first_ts", "last_ts")})
+        for row in historydb.history.special_rows(
+            days.shift(today, 1 - days_back), today)]
+
+
+def special(days_back, category=None):
+    """What /api/special sends: the military and Plane-Alert aircraft
+    of the last days_back local days, today included. categories
+    counts them all, items only holds the wanted category."""
+    rows = net.cached("special-%d" % days_back, 60,
+                      lambda: _special_rows(days_back))
+    wanted = [r for r in rows if category in (None, r["category"])]
+    counts = Counter(r["category"] for r in rows)
+    items = []
+    for row in wanted[:SPECIAL_ROWS]:
+        entry = planealert.plane_alert_lookup(row["hex"]) or {}
+        items.append(dict(row, operator=entry.get("operator") or "",
+                          tags=entry.get("tags") or []))
+    # All of them: the page filters by category.
+    return {"categories": [{"key": k, "n": n} for k, n in sorted(
+                counts.items(), key=lambda kv: (-kv[1], kv[0]))],
+            "items": items, "total": len(wanted),
+            "plane_alert_enabled": config.PLANE_ALERT_ENABLE}
 
 
 def _vehicle_kind(category, t):

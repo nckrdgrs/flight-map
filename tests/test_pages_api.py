@@ -13,6 +13,7 @@ import app  # noqa: E402,F401
 import days  # noqa: E402
 import historydb  # noqa: E402
 import httpapi  # noqa: E402
+import planealert  # noqa: E402
 import recorder  # noqa: E402
 
 DAY = test_dayreport.DAY
@@ -22,7 +23,8 @@ ENDPOINTS = ["/api/report/live", "/api/report/2026-12-22",
              "/api/live-events", "/api/page-stats",
              "/api/collection",
              "/api/aircraft-profile/400001", "/api/aircraft-profile/no.hex",
-             "/api/vehicles", "/api/receiver-history"]
+             "/api/vehicles", "/api/receiver-history",
+             "/api/special", "/api/special?days=2"]
 
 
 class PagesApiTest(test_dayreport.ReportCase):
@@ -111,6 +113,37 @@ class PagesApiTest(test_dayreport.ReportCase):
     def test_receiver_history(self):
         self.assertEqual(self.get("/api/receiver-history"),
                          ({"days": [], "records": []}, 200))
+
+    def test_special(self):
+        today = days.day_key(time.time())
+        for day in (today, days.shift(today, -1), days.shift(today, -7)):
+            self.flew("ae0001", day=day, military=1, special=1)
+        self.seen("ae0001", "B52", reg="60-0001")
+        self.flew("ae0002", day=days.shift(today, -6), military=1, special=1)
+        self.flew("400001", day=today)
+        self.flew("400002", day=today, special=1)
+        self.sql("INSERT INTO ground_vehicles VALUES ('400002','C2',0,0,0)")
+        entry = {"category": "USAF", "operator": "Air Force", "tags": ["Big"]}
+        with mock.patch.object(planealert.plane_alert, "lookup",
+                               {"ae0001": entry}.get):
+            week, code = self.get("/api/special")
+            listed = self.get("/api/special?category=USAF")[0]
+            one = self.get("/api/special?days=1")[0]
+        self.assertEqual(code, 200)
+        self.assertEqual(week["categories"], [
+            {"key": "Military (not listed)", "n": 1}, {"key": "USAF", "n": 1}])
+        self.assertEqual([(r["hex"], r["days"]) for r in week["items"]],
+                         [("ae0001", 2), ("ae0002", 1)])
+        # The filter leaves the counts alone.
+        self.assertEqual(listed["categories"], week["categories"])
+        self.assertEqual((listed["total"], len(listed["items"])), (1, 1))
+        row = listed["items"][0]
+        self.assertEqual(
+            [row[k] for k in ("t", "r", "operator", "tags", "country")],
+            ["B52", "60-0001", "Air Force", ["Big"], "United States"])
+        self.assertLess(row["first_ts"], row["last_ts"])
+        self.assertEqual([r["hex"] for r in one["items"]], ["ae0001"])
+        self.assertEqual(self.get("/api/special?days=2")[1], 400)
 
 
 class RecorderStageTest(test_dayreport.ReportCase):

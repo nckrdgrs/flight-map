@@ -11,6 +11,15 @@ import insights
 import net
 
 
+def _one_of(qs, name, allowed):
+    """A query value out of allowed, the first of them by default;
+    a ValueError becomes a 400."""
+    value = qs.get(name, allowed[:1])[0]
+    if value not in allowed:
+        raise ValueError(name)
+    return value
+
+
 class PageRoutes:
     """Report-page routes, mixed into httpapi.core.Handler
     (handlers take (self, path, qs); see Handler.dispatch)."""
@@ -91,3 +100,11 @@ class PageRoutes:
             return
         self.send_json(net.cached("receiver-history", 300,
                                   insights.receiver_history))
+
+    def get_special(self, path, qs):
+        # GET /api/special?days=7|1|30&category=
+        if not self._history_ready():
+            return
+        self.send_json(insights.special(
+            int(_one_of(qs, "days", ("7", "1", "30"))),
+            qs.get("category", [""])[0] or None))

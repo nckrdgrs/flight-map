@@ -39,14 +39,15 @@ function table(columns, rows) {
     el("tbody", null, rows.map(row => el("tr", null,
       columns.map(c => el("td", null, c.cell(row)))))));
 }
-/* items: [{label, n, href}], largest first or not; bars share one
-   scale; href is optional. */
+/* items: [{label, n, href, current}], largest first or not; bars
+   share one scale; href and current (the chosen one) are optional. */
 function barList(items) {
   const max = Math.max(1, ...items.map(i => i.n));
   return el("ul", {class: "bars"}, items.map(i => {
     const bar = el("span");
     bar.style.width = 100 * i.n / max + "%";
-    return el("li", null, i.href ? el("a", {href: i.href, text: i.label})
+    return el("li", null, i.href ? el("a", {href: i.href, text: i.label,
+                                              "aria-current": i.current ? "true" : null})
       : el("span", {text: i.label}),
       el("span", {class: "bar-track", "aria-hidden": "true"}, bar),
       el("span", {text: fmtCount(i.n)}));
@@ -82,6 +83,29 @@ function choice(label, options, value, onChange) {
     el("select", {autocomplete: "off", on: {change: ev => onChange(ev.target.value, ev.target)}},
       options.map(([v, text]) =>
         el("option", {value: v, text, selected: v === value ? "" : null}))));
+}
+/* Filters kept in the address, so a filtered page can be linked.
+   filters: [{name, label, options}], the first option the default.
+   Returns {values: {name: value}, bar, href(changes)}. */
+function pageFilters(filters) {
+  const query = new URLSearchParams(location.search);
+  const href = changes => {
+    const next = new URLSearchParams(query);
+    for (const [name, value] of Object.entries(changes))
+      if (value) next.set(name, value); else next.delete(name);
+    return location.pathname + (next.size ? "?" + next : "");
+  };
+  const values = {};
+  const bar = el("div", {class: "page-filters"}, filters.map(({name, label, options}) => {
+    const asked = query.get(name);
+    const value = options.some(([v]) => v === asked) ? asked : options[0][0];
+    values[name] = value;
+    return choice(label, options, value, (chosen, select) => {
+      select.value = value;     // what "back" shows again
+      location.assign(href({[name]: chosen}));
+    });
+  }));
+  return {values, bar, href};
 }
 function aircraftName(row) { return row.flight || row.r || row.hex; }
 function aircraftUrl(row) { return "/aircraft/" + encodeURIComponent(row.hex); }
@@ -145,6 +169,7 @@ function photoCard(row, caption) {
 
 Object.assign(globalThis, {
   el, note, section, tiles, table, barList, keyBars, fmtCount, fmtWhen, fmtDay,
-  fmtDate, fmtDayTime, fmtFeet, choice, aircraftUrl, aircraftLink, photoCard,
+  fmtDate, fmtDayTime, fmtFeet, choice, pageFilters, aircraftUrl,
+  aircraftLink, photoCard,
 });
 })();

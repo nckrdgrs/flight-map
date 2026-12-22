@@ -34,6 +34,8 @@ const PAGES = [
   {path: "/receiver", nav: "Receiver", expect: [
     "Record range423.4 nm", "SEED01B52423.4", "Highest: 540 messages/s",
     "Local receiver", "Dead sectors"]},
+  {path: "/military", nav: "Military", expect: [
+    "Plane-Alert is off (PLANE_ALERT_ENABLE)", "All categories (1)", "SEED01B52N-SEED"]},
   {path: "/vehicles", nav: "Vehicles", expect: [
     "Vehicles seen1", "Service vehicles1", "FOLLOWME", "999"]},
   {path: "/aircraft/400099", nav: "", expect: ["V-SEED", "This is a ground vehicle"]},
@@ -190,6 +192,23 @@ function expect(cond, msg) { if (!cond) throw new Error(msg); }
     await shows(["READSB_LAT in .env"]);
     expect(asked.join() === "30,7,90", "asked for " + asked);
     await page.unroute("**/api/coverage?*");
+  });
+
+  await check("the military page filters by category and period", async () => {
+    await page.goto(BASE + "/military");
+    await page.click('.bars a:text-is("Military (not listed)")');
+    await page.waitForURL("**/military?category=*");
+    await shows(["Military (not listed) (1)", "SEED01"]);
+    await page.getByLabel("Period").selectOption("30");
+    await page.waitForURL(url => url.search.includes("days=30") &&
+                                 url.search.includes("category="));
+    await shows(["SEED01"]);
+    expect(await page.getByLabel("Period").inputValue() === "30", "period not kept");
+    await page.click("text=Show all categories");
+    await page.waitForURL("**/military?days=30");
+    await shows(["All categories (1)"]);
+    await page.goto(BASE + "/military?category=nope");
+    await shows(["No aircraft of this category in this period."]);
   });
 
   await check("a profile draws past tracks", async () => {

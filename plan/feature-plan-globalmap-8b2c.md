@@ -528,7 +528,7 @@ From here on, "the test command" also has `--deselect tests/test_e2e_pages.py::E
   - Depends on: 5.1
   - Verify: an `insights` test for the per-day grouping; `/receiver` in `pages.js` with the seeded record range
 
-- [ ] **6.2** Military / special
+- [x] **6.2** Military / special
   - Details:
     - `DailyMixin.special_rows(first_day, last_day, limit=5000)`: `day_aircraft WHERE special=1 AND day BETWEEN ? AND ? GROUP BY hex` with days seen, first and last time, `MAX(military)`, joined with `seen_aircraft`, newest first.
     - `insights.special(days, category=None)`, `GET /api/special?days=1|7|30&category=`; other `days` values: 400. Returns `categories` (counts before filtering), `items` (at most 500, row shape from 3.3 plus `days`, `first_ts`, `last_ts`, Plane-Alert `operator` and `tags`), `total`, and `plane_alert_enabled`.

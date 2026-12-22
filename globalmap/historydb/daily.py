@@ -190,6 +190,25 @@ class DailyMixin:
                     " LEFT JOIN seen_aircraft s ON s.hex=d.hex"
                     " WHERE d.day=? AND d." + NOT_GROUND, (day,))]
 
+    def special_rows(self, first_day, last_day):
+        """Military and Plane-Alert aircraft of the days first_day
+        to last_day (inclusive), one row each, last seen first."""
+        if not self.enabled:
+            return []
+        return [{"hex": r[0], "days": r[1], "first_ts": r[2],
+                 "last_ts": r[3], "military": bool(r[4]),
+                 "t": r[5] or "", "r": r[6] or "",
+                 "flight": (r[7] or "").strip()}
+                for r in self._reader().execute(
+                    "SELECT d.hex,COUNT(*),MIN(d.first_ts),"
+                    "MAX(d.last_ts),MAX(d.military),s.type,s.reg,s.flight"
+                    " FROM day_aircraft d"
+                    " LEFT JOIN seen_aircraft s ON s.hex=d.hex"
+                    " WHERE d.special=1 AND d.day BETWEEN ? AND ?"
+                    " AND d." + NOT_GROUND + " GROUP BY d.hex"
+                    " ORDER BY MAX(d.last_ts) DESC,d.hex",
+                    (first_day, last_day))]
+
     def day_hours(self, day):
         """Aircraft on the map in each local clock hour, 24 counts."""
         if not self.enabled:
