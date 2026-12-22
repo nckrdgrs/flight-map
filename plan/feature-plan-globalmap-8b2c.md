@@ -696,3 +696,13 @@ Independently reviewed on 2026-12-22 by a read-only subagent: 1 blocker, 8 gaps,
   - A stored report of the last 7 days that still counts such a hex is rebuilt, at most once an hour.
   - A vehicle recorded earlier without a type stays counted until it is seen again with its category.
   - `rhythm_hours` still counts vehicles, so the heatmap of 7.1 would include them: exclude them there when Phase 7 is done.
+- 2026-12-22: Phase 6 done. Corrections, none of which changes a table or a planned interface:
+  - 6.1: "Record range" is the larger of the furthest list and the daily ranges, both capped at 450 nm. `max_range_record_nm` in `/api/receiver-stats` has no cap, so one bad decode would set it.
+  - 6.1: `range_by_day` keeps to days with samples; `insights.receiver_history` fills the days between with a date only, which the line charts draw as a gap. Sources that are off are named in one line below the feed table.
+  - 6.2: `special_rows` has no `limit`: with 5,000 rows the category counts of 30 days would be too low. Measured with 73,000 special aircraft in 30 days: 0.7 s, cached 60 s.
+  - 6.2, 6.3, 6.4: filters are kept in the address (`pageFilters` in `ui.js`), so a filtered page can be linked and "back" works. Defaults are 7 days, and 30 for emergencies. In 6.2 the days are local days, in 6.3 and 6.4 periods of 24 hours back from now.
+  - 6.3: "Busiest hour" uses the browser's time zone, like all clock times on the pages.
+  - 6.4: the list and `/api/overhead` have `items` and `truncated`; one event has `track` as stored, `[ts, lat, lon, alt, gs]`.
+  - For later pages: `ui.js` now shares `fmtDayTime`, `fmtFeet`, `choice` and `pageFilters`; `charts.js` has `lineChart` and `polarChart`.
+  - Browser test: the seeded record range is now 423.4 nm, because the live feed reaches 252 nm.
+  - Phase check: both browser tests and the test command pass; lint has no errors.
