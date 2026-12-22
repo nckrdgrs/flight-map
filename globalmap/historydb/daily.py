@@ -9,6 +9,7 @@ import days
 import feeds
 import geo
 import planealert
+from .ground import NOT_GROUND
 
 # Caps: readings above these are bad decodes.
 MAX_ALT_FT = 100000
@@ -16,6 +17,7 @@ MAX_GS_KT = 2000
 MAX_RANGE_NM = 450
 FLUSH_S = 60     # buffer written this often
 PAIR_S = 300     # two readings this close confirm each other
+REBUILD_S = 3600   # a stored report is rebuilt at most this often
 GAP_S = 180      # samples further apart: the recorder was down
 
 
@@ -169,7 +171,8 @@ class DailyMixin:
     # ---- readers ----
     def day_rows(self, day):
         """Every aircraft of a day, with type, registration and
-        first-ever time from the seen_aircraft ledger."""
+        first-ever time from the seen_aircraft ledger. Ground
+        vehicles are left out, here and in the readers below."""
         if not self.enabled:
             return []
         return [{"hex": r[0], "first_ts": r[1], "last_ts": r[2],
@@ -185,7 +188,7 @@ class DailyMixin:
                     "d.max_nm,s.type,s.reg,s.first_ts"
                     " FROM day_aircraft d"
                     " LEFT JOIN seen_aircraft s ON s.hex=d.hex"
-                    " WHERE d.day=?", (day,))]
+                    " WHERE d.day=? AND d." + NOT_GROUND, (day,))]
 
     def day_hours(self, day):
         """Aircraft on the map in each local clock hour, 24 counts."""
@@ -194,7 +197,8 @@ class DailyMixin:
         row = self._reader().execute(
             "SELECT " + ",".join("SUM((hours>>%d)&1)" % h
                                  for h in range(24))
-            + " FROM day_aircraft WHERE day=?", (day,)).fetchone()
+            + " FROM day_aircraft WHERE day=? AND " + NOT_GROUND,
+            (day,)).fetchone()
         return [n or 0 for n in row]
 
     def aircraft_days(self, hex_id, limit=400):
@@ -246,14 +250,22 @@ class DailyMixin:
             "SELECT data FROM day_reports WHERE day BETWEEN ? AND ?"
             " ORDER BY day", (first, last))]
 
-    def report_due(self, day):
-        """True when a day was recorded but has no stored report."""
+    def report_due(self, day, now=None):
+        """True when a day was recorded but has no stored report, or
+        one that still counts aircraft found to be ground vehicles
+        since (checked again after REBUILD_S)."""
         if not self.enabled:
             return False
+        now = time.time() if now is None else now
         return bool(self._reader().execute(
-            "SELECT EXISTS(SELECT 1 FROM day_aircraft WHERE day=?)"
-            " AND NOT EXISTS(SELECT 1 FROM day_reports WHERE day=?)",
-            (day, day)).fetchone()[0])
+            "SELECT EXISTS(SELECT 1 FROM day_aircraft WHERE day=? AND "
+            + NOT_GROUND + ") AND NOT EXISTS("
+            "SELECT 1 FROM day_reports r WHERE r.day=? AND NOT ("
+            " r.built_ts<? AND EXISTS("
+            "  SELECT 1 FROM ground_vehicles g CROSS JOIN day_aircraft d"
+            "  ON d.day=r.day AND d.hex=g.hex"
+            "  WHERE g.marked_ts>r.built_ts)))",
+            (day, day, now - REBUILD_S)).fetchone()[0])
 
     def report_hours(self, day, limit=60):
         """[(day, hours)] of the latest reports before day, newest
@@ -288,7 +300,8 @@ class DailyMixin:
             return {}
         return dict(self._reader().execute(
             "SELECT type,COUNT(*) FROM seen_aircraft"
-            " WHERE type<>'' GROUP BY type").fetchall())
+            " WHERE type<>'' AND " + NOT_GROUND
+            + " GROUP BY type").fetchall())
 
     def uptime(self, start, end):
         """Percent of start..end the recorder ran, and each source
@@ -315,13 +328,14 @@ class DailyMixin:
 
     # ---- all-time numbers (see insights.py) ----
     def ledger(self):
-        """Iterate over every aircraft ever seen: (hex, first_ts,
+        """Iterate over every aircraft ever seen (ground vehicles
+        left out, as in all of these but ledger_row): (hex, first_ts,
         last_ts, type, flight, reg, military, sightings)."""
         if not self.enabled:
             return iter(())
         return iter(self._reader().execute(
             "SELECT hex,first_ts,last_ts,type,flight,reg,military,"
-            "sightings FROM seen_aircraft"))
+            "sightings FROM seen_aircraft WHERE " + NOT_GROUND))
 
     def ledger_row(self, hex_id):
         """One aircraft's ledger() row, or None."""
@@ -338,7 +352,8 @@ class DailyMixin:
             return {}
         return {r[0]: r[1:] for r in self._reader().execute(
             "SELECT type,COUNT(*),SUM(sightings),MIN(first_ts)"
-            " FROM seen_aircraft WHERE type<>'' GROUP BY type")}
+            " FROM seen_aircraft WHERE type<>'' AND " + NOT_GROUND
+            + " GROUP BY type")}
 
     def new_per_day(self, since):
         """{"YYYY-MM-DD": aircraft first seen on that local day}."""
@@ -347,7 +362,8 @@ class DailyMixin:
         return dict(self._reader().execute(
             "SELECT strftime('%Y-%m-%d',first_ts,'unixepoch',"
             "'localtime'),COUNT(*) FROM seen_aircraft"
-            " WHERE first_ts>=? GROUP BY 1", (since,)).fetchall())
+            " WHERE first_ts>=? AND " + NOT_GROUND
+            + " GROUP BY 1", (since,)).fetchall())
 
     def longest_gaps(self, limit=10):
         """The longest absences, one per aircraft: ledger() rows
@@ -358,7 +374,8 @@ class DailyMixin:
             "SELECT s.hex,s.first_ts,s.last_ts,s.type,s.flight,s.reg,"
             "s.military,s.sightings,g.gap_s,g.returned_ts"
             " FROM seen_gaps g JOIN seen_aircraft s ON s.hex=g.hex"
-            " ORDER BY g.gap_s DESC,g.hex LIMIT ?",
+            " WHERE g." + NOT_GROUND
+            + " ORDER BY g.gap_s DESC,g.hex LIMIT ?",
             (int(limit),)).fetchall()
 
     def report_records(self):

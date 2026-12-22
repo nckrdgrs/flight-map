@@ -78,3 +78,9 @@ class PageRoutes:
             self.send_json({"error": "never seen"}, 404)
         else:
             self.send_json(data)
+
+    def get_vehicles(self, path, qs):
+        # GET /api/vehicles
+        if not self._history_ready():
+            return
+        self.send_json(net.cached("vehicles", 60, insights.vehicles))

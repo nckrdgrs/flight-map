@@ -7,6 +7,7 @@ from collections import Counter
 
 import airspace
 import alerts
+import classify
 import countries
 import days
 import historydb
@@ -57,11 +58,14 @@ def geofence_events(start, end):
     if store is None or not store.status().get("schema_ready"):
         return None
     out = []
+    vehicles = historydb.history.ground_hexes()
     for kind in ("geofence_entry", "geofence_exit"):
         rows = store.query_events(start, end, kind=kind, limit=1000)
         if store.status().get("last_error"):
             return None
         for ev in rows:
+            if ev.get("hex") in vehicles:
+                continue
             details = ev.get("details")
             details = details if isinstance(details, dict) else {}
             out.append({"ts": ev["ts"], "kind": kind,
@@ -82,7 +86,8 @@ def _new_types(rows, start, end):
     """[(type, first_ts, the day's first aircraft of it or None)]."""
     new = {t: s["first_ts"]
            for t, s in historydb.history.type_sightings().items()
-           if start <= s["first_ts"] < end}
+           if start <= s["first_ts"] < end
+           and t not in classify.GROUND_TYPECODES}
     first = {}
     for r in rows:
         if r["t"] in new and (r["t"] not in first or
@@ -215,7 +220,8 @@ def build(day, now=None):
 
 
 def finalise_due(now=None):
-    """Build and store the oldest missing report of the last week.
+    """Build and store the oldest report of the last week that is
+    missing or counts ground vehicles.
     One per call; returns its day, or None when nothing is due."""
     now = time.time() if now is None else now
     today = days.day_key(now)
@@ -223,8 +229,15 @@ def finalise_due(now=None):
         return None
     for back in range(CATCH_UP_DAYS, 0, -1):
         day = days.shift(today, -back)
-        if historydb.history.report_due(day):
-            historydb.history.save_report(day, build(day, now), now)
+        if historydb.history.report_due(day, now):
+            report = build(day, now)
+            old = historydb.history.load_report(day)
+            if old and report["geofences"] is None:
+                # Postgres is off or down now: keep what was stored.
+                report["geofences"] = old["geofences"]
+                report["totals"]["geofence_events"] = \
+                    old["totals"]["geofence_events"]
+            historydb.history.save_report(day, report, now)
             return day
     return None
 
@@ -334,9 +347,11 @@ def live_events(now=None, limit=60):
             ev["name"] or "a geofence"))
     with airspace.lock:
         recent = list(alerts.recent_alerts)
+    vehicles = hist.ground_hexes()
     for ev in recent:
         # The other three come from their own tables above.
-        if ev["ts"] >= since and alerts.alert_rule_category(ev["rule"]) \
+        if ev["ts"] >= since and ev.get("hex") not in vehicles \
+                and alerts.alert_rule_category(ev["rule"]) \
                 not in ("emergency", "geofence", "visitor"):
             add(ev["ts"], ev["rule"], ev, ev["message"])
     out.sort(key=lambda ev: -ev["ts"])
