@@ -672,3 +672,12 @@ Independently reviewed on 2026-12-22 by a read-only subagent: 1 blocker, 8 gaps,
   - 3.4: `pace` looks for the same weekday in the latest 60 stored reports.
   - A stored report is about 75 KB on synthetic data at 60,000 aircraft, not 40 KB: about 27 MB a year.
   - Phase check, 90 s with 12,000 synthetic aircraft: `/api/report/live` has 12,000 aircraft and `complete` false in 0.2 s, 2020-01-01 is 404. Building and storing a day of 60,000 aircraft takes about 0.6 s, once a night in the recorder.
+- 2026-12-22: Phase 4 done. Corrections, none of which changes an interface or a table:
+  - 4.3: tiles say "vs day before", not "vs yesterday", because the page also shows older days. The average names its real length ("vs 3-day avg") and is left out when it covers one day.
+  - 4.3: a dated page for a day that is not over compares with nothing, like Live, and says so.
+  - 4.3: a day without data keeps the date controls; a failed refresh of Live keeps the page and adds "Could not refresh: ..." above it.
+  - 4.3: "yesterday" for `/report` and all clock times on the pages use the browser's time zone, while days and the hour chart use the station's `TZ`. The two agree when `TZ` is set to where the reader is.
+  - 4.3: `barList` has no `href` yet, as nothing uses it; add it in the step that first needs it. New page classes must not reuse a name from `style.css`, which these pages also load (`.chart` did).
+  - Aircraft links lead to `/aircraft/<hex>`, which says "Page not found" until 5.3 adds that page.
+  - 4.5: the test waits on `/api/report-days`, not `/api/report/live`: asked before the first ledger write, the latter caches "no data" for 60 s.
+  - Phase check: done by the browser test (map link to yesterday, Live redraws after 30 s, both widths, history off).
