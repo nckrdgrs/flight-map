@@ -5,8 +5,8 @@
    nearestShown, onlyClassState, onlyPaCategoryState, passes, playback,
    pushNearest, rareHexes:writable, rareLoadedAt:writable, receiver,
    refreshIcons, refreshMarkerLayout, renderPlayback, saveState,
-   savedWatchlistFilter:writable, scheduleMarkerLayout, updateNearest,
-   updatePlaneAlertList */
+   savedWatchlistFilter:writable, scheduleMarkerLayout,
+   showAircraftStatus, updateNearest, updatePlaneAlertList */
 /* exported classOff, paOff, onlyFlags, paCategories */
 
 let classOff = new Set();       // hidden primary/flag classes
@@ -260,7 +260,7 @@ async function refreshMarkerSets(force) {
 /* One pass over the aircraft: pass/fail, class counts, the shown
    count, the nearest rows (only while that list is shown) and the
    Plane-Alert rows. The lists used to loop over every aircraft
-   again each, four extra passes per poll. */
+   again each, four extra passes per poll. Returns the shown count. */
 function applyFilters() {
   const f = filterSpec(), counts = {}, near = [], paRows = [];
   const wantNear = nearestShown();
@@ -283,6 +283,8 @@ function applyFilters() {
   updatePlaneAlertList(paRows);
   updateClassCounts(counts);
   updateFilterBadge(shown);
+  showAircraftStatus(shown);
+  return shown;
 }
 /* Checkboxes and selects: "change" only (a checkbox also fires
    "input", which ran the full pass twice per click). Text and

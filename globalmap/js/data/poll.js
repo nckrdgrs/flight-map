@@ -20,6 +20,17 @@ function bboxParam() {
    playback runs; showing the tab or leaving playback restarts it. */
 const AIRCRAFT_POLL_MS = 5000;
 let aircraftSeq = 0, aircraftCtl = null, aircraftTimer = null;
+/* The status line under "Flight map". applyFilters calls it too, so
+   it follows a filter change at once; lastPoll is null while there is
+   no good poll to describe (loading, error, mid-update). */
+let lastPoll = null;
+function showAircraftStatus(shown) {
+  if (!lastPoll || playback.active) return;
+  const hidden = entries.size - shown;
+  setStatus((hidden ? shown + " shown, " + hidden + " hidden by filters"
+    : lastPoll.returned + "/" + lastPoll.total + " aircraft in view") +
+    (lastPoll.src ? " · " + lastPoll.src : ""));
+}
 async function refreshAircraft() {
   clearTimeout(aircraftTimer); aircraftTimer = null;
   if (aircraftCtl) { aircraftCtl.abort(); aircraftCtl = null; }
@@ -62,7 +73,8 @@ async function refreshAircraft() {
     for (const hex of entries.keys()) {
       if (!seen.has(hex)) entries.delete(hex);
     }
-    applyFilters();
+    lastPoll = null;
+    const shown = applyFilters();
     if (pendingSelectedHex && Date.now() > pendingSelectedUntil)
       pendingSelectedHex = null;   // expired: don't pop open hours later
     if (pendingSelectedHex && entries.has(pendingSelectedHex)) {
@@ -73,12 +85,14 @@ async function refreshAircraft() {
     drawPrediction();
     const src = Object.entries(data.sources || {})
       .map(([k, v]) => k + ": " + (v.ok ? v.count : "ERR " + (v.error || "?"))).join(" · ");
-    setStatus(data.returned + "/" + data.total + " aircraft in view" +
-              (src ? " · " + src : ""));
+    lastPoll = {returned: data.returned, total: data.total, src: src};
+    showAircraftStatus(shown);
     if (followHex) syncFollowUI();
   } catch (err) {
-    if (seq === aircraftSeq)
+    if (seq === aircraftSeq) {
+      lastPoll = null;
       setStatus("merger unreachable: " + err.message);
+    }
   } finally {
     if (seq === aircraftSeq) {
       aircraftCtl = null;
@@ -94,6 +108,6 @@ function setupAircraftPoll() {
 }
 
 Object.assign(globalThis, {
-  bboxParam, refreshAircraft, setupAircraftPoll,
+  bboxParam, refreshAircraft, setupAircraftPoll, showAircraftStatus,
 });
 })();

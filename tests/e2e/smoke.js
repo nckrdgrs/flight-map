@@ -131,6 +131,26 @@ function expect(cond, msg) { if (!cond) throw new Error(msg); }
     } finally { await ctx.close(); }
   });
 
+  await check("status line says when filters hide aircraft", async () => {
+    const status = () => page.evaluate(() => $("statusText").textContent);
+    const until = (re, what) => page.waitForFunction(
+      s => new RegExp(s).test(document.getElementById("statusText").textContent),
+      re, {timeout: 8000}).catch(async () => {
+      throw new Error(what + ": " + await status()); });
+    const type = v => page.evaluate(text => {
+      $("fHex").value = text; $("fHex").dispatchEvent(new Event("input"));
+    }, v);
+    await until("^\\d+/\\d+ aircraft in view", "unfiltered");
+    await type("e6e6e6");
+    await until("^0 shown, [1-9]\\d* hidden by filters", "no match");
+    // Still so after the next poll has redrawn the line.
+    await page.waitForResponse(r => r.url().includes("/api/aircraft?"));
+    await settle(500);
+    expect(/^0 shown, [1-9]/.test(await status()), "after a poll: " + await status());
+    await type("");
+    await until("^\\d+/\\d+ aircraft in view", "filter removed");
+  });
+
   await check("clicking an aircraft opens its detail panel", async () => {
     const t = await pickAircraft();
     expect(t, "no isolated aircraft to click");
