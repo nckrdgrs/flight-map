@@ -112,6 +112,25 @@ function expect(cond, msg) { if (!cond) throw new Error(msg); }
     return s.drawn + " drawn";
   });
 
+  await check("icons leave connections free for the aircraft poll", async () => {
+    // Every icon hangs: the poll must still get through.
+    const ctx = await browser.newContext(), p = await ctx.newPage();
+    let open = 0, most = 0;
+    try {
+      await p.route("**/*", route => {
+        const url = route.request().url();
+        if (!url.startsWith(BASE)) return route.abort();
+        if (!url.startsWith(BASE + "/icons/")) return route.continue();
+        most = Math.max(most, ++open);   // never answered
+      });
+      await p.goto(BASE + "/");
+      await p.waitForFunction(() => typeof entries !== "undefined" && entries.size > 0,
+                              null, {timeout: 15000});
+      await p.waitForTimeout(500);
+      expect(most > 0 && most <= 3, most + " icons requested at once");
+    } finally { await ctx.close(); }
+  });
+
   await check("clicking an aircraft opens its detail panel", async () => {
     const t = await pickAircraft();
     expect(t, "no isolated aircraft to click");

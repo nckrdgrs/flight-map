@@ -59,6 +59,10 @@ class Handler(StaticRoutes,
     # keep-alive connection releases its thread after 2 minutes.
     protocol_version = "HTTP/1.1"
     timeout = 120
+    # Headers and body are two writes: with Nagle's algorithm the body
+    # waited for the client's delayed ACK, ~40 ms per response on a
+    # reused connection (the map loads ~360 icons on a cold cache).
+    disable_nagle_algorithm = True
 
     def log_message(self, fmt, *args):
         # Reads at DEBUG (the map polls several endpoints a second);

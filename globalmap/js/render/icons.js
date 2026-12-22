@@ -75,16 +75,34 @@ function scheduleIconRefresh() {
     if (playback.active) renderPlayback();
   }, 150);
 }
+/* At most ICON_JOBS icons load at once. The browser opens 6
+   connections to a server; asking for the whole pack in one go took
+   them all, and the aircraft poll waited behind ~360 icons until it
+   timed out. Until its icon arrives an aircraft uses the fallback. */
+const ICON_JOBS = 3;
+const iconQueue = [];
+let iconsLoading = 0;
 function ensureIcon(name) {
   if (iconSvgCache.has(name) || iconPending.has(name)) return;
   iconPending.add(name);
+  iconQueue.push(name);
+  loadNextIcon();
+}
+function loadNextIcon() {
+  if (iconsLoading >= ICON_JOBS || !iconQueue.length) return;
+  const name = iconQueue.shift();
+  iconsLoading++;
   api("GET", "/icons/" + encodeURIComponent(name) + ".svg", undefined, {text: true})
     .then(text => {
       iconSvgCache.set(name, sanitizeSvg(text));
       scheduleIconRefresh();
     })
     .catch(() => { iconSvgCache.set(name, null); })
-    .finally(() => iconPending.delete(name));
+    .finally(() => {
+      iconPending.delete(name);
+      iconsLoading--;
+      loadNextIcon();
+    });
 }
 const LEGEND_LABELS = {
   widebody: "Widebody jet (747, 777, A350, A380…)",
