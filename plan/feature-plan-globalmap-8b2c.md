@@ -3,7 +3,7 @@
 - **Tag:** globalmap-8b2c
 - **Date:** 2026-12-22
 - **Based on:** claude/sweet-bell-54p43q @ beb8ff4 (same commit as main, clean)
-- **Status:** In progress
+- **Status:** Complete
 - **Base branch:** main
 - **Run with:** `/feature-apply globalmap-8b2c phase <n>`, one phase per session
 
@@ -13,13 +13,13 @@
 Add twelve pages beside the map, served by the same globalmap container, for the person who runs the station: Daily report, Live report, Stats, Patterns, Aircraft profile, Collection, Receiver, Military / special, Overhead log, Emergencies, Airports and Year in review. The recorder collects the data they need; the browser opens them from a button on the map or by URL.
 
 **Done when:**
-- [ ] `/report/<YYYY-MM-DD>` shows a local calendar day with a date picker: totals against the day before and the 7-day average, first-ever airframes and types with photos, military, Plane-Alert, emergencies, geofence events, busiest hour, max range, feed uptime and an aircraft of the day.
-- [ ] `/report/live` shows the same layout for today, refreshes itself, states the pace against a normal day, and has an event ticker.
-- [ ] `/stats` shows top airframes, types, operators and countries; furthest, highest, fastest, most-seen and longest-gap records; rarest types; new airframes per day.
-- [ ] `/patterns` shows an hour × weekday heatmap, regulars with the ones that did not show up, and anomalies (volume, off-corridor, orbits, GPS degradation).
-- [ ] `/aircraft/<hex>` shows photo, every recorded day, usual hours, callsigns and past tracks on a map.
-- [ ] `/collection`, `/receiver`, `/military`, `/overhead`, `/emergencies` (with track replay), `/airports` (arrivals, departures, go-arounds) and `/year/<yyyy>` work as described in their steps.
-- [ ] Every page has a clear empty state when there is no data, history is off, or an optional layer (Postgres, airports, Plane-Alert) is off.
+- [x] `/report/<YYYY-MM-DD>` shows a local calendar day with a date picker: totals against the day before and the 7-day average, first-ever airframes and types with photos, military, Plane-Alert, emergencies, geofence events, busiest hour, max range, feed uptime and an aircraft of the day.
+- [x] `/report/live` shows the same layout for today, refreshes itself, states the pace against a normal day, and has an event ticker.
+- [x] `/stats` shows top airframes, types, operators and countries; furthest, highest, fastest, most-seen and longest-gap records; rarest types; new airframes per day.
+- [x] `/patterns` shows an hour × weekday heatmap, regulars with the ones that did not show up, and anomalies (volume, off-corridor, orbits, GPS degradation).
+- [x] `/aircraft/<hex>` shows photo, every recorded day, usual hours, callsigns and past tracks on a map.
+- [x] `/collection`, `/receiver`, `/military`, `/overhead`, `/emergencies` (with track replay), `/airports` (arrivals, departures, go-arounds) and `/year/<yyyy>` work as described in their steps.
+- [x] Every page has a clear empty state when there is no data, history is off, or an optional layer (Postgres, airports, Plane-Alert) is off.
 
 **Out of scope:**
 - Back-filling days before Phase 1 is deployed (see Decisions).
@@ -729,3 +729,13 @@ Independently reviewed on 2026-12-22 by a read-only subagent: 1 blocker, 8 gaps,
   - Measured: 24 ms per recorder pass with 12,000 aircraft, 1,500 of them nearby, and 900 airports.
   - Checked: both browser tests and the test command pass; lint has no errors. A live run with two synthetic aircraft logged one go-around and one departure.
   - Phase check (needs manual check): after a day with reception of a nearby airport, compare five arrivals on `/airports` with a public arrivals board and note the result here.
+- 2026-12-22: Phase 9 done; the plan is complete. Corrections, none of which changes a table:
+  - 9.1: the function is `insights.year(yyyy)`: it needs no `now`, because only stored reports are read and the running day never has one. They are read a month at a time, to save memory.
+  - 9.1: the quietest day is taken from days with the recorder running at least 90% of the time, if there are any. Otherwise the day of an outage or of the installation would always be shown.
+  - 9.1: "Unknown" can be in the list of countries, as on the other pages. Ground vehicles found after a report was stored are left out of records and photo cards, but not of that day's totals.
+  - 9.1: the answer also has `first_year`, which ends the "Previous" links. A year without data keeps both links.
+  - 9.1: the answer is cached for an hour, as planned, also when a year has no data. The first day of a new installation or year can therefore appear up to an hour late.
+  - 9.2: the module list in `docs/development.md` was already complete from the earlier phases.
+  - Measured: a year of 365 reports of 102 KB takes 0.7 s and 38 MB. The aircraft count takes 0.14 s for 1.5 million rows through `idx_day_hex` (0.49 s through the primary key), so about 2 s for a full year.
+  - Checked: both browser tests and the test command pass; lint has no errors. A run with an empty database and Postgres, airports, Plane-Alert and the antenna position off showed an empty state on every page at both widths. The browser logs the API's planned 404 answers ("no data recorded") in its console; there are no script errors.
+  - Still to be checked by hand on the server: the time zone (Phase 1) and five arrivals (Phase 8).
