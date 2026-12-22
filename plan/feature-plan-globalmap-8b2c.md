@@ -466,7 +466,7 @@ The first two pages open from the map.
   - Depends on: 3.4, 4.2
   - Verify: lint -> no errors; the command in 4.2 -> passes; with the app running against a feed, `/report/live` shows an aircraft count that matches `totals.aircraft` in `/api/report/live`
 
-- [ ] **4.4** Link from the map
+- [x] **4.4** Link from the map
   - Details:
     - `index.html`: in `#menuRail` after `railFilters`: `<a id="railPages" href="/report" title="Reports and stats" aria-label="Reports and stats">▤</a>`.
     - `tests/test_pages_frontend.py`: the `railPages` check named in 4.2.

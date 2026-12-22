@@ -54,6 +54,10 @@ class ShellTest(unittest.TestCase):
         self.assertIn(" pages.html ", copied)
         self.assertIn(" pages.css ", copied)
 
+    def test_map_links_to_the_pages(self):
+        rail = INDEX.split('id="menuRail"')[1].split("</nav>")[0]
+        self.assertIn('id="railPages" href="/report"', rail)
+
     def test_leaflet_hashes_match_the_map(self):
         tag = r'(?:href|src)="/?(leaflet/[^"]+)"\s+integrity="([^"]+)"'
         self.assertEqual(len(re.findall(tag, PAGES)), 2)
