@@ -24,6 +24,7 @@
     - Run `npx eslint globalmap/js` per `eslint.config.mjs`.
     - Manual check: drag a right-panel section on desktop. It returns to full opacity on release, and the order survives a reload with no other click in between. In a phone-sized window (≤ 700px, touch emulation), dragging a handle still reorders the section.
   - **Effort:** S
+  - **Result:** done (needs manual check). Smoke test passes; with the old `settings.js` the new assertion fails ("section still dragging after drop"). Unit tests: 573 passed, 3 skipped. Touch drag under Pixel 7 emulation reorders, clears the dimming and saves. ESLint not run locally (needs the `globals` package installed); CI runs it. Pending: the user's real-browser drag on desktop (full opacity on release; order survives a reload with no other click).
 
 ## Confirm first
 - [ ] **Q1** (may add a phase 2): The wheel stall in desktop Chrome, `scrollTop` stuck at 492 while the maximum is 1698 with Receiver open. The wheel reaches the panel and is not cancelled, and the page has no wheel or scroll handlers. It cannot be reproduced in headless Chromium. The user needs to report, at the stuck point:
