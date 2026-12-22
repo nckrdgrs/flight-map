@@ -24,6 +24,9 @@ class PageScriptsTest(unittest.TestCase):
             self.assertNotRegex(src, r"(?<![\w.])fetch\(", rel)
             self.assertNotIn("innerHTML", src, rel)
 
+    def test_router_is_last(self):
+        self.assertEqual(TAGS[-1], "js/pages/router.js")
+
     def test_only_the_router_runs_at_load(self):
         for rel, src in SCRIPTS.items():
             if rel == "js/pages/router.js":

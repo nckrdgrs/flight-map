@@ -1,0 +1,127 @@
+"use strict";
+/* global getJSON, safeUrl */
+
+(() => {
+/* ---------- building blocks of the report pages ----------
+   Everything is built with el(), which only ever sets textContent:
+   callsigns, names and notes come from outside sources. */
+function el(tag, props, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props || {})) {
+    if (value == null) continue;
+    if (key === "class") node.className = value;
+    else if (key === "text") node.textContent = value;
+    else if (key === "href") node.href = safeUrl(value);
+    else if (key === "on")
+      for (const [ev, fn] of Object.entries(value)) node.addEventListener(ev, fn);
+    else node.setAttribute(key, value);
+  }
+  node.append(...children.flat().filter(c => c != null));
+  return node;
+}
+function note(text) { return el("p", {class: "page-note", text}); }
+function section(title, ...children) {
+  return el("section", null, el("h2", {text: title}), ...children);
+}
+/* items: [{label, value, sub}] */
+function tiles(items) {
+  return el("div", {class: "tiles"}, items.map(t =>
+    el("div", {class: "tile"},
+      el("span", {class: "muted", text: t.label}),
+      el("span", {class: "tile-value", text: t.value}),
+      t.sub ? el("span", {class: "muted", text: t.sub}) : null)));
+}
+/* columns: [{title, cell(row) -> text or node}] */
+function table(columns, rows) {
+  return el("table", null,
+    el("thead", null, el("tr", null,
+      columns.map(c => el("th", {scope: "col", text: c.title})))),
+    el("tbody", null, rows.map(row => el("tr", null,
+      columns.map(c => el("td", null, c.cell(row)))))));
+}
+/* items: [{label, n}], largest first or not; bars share one scale. */
+function barList(items) {
+  const max = Math.max(1, ...items.map(i => i.n));
+  return el("ul", {class: "bars"}, items.map(i => {
+    const bar = el("span");
+    bar.style.width = 100 * i.n / max + "%";
+    return el("li", null, el("span", {text: i.label}),
+      el("span", {class: "bar-track", "aria-hidden": "true"}, bar),
+      el("span", {text: fmtCount(i.n)}));
+  }));
+}
+function fmtCount(n) { return n == null ? "—" : n.toLocaleString(); }
+function fmtWhen(ts) {
+  return new Date(ts * 1000).toLocaleTimeString([],
+    {hour: "2-digit", minute: "2-digit"});
+}
+/* "2026-12-22" -> "Tuesday, December 22, 2026" in the reader's
+   language. Read as UTC, so no time zone can move the date. */
+function fmtDay(text) {
+  return new Date(text + "T00:00:00Z").toLocaleDateString([], {timeZone: "UTC",
+    weekday: "long", day: "numeric", month: "long", year: "numeric"});
+}
+function aircraftName(row) { return row.flight || row.r || row.hex; }
+function aircraftLink(row) {
+  return el("a", {href: "/aircraft/" + encodeURIComponent(row.hex),
+                  class: row.military ? "mil-text" : null,
+                  text: aircraftName(row)});
+}
+
+/* ---------- photos ----------
+   At most PHOTO_JOBS lookups run at once. Each hex is asked for once
+   per page load, so a page that refreshes itself reuses the answer
+   (null: no photo, or the lookup failed). */
+const PHOTO_JOBS = 2;
+const photos = new Map();        // hex -> photo or null, once known
+const photoWaiting = new Map();  // hex -> [callback]
+const photoQueue = [];
+let photoRunning = 0;
+function withPhoto(hex, done) {
+  if (photos.has(hex)) { done(photos.get(hex)); return; }
+  if (photoWaiting.has(hex)) { photoWaiting.get(hex).push(done); return; }
+  photoWaiting.set(hex, [done]);
+  photoQueue.push(hex);
+  nextPhoto();
+}
+async function nextPhoto() {
+  if (photoRunning >= PHOTO_JOBS || !photoQueue.length) return;
+  const hex = photoQueue.shift();
+  photoRunning++;
+  let photo = null;
+  try { photo = ((await getJSON("/api/photo/" + hex)).photos || [])[0] || null; }
+  catch (e) { /* a card without a photo */ }
+  photoRunning--;
+  photos.set(hex, photo);
+  for (const done of photoWaiting.get(hex)) done(photo);
+  photoWaiting.delete(hex);
+  nextPhoto();
+}
+/* A card for one aircraft. Planespotters' terms: always credit the
+   photographer and link to the photo's page. */
+function photoCard(row, caption) {
+  const card = el("figure", {class: "photo-card"},
+    el("figcaption", null,
+      row.hex ? aircraftLink(row) : el("b", {text: row.t}),
+      caption ? el("span", {class: "muted", text: caption}) : null));
+  if (!/^[0-9a-f]{6}$/i.test(row.hex || "")) return card;
+  withPhoto(row.hex, photo => {
+    const src = photo && safeUrl(photo.thumbnail);
+    if (!src || !safeUrl(photo.link)) return;
+    const credit = "Photo: " + (photo.photographer || "unknown") + " / Planespotters.net";
+    const link = el("a", {href: photo.link, target: "_blank", rel: "noopener"});
+    const img = el("img", {src, alt: "Photo of " + aircraftName(row),
+                           on: {error: () => link.remove()}});
+    link.append(img);
+    card.prepend(link);
+    card.lastChild.append(el("a", {class: "muted", href: photo.link,
+      target: "_blank", rel: "noopener", text: credit}));
+  });
+  return card;
+}
+
+Object.assign(globalThis, {
+  el, note, section, tiles, table, barList, fmtCount, fmtWhen, fmtDay,
+  aircraftLink, photoCard,
+});
+})();

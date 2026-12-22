@@ -76,12 +76,12 @@ body.pages { height: auto; min-height: 100dvh; background: var(--ink);
 .chips { list-style: none; margin: 0; padding: 0; display: flex;
   flex-wrap: wrap; gap: 4px 14px; }
 
-.chart { margin: 0; }
-.chart svg { display: block; width: 100%; height: 160px;
+.page-chart { margin: 0; }
+.page-chart svg { display: block; width: 100%; height: 160px;
   border-bottom: 1px solid var(--field-border); }
-.chart .mark { fill: var(--sky); }
-.chart .hit { fill: transparent; }
-.chart g:hover .mark { fill: var(--pale-blue); }
+.page-chart .mark { fill: var(--sky); }
+.page-chart .hit { fill: transparent; }
+.page-chart g:hover .mark { fill: var(--pale-blue); }
 .chart-labels { display: grid; grid-auto-flow: column;
   grid-auto-columns: minmax(0, 1fr); font-size: 11px;
   color: var(--muted); text-align: center; }

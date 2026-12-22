@@ -445,7 +445,7 @@ The first two pages open from the map.
   - Depends on: 4.1
   - Verify: `python3 -m pytest -q tests/test_frontend_split.py tests/test_frontend_scope.py tests/test_pages_frontend.py` -> passes (there are no `js/pages/` files yet, so only the shared scripts are covered)
 
-- [ ] **4.3** Build the shared UI, the router and the Daily and Live pages in `js/pages/` (new)
+- [x] **4.3** Build the shared UI, the router and the Daily and Live pages in `js/pages/` (new)
   - Details: one commit, because `tests/test_frontend_scope.py` fails for any shared name no other file uses. For the same reason, **share a helper from `ui.js` or `charts.js` only once a page uses it**; if one below has no user yet, add it in the step that first needs it.
     - `ui.js`: `el(tag, props, ...children)` where props are `class`, `text`, `href` (through `safeUrl`), `title`, `on: {event: fn}` and other attributes; `section(title, ...children)`; `tiles([{label, value, sub}])`; `table([{title, cell}], rows)`; `barList([{label, n, href}])`; `note(text)`; `aircraftLink(row)` to `/aircraft/<hex>` showing callsign, else registration, else hex, with `mil-text` for military; `photoCard(row, caption)`; `fmtWhen(ts)`; `fmtDay(text)`. Text is always set with `textContent`.
     - `photoCard` requests `/api/photo/<hex>` only for 6-digit hexes, at most 2 at a time through a small queue, caches results per hex in a `Map`, and always shows the photographer credit linked to the photo page (Planespotters' terms). No photo: a plain card.
