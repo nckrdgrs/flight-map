@@ -43,6 +43,9 @@ const PAGES = [
     "Passes within 2 nm of your antenna.", "DLH4A3201.22,400 ft", "EZY56A3200.436,000 ft"]},
   {path: "/emergencies", nav: "Emergencies", expect: [
     "Events (2)", "SEED01B527700 general emergency8yes", "OLDEMGA3207600 radio failure5no"]},
+  {path: "/airports?day=" + YESTERDAY, nav: "Airports", expect: [
+    "XSEEDXSEED111", "AROUND2A320XSEED",
+    "Highest: 1 aircraft (09:00)"]},
   {path: "/vehicles", nav: "Vehicles", expect: [
     "Vehicles seen1", "Service vehicles1", "FOLLOWME", "999"]},
   {path: "/aircraft/400099", nav: "", expect: ["V-SEED", "This is a ground vehicle"]},
@@ -226,6 +229,20 @@ function expect(cond, msg) { if (!cond) throw new Error(msg); }
     await page.waitForURL("**/patterns?kind=orbit");
     await shows(["ODD34"]);
     expect(!(await page.textContent("#pageMain")).includes("ODD44"), "other kinds are listed");
+  });
+
+  await check("the airports page picks an airport and a day", async () => {
+    await page.goto(BASE + "/airports?day=" + YESTERDAY);
+    await shows(["ARR01", "DEP01", "ARR02"]);
+    await page.click('a:text-is("XTWO")');
+    await page.waitForURL("**/airports?day=" + YESTERDAY + "&airport=XTWO");
+    await shows(["ARR02", "None seen."]);
+    expect(!(await page.textContent("#pageMain")).includes("ARR01"), "other airports are listed");
+    await page.click("text=Show all airports");
+    await shows(["ARR01"]);
+    await page.getByLabel("Day").fill(DAY_BEFORE);
+    await page.waitForURL("**/airports?day=" + DAY_BEFORE);
+    await shows(["No movement recorded on this day."]);
   });
 
   await check("the overhead log filters by height and sorts", async () => {

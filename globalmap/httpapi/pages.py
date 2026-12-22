@@ -108,6 +108,15 @@ class PageRoutes:
             return
         self.send_json(net.cached("patterns", 300, insights.patterns))
 
+    def get_airport_movements(self, path, qs):
+        # GET /api/airport-movements?day=YYYY-MM-DD&airport=
+        if not self._history_ready():
+            return
+        day = days.parse_day(qs["day"][0]) if qs.get("day") \
+            else days.day_key(time.time())
+        self.send_json(insights.airport_movements(
+            day, qs.get("airport", [""])[0] or None))
+
     def get_receiver_history(self, path, qs):
         # GET /api/receiver-history
         if not self._history_ready():

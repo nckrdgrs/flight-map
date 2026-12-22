@@ -149,7 +149,7 @@ body.pages { height: auto; min-height: 100dvh; background: var(--ink);
 .key.dead { border: 2px solid var(--red); }
 .choice { display: inline-flex; align-items: center; gap: 6px;
   color: var(--text-soft); }
-.choice > select { min-height: 40px; padding: 0 10px; font: inherit;
+.choice > select, .choice > input { min-height: 40px; padding: 0 10px; font: inherit;
   background: var(--field); color: var(--text); color-scheme: dark;
   border: 1px solid var(--field-border); border-radius: 6px; }
 .page-filters { display: flex; flex-wrap: wrap; gap: 8px 16px;

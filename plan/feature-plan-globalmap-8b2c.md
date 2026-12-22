@@ -604,7 +604,7 @@ From here on, "the test command" also has `--deselect tests/test_e2e_pages.py::E
   - Depends on: 2.1
   - Verify: `python3 -m pytest -q tests/test_movements.py` -> passes with one synthetic track per rule above, an overflight at 2,500 ft (nothing), a helicopter (nothing), and a small strip under a large airport's approach (goes to the large one)
 
-- [ ] **8.2** Store, record and show
+- [x] **8.2** Store, record and show
   - Details:
     - Table `airport_movements (ts REAL, airport TEXT, kind TEXT, hex TEXT, flight TEXT, type TEXT, military INTEGER)`, index on `ts`; `log_movements(items)` and `movements(start, end, airport=None)` in `NearbyMixin`; prune by `DAILY_RETENTION_DAYS`.
     - `recorder.py`: stage `_warn("airport movements", exc)` with one module-level tracker, every cycle when `hist_on` and a receiver position is set.

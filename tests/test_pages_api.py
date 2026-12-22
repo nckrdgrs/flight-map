@@ -9,12 +9,14 @@ sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__),
                                 "..", "globalmap"))
 import test_dayreport  # noqa: E402
+import airports  # noqa: E402
 import app  # noqa: E402,F401
 import config  # noqa: E402
 import days  # noqa: E402
 import historydb  # noqa: E402
 import httpapi  # noqa: E402
 import insights  # noqa: E402
+import movements  # noqa: E402
 import planealert  # noqa: E402
 import recorder  # noqa: E402
 
@@ -26,6 +28,7 @@ ENDPOINTS = ["/api/report/live", "/api/report/2026-12-22",
              "/api/collection",
              "/api/aircraft-profile/400001", "/api/aircraft-profile/no.hex",
              "/api/vehicles", "/api/receiver-history", "/api/patterns",
+             "/api/airport-movements", "/api/airport-movements?day=x",
              "/api/special", "/api/special?days=2",
              "/api/overhead", "/api/emergencies", "/api/emergencies/1"]
 
@@ -231,6 +234,70 @@ class PagesApiTest(test_dayreport.ReportCase):
         self.assertEqual(data["anomalies"][0]["kind"], "orbit")
         self.assertTrue(data["anomalies_truncated"])
 
+    def test_airport_movements(self):
+        today = days.day_key(time.time())
+        start = days.day_bounds(today)[0]
+        before = days.day_bounds(days.shift(today, -1))[0]
+        self.hist.log_movements([
+            {"ts": ts, "airport": ident, "kind": kind, "hex": hex_id,
+             "flight": "EZY1", "type": "A320", "military": False}
+            for ts, ident, kind, hex_id in (
+                (start, "KBIG", "arrival", "400001"),
+                (start + 60, "KBIG", "go-around", "400002"),
+                (start + 7200, "KBIG", "departure", "400001"),
+                (start + 7300, "EGXX", "arrival", "400003"),
+                (start + 7400, "EGXX", "arrival", "400099"),
+                (start - 1, "KBIG", "arrival", "400004"),
+                (before, "KBIG", "departure", "400005"))])
+        self.sql("INSERT INTO ground_vehicles VALUES ('400099','C2',0,0,0)")
+        with mock.patch.object(movements, "nearby_airports", lambda: [
+                {"ident": "KBIG", "name": "Big", "type": "large_airport"}]):
+            data, code = self.get("/api/airport-movements")
+            one = self.get("/api/airport-movements?airport=EGXX")[0]
+            with mock.patch.object(insights, "MOVEMENT_ROWS", 1):
+                cut = self.get("/api/airport-movements")[0]
+        self.assertEqual((code, data["day"], data["total"]),
+                         (200, days.day_text(today), 4))
+        self.assertEqual(data["airports"], [
+            {"ident": "KBIG", "name": "Big", "type": "large_airport",
+             "arrivals": 1, "departures": 1, "go_arounds": 1},
+            {"ident": "EGXX", "name": "", "type": None,
+             "arrivals": 1, "departures": 0, "go_arounds": 0}])
+        self.assertEqual([r["hex"][-1] for r in data["items"]],
+                         ["2", "3", "1", "1"])
+        self.assertEqual(data["items"][1], {
+            "ts": start + 7300, "airport": "EGXX", "kind": "arrival",
+            "hex": "400003", "flight": "EZY1", "t": "A320",
+            "military": False})
+        self.assertEqual(data["hours"], {
+            "arrivals": [1, 0, 1] + [0] * 21,
+            "departures": [0, 0, 1] + [0] * 21})
+        # One airport: its hours and items, the list stays whole.
+        self.assertEqual(one["airports"], data["airports"])
+        self.assertEqual((one["total"], sum(one["hours"]["arrivals"])),
+                         (1, 1))
+        self.assertEqual((cut["total"], [r["kind"] for r in cut["items"]]),
+                         (4, ["go-around"]))
+        with mock.patch.object(airports, "airports_db", None), \
+                mock.patch.object(config, "RECEIVER_LAT", None):
+            past = self.get("/api/airport-movements?day="
+                            + days.day_text(days.shift(today, -1)))[0]
+        self.assertEqual((past["total"], past["enabled"],
+                          past["receiver_set"]), (2, False, False))
+        for bad in ("2026-02-30", "today"):
+            self.assertEqual(
+                self.get("/api/airport-movements?day=" + bad)[1], 400, bad)
+
+    def test_movements_are_pruned_with_the_ledger(self):
+        now = time.time()
+        self.hist.log_movements([
+            {"ts": now - age * 86400, "airport": "KBIG", "kind": "arrival",
+             "hex": "400001", "flight": "", "type": "", "military": False}
+            for age in (401, 399)])
+        with mock.patch.object(config, "DAILY_RETENTION_DAYS", 400):
+            self.hist.prune(now=now)
+        self.assertEqual(len(self.hist.movements(0, now)), 1)
+
     def test_one_emergency(self):
         self.emergency("400001", 1000.0)
         self.sql("UPDATE emergencies SET track='[[1,2,3,null,4]]'")
@@ -262,15 +329,24 @@ class RecorderStageTest(test_dayreport.ReportCase):
                                   "HISTORY_BACKUP_ENABLE", False), \
                 mock.patch.object(recorder.config, "RECEIVER_LAT", 40.0), \
                 mock.patch.object(recorder.anomalies, "detect") as detect, \
+                mock.patch.object(recorder, "_movements") as tracker, \
                 self.assertLogs("recorder", "INFO") as logs, \
                 self.assertRaises(Stop):
+            tracker.update.return_value = [{
+                "ts": noon, "airport": "KBIG", "kind": "arrival",
+                "hex": "400005", "flight": "", "type": "",
+                "military": False}]
             recorder.recorder()
         self.assertIn("day report stored: %s" % days.day_text(yesterday),
                       "\n".join(logs.output))
         self.assertIsNotNone(self.hist.load_report(yesterday))
         self.assertEqual(self.hist.ground_hexes(), {"400006"})
-        (recs, at), = [call.args for call in detect.call_args_list]
-        self.assertEqual(([r["hex"] for r in recs], at), (["400005"], noon))
+        for stage in (detect, tracker.update):
+            (recs, at), = [call.args for call in stage.call_args_list]
+            self.assertEqual(([r["hex"] for r in recs], at),
+                             (["400005"], noon))
+        self.assertEqual([m["airport"] for m in self.hist.movements(
+            noon, noon + 1)], ["KBIG"])
         self.assertEqual([r[0] for r in self.hist._conn.execute(
             "SELECT hex FROM day_aircraft WHERE day=?",
             (days.day_key(noon),))], ["400005"])

@@ -15,10 +15,12 @@ import hotcold
 import feedhealth
 import analysis
 import anomalies
+import movements
 import days
 import dayreport
 
 logger = logging.getLogger(__name__)
+_movements = movements.MovementTracker()
 
 
 def _warn(what, exc):
@@ -111,6 +113,12 @@ def recorder():
                 historydb.history.note_emergencies(flying, now)
             except Exception as exc:
                 _warn("emergency capture", exc)
+            if config.RECEIVER_LAT is not None:
+                try:
+                    historydb.history.log_movements(
+                        _movements.update(flying, now))
+                except Exception as exc:
+                    _warn("airport movements", exc)
         if hist_on and now - last_sample >= 60:
             last_sample = now
             try:
