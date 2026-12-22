@@ -715,3 +715,6 @@ Independently reviewed on 2026-12-22 by a read-only subagent: 1 blocker, 8 gaps,
   - 7.4: the latest 300 anomalies of each kind are sent, so frequent orbits cannot push out the others; `anomalies_truncated` says when there are more. The kind filter is kept in the address.
   - Measured: one detector run takes 0.6 s with 1,500 aircraft nearby, 1.7 s when it also scans the corridors (every 6 hours). Regulars from 140,000 visits take 0.9 s, at most every 5 minutes.
   - Phase check: both browser tests and the test command pass; lint has no errors. A live run with a slow circling aircraft logged one orbit.
+- 2026-12-22: Added after Phase 7, on request: the map's detector finds slow orbits too, and position scatter no longer counts as turning.
+  - `_trail_bearings()` leaves out points less than 0.3 nm apart, in place of the 0.25 nm step in `anomalies.py`; `_heading_turn()` ignores heading changes up to 30 degrees around a trailing reference.
+  - With the code of 7.3, straight flights at 60-80 kt with 50 m of scatter were logged as orbits. In simulations none is flagged now, up to 100 m, and all circles from 0.2 nm radius still are.

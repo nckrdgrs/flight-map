@@ -1,7 +1,9 @@
 """Tests for globalmap/analysis.py."""
 import json
+import math
 import os
 import pathlib
+import random
 import sys
 import tempfile
 import time
@@ -290,6 +292,34 @@ class DetectorTest(unittest.TestCase):
         airspace.trails["orb001"] = pts
         items = analysis.interesting_aircraft(now=now)["items"]
         self.assertIn("orbiting", items[0]["kinds"])
+
+    def slow_kinds(self, step):
+        """Kinds of an 80 kt aircraft with a position every 5 s;
+        step(i) is the i-th one, in nm east and north."""
+        now = time.time()
+        airspace.aircraft["slow01"] = rec_Features(
+            hex_id="slow01", ts=now, alt_baro=5000, gs=80)
+        airspace.trails["slow01"] = [
+            [40 + y / 60, -74 + x / 46, now - 1000 + i * 5]
+            for i, (x, y) in enumerate(map(step, range(200)))]
+        return [k for item in analysis.interesting_aircraft(now=now)["items"]
+                for k in item["kinds"]]
+
+    def test_slow_orbit_in_a_dense_trail(self):
+        for radius in (0.3, 0.7):
+            angle = 80 * 5 / 3600 / radius
+            self.assertIn("orbiting", self.slow_kinds(
+                lambda i: (radius * math.sin(i * angle),
+                           radius * math.cos(i * angle))), radius)
+
+    def test_slow_straight_flight_with_scatter_is_no_orbit(self):
+        rnd = random.Random(1)
+        for sigma in (0, 0.027, 0.054):      # nm: 0, 50 and 100 m
+            for _ in range(10):
+                self.assertEqual(self.slow_kinds(
+                    lambda i: (rnd.gauss(0, sigma),
+                               i * 80 * 5 / 3600 + rnd.gauss(0, sigma))),
+                    [], sigma)
 
     def test_overhead_passes(self):
         old = (config.RECEIVER_LAT, config.RECEIVER_LON)
