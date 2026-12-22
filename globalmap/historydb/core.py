@@ -13,6 +13,7 @@ import config
 import alerts
 from .coverage import CoverageMixin
 from .daily import DailyMixin
+from .nearby import NearbyMixin
 from .reports import ReportsMixin
 from .rhythm import RhythmMixin
 from .sightings import SightingsMixin
@@ -21,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 
 class History(SightingsMixin, CoverageMixin, RhythmMixin, ReportsMixin,
-              DailyMixin):
+              DailyMixin, NearbyMixin):
     def __init__(self, path, enabled=True):
         self.enabled = False
         self.error = None
@@ -43,6 +44,10 @@ class History(SightingsMixin, CoverageMixin, RhythmMixin, ReportsMixin,
         self._day_buf_day = None
         self._day_prev = {}
         self._day_flushed = 0.0
+        # Visits near the receiver by hex (nearby.py), read from
+        # the table on first use.
+        self._visits = None
+        self._visits_flushed = 0.0
         if not enabled:
             self.error = "disabled"
             return
@@ -169,6 +174,18 @@ class History(SightingsMixin, CoverageMixin, RhythmMixin, ReportsMixin,
                 " returned_ts INTEGER)",
                 "CREATE INDEX IF NOT EXISTS idx_seen_first"
                 " ON seen_aircraft(first_ts)",
+                # One row per pass near the receiver (see nearby.py):
+                # min_* is the closest point, low_alt the lowest
+                # altitude seen.
+                "CREATE TABLE IF NOT EXISTS nearby_visits ("
+                " id INTEGER PRIMARY KEY, hex TEXT, flight TEXT,"
+                " type TEXT, reg TEXT, military INTEGER,"
+                " start_ts REAL, end_ts REAL, min_nm REAL,"
+                " min_ts REAL, min_alt REAL, low_alt REAL)",
+                "CREATE INDEX IF NOT EXISTS idx_visit_start"
+                " ON nearby_visits(start_ts)",
+                "CREATE INDEX IF NOT EXISTS idx_visit_hex"
+                " ON nearby_visits(hex, start_ts)",
                 "CREATE INDEX IF NOT EXISTS idx_visitor_ts"
                 " ON visitor_log(ts)",
                 "CREATE INDEX IF NOT EXISTS idx_stats_ts"
@@ -355,6 +372,7 @@ class History(SightingsMixin, CoverageMixin, RhythmMixin, ReportsMixin,
                 (now - 400 * 86400,))
             self._conn.commit()
         deleted += self._prune_days(now)
+        deleted += self._prune_visits(now)
         with self._lock:
             self._conn.execute("PRAGMA optimize")
         return deleted

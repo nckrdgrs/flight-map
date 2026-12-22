@@ -252,7 +252,7 @@ The recorder also stores passes near the receiver and every emergency with its t
   - Depends on: none
   - Verify: `python3 -m pytest -q tests/test_docs.py tests/test_geo.py` -> passes, with a new case: a segment from 5 nm west to 5 nm east, 1 nm north of the receiver -> `nm` within 0.05 of 1 and `t` within 0.01 of 0.5
 
-- [ ] **2.2** Record nearby visits in `globalmap/historydb/nearby.py` (new), `NearbyMixin`
+- [x] **2.2** Record nearby visits in `globalmap/historydb/nearby.py` (new), `NearbyMixin`
   - Details:
     - Table in `core.py`: `nearby_visits (id INTEGER PRIMARY KEY, hex TEXT, flight TEXT, type TEXT, reg TEXT, military INTEGER, start_ts REAL, end_ts REAL, min_nm REAL, min_ts REAL, min_alt REAL, low_alt REAL)`; `min_alt` is the altitude at the closest point, `low_alt` the lowest seen. Indexes `idx_visit_start (start_ts)` and `idx_visit_hex (hex, start_ts)`. Mix in and export as in 1.4. State in `__init__`: `self._visits = None`, `self._visits_flushed = 0.0`.
     - `note_visits(records, now=None)`:
