@@ -474,7 +474,7 @@ The first two pages open from the map.
   - Depends on: 4.1
   - Verify: `python3 -m pytest -q tests/test_frontend.py tests/test_frontend_layout.py tests/test_frontend_colors.py tests/test_pages_frontend.py` -> passes, and the new check fails with the link removed
 
-- [ ] **4.5** Add a browser test for the pages
+- [x] **4.5** Add a browser test for the pages
   - Details:
     - `tests/test_e2e_pages.py` (new), class `E2EPagesTest`: reuse `_Feed(count=300)`, `_free_port`, `_skip` and `app_env` from `test_e2e_smoke`. Set `HISTORY_ENABLE=true`, `TZ=UTC`, and in `setUpClass` also set `os.environ["TZ"] = "UTC"` and call `time.tzset()` (restored in `tearDownClass`), so seeding and the app agree on days. Before starting the app, create the database with `historydb.History` and seed two earlier days of `day_aircraft`, `seen_aircraft` and one emergency with a track, then call `dayreport.finalise_due` with the clock set to today 00:11 until it returns `None`.
     - `tests/e2e/pages.js` (new): same output format and exit codes as `smoke.js`, same stubbing of outside lookups. A list of `{path, expect: [texts]}` that later phases extend. Every `expect` must include at least one value that exists only in the seeded data (callsign `SEED01`, registration `N-SEED`, or an exact count), not just headings. Also start a second app with `HISTORY_ENABLE=false` and check that each page shows "History is off". For each path: the texts appear, no page error, no horizontal page scroll at 390px width.
