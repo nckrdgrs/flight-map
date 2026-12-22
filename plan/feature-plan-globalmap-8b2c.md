@@ -283,7 +283,7 @@ The recorder also stores passes near the receiver and every emergency with its t
   - Depends on: 1.4
   - Verify: `python3 -m pytest -q tests/test_emergencies.py` -> passes with cases for: one 7700 sample stores nothing; two samples 12 s apart store one row that includes earlier recorded positions; 7600 then 7700 is one row; closing after 600 s; a restart continues the open row
 
-- [ ] **2.4** Call both from `recorder.py`
+- [x] **2.4** Call both from `recorder.py`
   - Details: after the day-ledger stage, two more stages with their own `try`: `note_visits(recs, now)` (`_warn("nearby visits", exc)`) and `note_emergencies(recs, now)` (`_warn("emergency capture", exc)`). Extend the storage paragraph from 1.7 and the historydb line in `docs/development.md`.
   - Depends on: 2.2, 2.3
   - Verify: the test command -> all pass

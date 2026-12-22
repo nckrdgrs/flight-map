@@ -94,6 +94,14 @@ def recorder():
                 historydb.history.note_day(recs, now)
             except Exception as exc:
                 _warn("day ledger", exc)
+            try:
+                historydb.history.note_visits(recs, now)
+            except Exception as exc:
+                _warn("nearby visits", exc)
+            try:
+                historydb.history.note_emergencies(recs, now)
+            except Exception as exc:
+                _warn("emergency capture", exc)
         if hist_on and now - last_sample >= 60:
             last_sample = now
             try:

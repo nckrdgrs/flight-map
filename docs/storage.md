@@ -36,7 +36,18 @@ maximum altitude, speed and range (`day_aircraft`). It takes about
 5 MB a day at 60,000 aircraft and is kept `DAILY_RETENTION_DAYS`
 days (400), so allow about 2 GB. Day reports (`day_reports`) and
 each aircraft's longest absence (`seen_gaps`) are small and never
-pruned. The scheduled backups include all of it, so each backup
+pruned.
+
+Two more detailed tables are kept equally long. `nearby_visits` has
+one row per pass within `NEARBY_RADIUS_NM` (100) of the receiver,
+from any source, with the time, distance and altitude of its
+closest point; it needs `READSB_LAT`/`READSB_LON`. `emergencies` has
+one row per 7500/7600/7700 event anywhere on the map, with its track
+from 30 minutes before to 10 minutes after. A code counts only when
+it is reported again at least 10 seconds later, so a single bad
+decode is ignored. Both are small beside the daily ledger.
+
+The scheduled backups include all of these tables, so each backup
 file grows by the same amount.
 
 Set `HISTORY_ENABLE=false` to stop recording (playback
