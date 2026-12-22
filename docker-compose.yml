@@ -221,6 +221,8 @@ services:
       PASS_ALERT_ENABLE: ${PASS_ALERT_ENABLE:-false}
       PASS_ALERT_ETA_MIN: ${PASS_ALERT_ETA_MIN:-10}
       PASS_ALERT_RADIUS_NM: ${PASS_ALERT_RADIUS_NM:-25}
+      NEARBY_RADIUS_NM: ${NEARBY_RADIUS_NM:-100}
+      OVERHEAD_RADIUS_NM: ${OVERHEAD_RADIUS_NM:-2}
       VISITOR_RARE_DAYS: ${VISITOR_RARE_DAYS:-30}
       # SDR-Enthusiasts plane-alert-db (daily CSV fetch, cached in
       # /data/plane-alert). See .env.example.

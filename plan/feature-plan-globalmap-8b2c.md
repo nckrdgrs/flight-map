@@ -244,7 +244,7 @@ The recorder stores one row per aircraft per local day. Nothing visible changes.
 ### Phase 2: Nearby visits and emergencies
 The recorder also stores passes near the receiver and every emergency with its track.
 
-- [ ] **2.1** Add settings and the segment helper
+- [x] **2.1** Add settings and the segment helper
   - Details:
     - `config.py`, after `PASS_ALERT_RADIUS_NM`: `NEARBY_RADIUS_NM = min(250.0, max(10.0, _env_float("NEARBY_RADIUS_NM", 100)))` and `OVERHEAD_RADIUS_NM = min(NEARBY_RADIUS_NM, max(0.1, _env_float("OVERHEAD_RADIUS_NM", 2)))`.
     - Pass both through compose (after `PASS_ALERT_RADIUS_NM`), `.env.example` (`#NEARBY_RADIUS_NM=100`, `#OVERHEAD_RADIUS_NM=2`) and `docs/env.md` (one shared heading in "Analysis / receiver stats").

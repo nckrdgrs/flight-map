@@ -48,6 +48,21 @@ def closest_approach(lat, lon, track, gs_kt, rlat, rlon):
     return closest, along / gs_kt * 3600.0
 
 
+def segment_closest(lat1, lon1, lat2, lon2, rlat, rlon):
+    """(nm, t): closest point to (rlat, rlon) on the straight line
+    between two positions, t running from 0 (first) to 1 (second).
+    Flat projection centred on the receiver: for nearby traffic."""
+    scale = math.cos(math.radians(rlat)) * 60
+    x1 = ((lon1 - rlon + 540) % 360 - 180) * scale
+    x2 = ((lon2 - rlon + 540) % 360 - 180) * scale
+    y1, y2 = (lat1 - rlat) * 60, (lat2 - rlat) * 60
+    dx, dy = x2 - x1, y2 - y1
+    length2 = dx * dx + dy * dy
+    t = min(1.0, max(0.0, -(x1 * dx + y1 * dy) / length2)) \
+        if length2 else 0.0
+    return math.hypot(x1 + t * dx, y1 + t * dy), t
+
+
 def in_bbox(lat, lon, bbox):
     south, west, north, east = bbox
     if not (south <= lat <= north):
