@@ -361,7 +361,7 @@ Day reports are built, stored after midnight and served as JSON.
   - Depends on: none
   - Verify: `python3 -m pytest -q tests/test_countries.py` -> passes: `a00001` United States, `400000` United Kingdom, `3c6444` Germany, `899001` Taiwan, `~a00001` None, `zzz` None, and the parsed table has 188 sorted, non-overlapping ranges
 
-- [ ] **3.2** Add `globalmap/operators.py` (new) and `tests/test_operators.py` (new) (needs manual check)
+- [x] **3.2** Add `globalmap/operators.py` (new) and `tests/test_operators.py` (new)
   - Details:
     - Setting `OPERATOR_LOOKUP_ENABLE = _env_bool("OPERATOR_LOOKUP_ENABLE", True)` in `config.py` after `WIKIPEDIA_IMAGE_TTL_DAYS`; pass through compose, `.env.example` (`true`) and `docs/env.md` ("Analysis / receiver stats": asks adsbdb.com once per airline code, sends only the code). Set it to `"false"` in `app_env()` in `tests/test_e2e_smoke.py`: tests must send nothing out.
     - Table `airline_names (code TEXT PRIMARY KEY, name TEXT, fetched_ts REAL)` in `core.py`.
@@ -370,7 +370,7 @@ Day reports are built, stored after midnight and served as JSON.
     - `parse_airline(payload, code)`: take `payload["response"]`; if a list, the first dict whose `icao` equals the code; if a dict, itself or its `airline` dict; return the stripped `name` up to 80 characters, or `None`. Never raises.
     - `resolver()`: thread loop, one code every 2 s: `net.fetch_json("https://api.adsbdb.com/v0/airline/" + code)`. HTTP 404 or no name stores `""`. Any other failure logs through `logutil.log_throttled` and waits 600 s with the code still queued.
     - `app.py`: start it as thread `operator-names` when enabled; add the new modules to the docstring's module list.
-    - **Unverified:** this endpoint and its response shape could not be checked while planning (the host was unreachable). If wrong, pages show codes and nothing breaks. Check it as described below and fix `parse_airline` if needed.
+    - Checked live on 2026-12-22: a known code answers `{"response": [{"name", "icao", ...}]}`, an unknown one HTTP 404 with `{"response": "unknown airline"}`.
   - Depends on: none
   - Verify: `python3 -m pytest -q tests/test_operators.py tests/test_docs.py` -> passes (list, dict, wrong code, junk, 404 and network-failure cases with `net.fetch_json` replaced). From a machine with internet access, `curl -s https://api.adsbdb.com/v0/airline/EZY` -> JSON containing the airline's name; put the real shape in the test
 
@@ -649,7 +649,7 @@ Independently reviewed on 2026-12-22 by a read-only subagent: 1 blocker, 8 gaps,
 - **Blocker:** shared UI helpers and charts were created before any page used them, which keeps `test_frontend_scope.py` red. Steps 4.3 and 4.4 were merged, and each helper is now added with its first user.
 - **Gaps:** one rule and test for history off; emergencies no longer listed twice in the ticker; a proper reader for visitor events; uptime no longer reads about 94% on a healthy station; a Postgres outage is not stored as zero geofence events; files are created before they are referenced; browser checks require seeded values; the overhead height filter runs in SQL on a named column.
 - **Minor:** GPS accuracy with ADSBHub, impossible type codes, test cache isolation, station outages counted as long absences, time zone in browser tests, a check for the map link, the year's aircraft count.
-- **Not verifiable while planning:** adsbdb's airline endpoint (3.2).
+- **Not verifiable while planning:** adsbdb's airline endpoint (3.2); checked in Phase 3.
 
 ## Change log
 - 2026-12-22: Plan created; review findings applied
@@ -663,3 +663,12 @@ Independently reviewed on 2026-12-22 by a read-only subagent: 1 blocker, 8 gaps,
   - 2.3: `merge.py` carries a squawk forward for up to 60 s onto positions that report none, so one bad decode would have confirmed itself. The 10 s are measured on `_ft["squawk"]`, the time the code was really reported; `end_ts` uses it too.
   - 2.3: a second code during an open event needs the same confirmation before it is added to `squawk`. An unconfirmed code is forgotten after 300 s, or as soon as the aircraft reports another one.
   - Phase check, 80 s with 12,000 synthetic aircraft: 261 visits, all with `min_nm` under 100, and both injected 7700s stored. The two stages take about 8 ms per recorder pass.
+- 2026-12-22: Phase 3 done. Corrections, none of which changes a table or a planned interface:
+  - 3.2: the lookup queue keeps its order, and a code whose lookup failed goes to the back, so one bad code cannot block the others.
+  - 3.3: `emergencies()` takes an optional `until`; without it, catching up an older day could lose events to the row limit.
+  - 3.3: `special` rows list Plane-Alert aircraft before unlisted military ones, so the cut at 300 drops the latter first. An aircraft taken off the list since it flew has the category "No longer listed". A new type that no aircraft of the day still carries has a row with `hex` null: Phase 4 must handle it.
+  - 3.3: aircraft without a type are left out of `types`; "Unknown" is not counted in `distinct.countries`.
+  - 3.4: a new aircraft of a new type is logged as one `first-seen` event, so selecting `kind='first-type'` alone would miss most new types. `visitors_since()` also finds them in the event's detail and returns them as `first-type`.
+  - 3.4: `pace` looks for the same weekday in the latest 60 stored reports.
+  - A stored report is about 75 KB on synthetic data at 60,000 aircraft, not 40 KB: about 27 MB a year.
+  - Phase check, 90 s with 12,000 synthetic aircraft: `/api/report/live` has 12,000 aircraft and `complete` false in 0.2 s, 2020-01-01 is 404. Building and storing a day of 60,000 aircraft takes about 0.6 s, once a night in the recorder.

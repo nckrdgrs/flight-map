@@ -15,7 +15,7 @@ import net  # noqa: E402
 import operators  # noqa: E402
 
 T0 = 1_800_000_000.0
-# Shape as documented by adsbdb; not yet checked against the live API.
+# An entry as the live API returned it on 2026-12-22.
 EASYJET = {"icao": "EZY", "iata": "U2", "name": "easyJet",
            "country": "United Kingdom", "country_iso": "GB",
            "callsign": "EASY"}
