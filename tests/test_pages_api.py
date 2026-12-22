@@ -12,6 +12,7 @@ import test_dayreport  # noqa: E402
 import airports  # noqa: E402
 import app  # noqa: E402,F401
 import config  # noqa: E402
+import dayreport  # noqa: E402
 import days  # noqa: E402
 import historydb  # noqa: E402
 import httpapi  # noqa: E402
@@ -30,6 +31,7 @@ ENDPOINTS = ["/api/report/live", "/api/report/2026-12-22",
              "/api/vehicles", "/api/receiver-history", "/api/patterns",
              "/api/airport-movements", "/api/airport-movements?day=x",
              "/api/special", "/api/special?days=2",
+             "/api/year/2026", "/api/year/x",
              "/api/overhead", "/api/emergencies", "/api/emergencies/1"]
 
 
@@ -287,6 +289,17 @@ class PagesApiTest(test_dayreport.ReportCase):
         for bad in ("2026-02-30", "today"):
             self.assertEqual(
                 self.get("/api/airport-movements?day=" + bad)[1], 400, bad)
+
+    def test_year(self):
+        self.assertEqual(self.get("/api/year/2025"), (
+            {"error": "no days recorded in 2025"}, 404))
+        self.seed()
+        self.hist.save_report(DAY, dayreport.build(DAY, self.end))
+        data, code = self.get("/api/year/2026")
+        self.assertEqual((code, data["days_recorded"], data["aircraft"]),
+                         (200, 1, 5))
+        for bad in ("26", "20266", "abcd", "2026/1x"):
+            self.assertEqual(self.get("/api/year/" + bad)[1], 400, bad)
 
     def test_movements_are_pruned_with_the_ledger(self):
         now = time.time()

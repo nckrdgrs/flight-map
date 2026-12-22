@@ -2,7 +2,7 @@
 /* global $, schedule, setupScheduler, el, note, renderReport,
    renderStats, renderPatterns, renderCollection, renderAircraft,
    renderReceiver, renderMilitary, renderOverhead,
-   renderEmergencies, renderAirports, renderVehicles */
+   renderEmergencies, renderAirports, renderYear, renderVehicles */
 
 (() => {
 /* ---------- which page is this? ----------
@@ -42,6 +42,9 @@ const ROUTES = [
   {path: /^\/airports$/, title: "Airports",
    nav: {href: "/airports", label: "Airports"},
    render: () => renderAirports(), every: 0},
+  {path: /^\/year(?:\/(\d{4}))?$/, title: "Year in review",
+   nav: {href: "/year", label: "Year"},
+   render: m => renderYear(m[1]), every: 0},
   {path: /^\/vehicles$/, title: "Ground vehicles",
    nav: {href: "/vehicles", label: "Vehicles"},
    render: () => renderVehicles(), every: 60000},

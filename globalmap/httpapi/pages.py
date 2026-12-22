@@ -117,6 +117,20 @@ class PageRoutes:
         self.send_json(insights.airport_movements(
             day, qs.get("airport", [""])[0] or None))
 
+    def get_year(self, path, qs):
+        # GET /api/year/<yyyy>
+        if not self._history_ready():
+            return
+        text = path.rsplit("/", 1)[1]
+        if not re.fullmatch(r"[0-9]{4}", text):
+            raise ValueError("year")
+        data = net.cached("year-" + text, insights.YEAR_CACHE_S,
+                          lambda: insights.year(int(text)))
+        if data is None:
+            self.send_json({"error": "no days recorded in " + text}, 404)
+        else:
+            self.send_json(data)
+
     def get_receiver_history(self, path, qs):
         # GET /api/receiver-history
         if not self._history_ready():

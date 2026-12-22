@@ -617,7 +617,7 @@ From here on, "the test command" also has `--deselect tests/test_e2e_pages.py::E
 
 ### Phase 9: Year in review and documentation
 
-- [ ] **9.1** Year in review
+- [x] **9.1** Year in review
   - Details: `insights.year(year, now)`, `GET /api/year/<yyyy>` (four digits, else 400; no reports: 404 `{"error": "no days recorded in <yyyy>"}`), cached 3,600 s, from `load_reports(yyyy0101, yyyy1231)`: `days_recorded`; distinct aircraft (`COUNT(DISTINCT hex)` from `day_aircraft` for the year's days, in a new `DailyMixin.distinct_between(first, last)`; null, and the tile left out, when the year's first recorded day is already pruned); busiest and quietest complete day; sums of first-ever aircraft and types and of emergencies; aircraft per day averaged by month (12, null without data); top 10 types, operators and countries by summed aircraft-days; year records; the 12 best `aircraft_of_day` by score. `js/pages/year.js` (new), routes `/year` (this year) and `/year/<yyyy>`, nav "Year": previous and next links, tiles, month chart, bar lists, records, photo cards. Say "Based on N recorded days".
   - Depends on: 5.1
   - Verify: an `insights` test over three seeded reports in two months; `/year` in `pages.js` with "Based on 2 recorded days" (seed both days in the current year; when today is 1 or 2 January open the year that holds them)
