@@ -26,7 +26,7 @@ ENDPOINTS = ["/api/report/live", "/api/report/2026-12-22",
              "/api/aircraft-profile/400001", "/api/aircraft-profile/no.hex",
              "/api/vehicles", "/api/receiver-history",
              "/api/special", "/api/special?days=2",
-             "/api/overhead"]
+             "/api/overhead", "/api/emergencies", "/api/emergencies/1"]
 
 
 class PagesApiTest(test_dayreport.ReportCase):
@@ -172,6 +172,35 @@ class PagesApiTest(test_dayreport.ReportCase):
         self.assertEqual(
             (len(data["items"]), data["truncated"], data["radius_nm"],
              data["receiver_set"]), (2, True, 2, False))
+
+    def test_emergencies(self):
+        now = time.time()
+        self.emergency("400001", now - 60)
+        self.emergency("400002", now - 90, squawk="7600 7700", heard=1)
+        self.emergency("400003", now - 20 * 86400, squawk="7600")
+        self.emergency("400004", now - 90 * 86400, squawk="7500")
+
+        def hexes(query=""):
+            data, code = self.get("/api/emergencies" + query)
+            self.assertEqual((code, data["truncated"]), (200, False))
+            return [r["hex"][-1] for r in data["items"]]
+        self.assertEqual(hexes(), ["1", "2", "3"])
+        self.assertEqual(hexes("?days=7"), ["1", "2"])
+        self.assertEqual(hexes("?days=400"), ["1", "2", "3", "4"])
+        self.assertEqual(hexes("?squawk=7600"), ["2", "3"])
+        self.assertEqual(hexes("?heard=1"), ["2"])
+        for bad in ("days=1", "squawk=1200", "heard=x"):
+            self.assertEqual(self.get("/api/emergencies?" + bad)[1], 400, bad)
+
+    def test_one_emergency(self):
+        self.emergency("400001", 1000.0)
+        self.sql("UPDATE emergencies SET track='[[1,2,3,null,4]]'")
+        data, code = self.get("/api/emergencies/1")
+        self.assertEqual((code, data["hex"], data["track"]),
+                         (200, "400001", [[1, 2, 3, None, 4]]))
+        for unknown in ("2", "x", "-1", "9" * 30):
+            self.assertEqual(self.get("/api/emergencies/" + unknown),
+                             ({"error": "unknown emergency"}, 404), unknown)
 
 
 class RecorderStageTest(test_dayreport.ReportCase):

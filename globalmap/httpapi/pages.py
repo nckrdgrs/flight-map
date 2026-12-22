@@ -5,6 +5,7 @@ import re
 import time
 import urllib.parse
 
+import alerts
 import config
 import dayreport
 import days
@@ -15,6 +16,7 @@ import values
 
 
 MAX_PASSES = 1000
+MAX_EMERGENCIES = 500
 
 
 def _one_of(qs, name, allowed):
@@ -131,3 +133,29 @@ class PageRoutes:
             "radius_nm": config.OVERHEAD_RADIUS_NM,
             "receiver_set": values.valid_lat_lon(config.RECEIVER_LAT,
                                                  config.RECEIVER_LON)})
+
+    def get_emergencies(self, path, qs):
+        # GET /api/emergencies?days=30|7|400&squawk=&heard=1
+        if not self._history_ready():
+            return
+        since = time.time() - 86400 * int(
+            _one_of(qs, "days", ("30", "7", "400")))
+        squawk = _one_of(qs, "squawk", ("", *sorted(alerts.EMERGENCY_SQUAWKS)))
+        heard = _one_of(qs, "heard", ("", "0", "1")) == "1"
+        rows = historydb.history.emergencies(
+            since, squawk=squawk, heard=heard, limit=MAX_EMERGENCIES + 1)
+        self.send_json({"items": rows[:MAX_EMERGENCIES],
+                        "truncated": len(rows) > MAX_EMERGENCIES})
+
+    def get_emergency(self, path, qs):
+        # GET /api/emergencies/<id>
+        if not self._history_ready():
+            return
+        event_id = path.rsplit("/", 1)[1]
+        # At most 18 digits: SQLite's integers have 64 bits.
+        data = historydb.history.emergency(int(event_id)) \
+            if re.fullmatch(r"[0-9]{1,18}", event_id) else None
+        if data is None:
+            self.send_json({"error": "unknown emergency"}, 404)
+        else:
+            self.send_json(data)

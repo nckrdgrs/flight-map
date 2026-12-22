@@ -108,6 +108,14 @@ def seed(path, today):
         "reg,military,heard,lat,lon,track,closed)"
         " VALUES ('ae5eed','7700',?,?,'SEED01','B52','N-SEED',1,1,"
         "40.8,-74.0,?,1)", (end - 600, end - 120, json.dumps(track)))
+    old = end - 10 * 86400
+    hist._conn.execute(
+        "INSERT INTO emergencies (hex,squawk,start_ts,end_ts,flight,type,"
+        "reg,military,heard,lat,lon,track,closed)"
+        " VALUES ('400001','7600',?,?,'OLDEMG','A320','G-SEED',0,0,"
+        "40.8,-74.0,?,1)", (old, old + 300, json.dumps(
+            [[old + i * 60, 41, -73 - i / 10, None, None]
+             for i in range(6)])))
     # Two weeks of receiver samples with a day missing.
     for back in range(1, 15):
         if back != 5:

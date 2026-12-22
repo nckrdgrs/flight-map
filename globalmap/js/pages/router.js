@@ -2,7 +2,7 @@
 /* global $, schedule, setupScheduler, el, note, renderReport,
    renderStats, renderCollection, renderAircraft,
    renderReceiver, renderMilitary, renderOverhead,
-   renderVehicles */
+   renderEmergencies, renderVehicles */
 
 (() => {
 /* ---------- which page is this? ----------
@@ -33,6 +33,9 @@ const ROUTES = [
   {path: /^\/overhead$/, title: "Overhead log",
    nav: {href: "/overhead", label: "Overhead"},
    render: () => renderOverhead(), every: 0},
+  {path: /^\/emergencies$/, title: "Emergencies",
+   nav: {href: "/emergencies", label: "Emergencies"},
+   render: () => renderEmergencies(), every: 0},
   {path: /^\/vehicles$/, title: "Ground vehicles",
    nav: {href: "/vehicles", label: "Vehicles"},
    render: () => renderVehicles(), every: 60000},

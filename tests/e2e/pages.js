@@ -38,6 +38,8 @@ const PAGES = [
     "Plane-Alert is off (PLANE_ALERT_ENABLE)", "All categories (1)", "SEED01B52N-SEED"]},
   {path: "/overhead", nav: "Overhead", expect: [
     "Passes within 2 nm of your antenna.", "DLH4A3201.22,400 ft", "EZY56A3200.436,000 ft"]},
+  {path: "/emergencies", nav: "Emergencies", expect: [
+    "Events (2)", "SEED01B527700 general emergency8yes", "OLDEMGA3207600 radio failure5no"]},
   {path: "/vehicles", nav: "Vehicles", expect: [
     "Vehicles seen1", "Service vehicles1", "FOLLOWME", "999"]},
   {path: "/aircraft/400099", nav: "", expect: ["V-SEED", "This is a ground vehicle"]},
@@ -232,6 +234,51 @@ function expect(cond, msg) { if (!cond) throw new Error(msg); }
     await page.goBack();
     await shows(["EZY56"]);
     expect(await page.getByLabel("Height").inputValue() === "", "filter after back");
+  });
+
+  await check("an emergency is replayed on the map", async () => {
+    errors.length = 0;
+    await page.goto(BASE + "/emergencies");
+    await shows(["SEED01"]);
+    expect(!await page.locator(".track-map").count(), "a map without a choice");
+    const replay = name => page.locator("tr", {hasText: name}).getByText("Replay").click();
+    const slider = page.getByLabel("Time"), time = async () => Number(await slider.inputValue());
+    await replay("SEED01");
+    await shows(["SEED01 squawked 7700 general emergency", "30,000 ft · 420 kt"]);
+    const start = await time();
+    await page.getByRole("button", {name: "Play"}).click();
+    await page.waitForFunction(
+      t => Number(document.querySelector(".replay > input").value) > t + 5, start, {timeout: 2000});
+    if (SHOTS) await page.screenshot({path: SHOTS + "replay.png"});
+    await page.getByRole("button", {name: "Pause"}).click();
+    const paused = await time();
+    await page.waitForTimeout(300);
+    expect(await time() === paused, "runs on after Pause");
+
+    // Another event stops the replay and starts at its own beginning.
+    await page.getByRole("button", {name: "Play"}).click();
+    await replay("OLDEMG");
+    await shows(["OLDEMG squawked 7600 radio failure", "— · — kt"]);
+    const first = await time();
+    expect(first < start - 86400, "slider still at the first event");
+    await page.waitForTimeout(300);
+    expect(await time() === first, "the old replay still runs");
+    // The end stops it; Play then starts again.
+    await slider.fill(await slider.getAttribute("max"));
+    await page.getByRole("button", {name: "Play"}).click();
+    await page.waitForFunction(
+      t => Number(document.querySelector(".replay > input").value) < t + 60, first, {timeout: 2000});
+
+    const link = page.url();
+    expect(/#id=\d+$/.test(link), "address: " + link);
+    await page.goto(BASE + "/stats");
+    await page.goto(link);
+    await shows(["OLDEMG squawked 7600"]);
+    await page.goto(BASE + "/emergencies?heard=1#id=999");
+    await shows(["Events (1)", "This emergency is not stored (any more)."]);
+    await page.getByLabel("Code").selectOption("7600");
+    await shows(["No emergency in this period."]);
+    expect(!errors.length, "page errors: " + errors.join("; "));
   });
 
   await check("a profile draws past tracks", async () => {

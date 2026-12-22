@@ -541,7 +541,7 @@ From here on, "the test command" also has `--deselect tests/test_e2e_pages.py::E
   - Depends on: 2.2, 4.3
   - Verify: a route test with passes at 1 nm and 3 nm returns only the first, and `max_alt=10000` drops a 35,000 ft pass; `/overhead` in `pages.js` with a seeded pass's callsign
 
-- [ ] **6.4** Emergencies with replay
+- [x] **6.4** Emergencies with replay
   - Details: `GET /api/emergencies?days=7|30|400&squawk=&heard=1` and `GET /api/emergencies/<id>` (404 when unknown). `js/pages/emergencies.js` (new), route `/emergencies`, nav "Emergencies": filters for period, code (7500 unlawful interference, 7600 radio failure, 7700 general emergency) and "heard by my receiver"; a list; choosing one loads its track into `createTrackMap` with Play/Pause, 10x/30x/60x speed, a time slider, and time, height and speed at the cursor. Animate with `requestAnimationFrame`; stop it when another event is chosen. Note: "Codes are sometimes set by mistake or in training." The selected id is kept in the URL hash (`#id=12`) so it can be linked.
   - Depends on: 2.3, 5.3
   - Verify: route tests for the filters and a 404; in `pages.js` open the seeded emergency, press Play, and the slider value rises within 2 s
