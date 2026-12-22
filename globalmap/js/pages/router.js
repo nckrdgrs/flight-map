@@ -1,6 +1,6 @@
 "use strict";
 /* global $, schedule, setupScheduler, el, note, renderReport,
-   renderStats, renderCollection, renderAircraft,
+   renderStats, renderPatterns, renderCollection, renderAircraft,
    renderReceiver, renderMilitary, renderOverhead,
    renderEmergencies, renderVehicles */
 
@@ -19,6 +19,9 @@ const ROUTES = [
    render: () => renderReport("live"), every: 30000},
   {path: /^\/stats$/, title: "Stats", nav: {href: "/stats", label: "Stats"},
    render: () => renderStats(), every: 0},
+  {path: /^\/patterns$/, title: "Patterns",
+   nav: {href: "/patterns", label: "Patterns"},
+   render: () => renderPatterns(), every: 300000},
   {path: /^\/collection$/, title: "Collection",
    nav: {href: "/collection", label: "Collection"},
    render: () => renderCollection(), every: 0},

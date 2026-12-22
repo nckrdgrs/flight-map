@@ -136,6 +136,105 @@ class StatsTest(InsightsCase):
         self.assertEqual(insights.cache_s(self.at(13)), 600)
 
 
+class HeatmapTest(InsightsCase):
+    def hour(self, weeks_back, hour, civil, military=0):
+        ts = self.at(hour, day=days.shift(DAY, -7 * weeks_back))
+        self.sql("INSERT INTO rhythm_hours VALUES (?,0,?),(?,1,?)",
+                 (ts, civil, ts, military))
+        return ts
+
+    def test_slots_and_unusual_volume(self):
+        for week, (nine, ten) in enumerate(
+                [(200, 103), (100, 90), (90, 100), (100, 110)]):
+            ts = self.hour(week, 9, nine, military=10)
+            self.hour(week, 10, ten)
+            if week == 0:
+                doubled = ts
+        self.hour(0, 12, 7)     # still running at 12:30
+        self.hour(9, 9, 5000)   # over 8 weeks ago
+        data = insights.heatmap(self.at(12, 30))
+        # DAY is a Tuesday; both classes count.
+        self.assertEqual((data["mean"][1][9], data["n"][1][9]), (132.5, 4))
+        self.assertEqual((data["mean"][1][10], data["n"][1][10]),
+                         (100.8, 4))
+        self.assertEqual((data["mean"][1][12], data["n"][1][12]), (None, 0))
+        self.assertEqual(sum(map(sum, data["n"])), 8)
+        self.assertEqual(data["volume"], [
+            {"ts": doubled, "count": 210, "expected": 107, "pct": 97}])
+
+    def test_two_other_samples_are_too_few(self):
+        for week, civil in enumerate((300, 100, 100)):
+            self.hour(week, 9, civil)
+        self.assertEqual(insights.heatmap(self.at(12))["volume"], [])
+
+
+class RegularsTest(InsightsCase):
+    def visits(self, times, flight="EZY12AB"):
+        """Rows as visits_since() has them; times: [(days back,
+        hour, minute)]."""
+        return sorted(({"flight": flight, "hex": "40%04d" % back,
+                        "t": "A320", "min_ts": self.at(
+                            hour, minute, days.shift(DAY, -back))}
+                       for back, hour, minute in times),
+                      key=lambda r: r["min_ts"])
+
+    def status(self, times, now):
+        items = insights.regulars(self.visits(times), now)["items"]
+        return items[0]["status"] if items else None
+
+    def test_daily_flight(self):
+        week = [(back, 14, 5) for back in range(1, 8)]
+        data = insights.regulars(self.visits(week), self.at(15, 30))
+        self.assertEqual(data, {"total": 1, "items": [{
+            "flight": "EZY12AB", "op": "EZY", "t": "A320", "hex": "400001",
+            "days": 7, "usual_minute": 845, "status": "missing",
+            "today_ts": None}]})
+        self.assertEqual(self.status(week, self.at(13)), "due")
+        self.assertEqual(self.status(week, self.at(15)), "due")
+        self.assertEqual(self.status(week + [(0, 14, 20)],
+                                     self.at(15, 30)), "seen")
+        # Five of the last seven days are not daily.
+        self.assertEqual(self.status(week[:5], self.at(15, 30)),
+                         "not_today")
+
+    def test_weekly_flight(self):
+        weeks = [(7, 9, 0), (14, 9, 10), (28, 9, 5)]
+        self.assertIsNone(self.status(weeks, self.at(12)))  # 3 days
+        self.assertEqual(self.status(weeks + [(3, 9, 0)], self.at(12)),
+                         "missing")
+        self.assertEqual(self.status(weeks[:2] + [(3, 9, 0), (4, 9, 0)],
+                                     self.at(12)), "not_today")
+
+    def test_around_midnight(self):
+        late = [(back, 23, 50) for back in (2, 5, 8)]
+        early = [(back, 0, 10) for back in (3, 6, 9)]
+        item, = insights.regulars(self.visits(late + early),
+                                  self.at(12))["items"]
+        self.assertIn(item["usual_minute"], (1439, 0, 1))
+        self.assertEqual(item["days"], 6)
+        # Due at 00:05 today, it came ten minutes early.
+        times = [(back, 0, 5) for back in range(2, 9)]
+        self.assertEqual(self.status(times + [(1, 23, 55)], self.at(2)),
+                         "seen")
+        self.assertEqual(self.status(times, self.at(2)), "missing")
+
+    def test_scattered_times_are_no_regular(self):
+        self.assertIsNone(self.status(
+            [(back, back * 3, 0) for back in range(1, 8)], self.at(12)))
+
+    def test_order_and_limit(self):
+        rows = self.visits([(b, 9, 0) for b in range(8)], "SEEN1") \
+            + self.visits([(b, 20, 0) for b in range(1, 8)], "DUE1") \
+            + self.visits([(b, 11, 0) for b in range(1, 8)], "GONE2") \
+            + self.visits([(b, 10, 0) for b in range(1, 8)], "GONE1") \
+            + self.visits([(b, 8, 0) for b in range(9, 14)], "OLD1")
+        with mock.patch.object(insights, "REGULAR_ROWS", 4):
+            data = insights.regulars(rows, self.at(15))
+        self.assertEqual([r["flight"] for r in data["items"]],
+                         ["GONE1", "GONE2", "DUE1", "SEEN1"])
+        self.assertEqual(data["total"], 5)
+
+
 class CollectionTest(InsightsCase):
     def test_caught_and_missing(self):
         self.ledger("400001", "B738", visits=3, first_ts=self.at(9))

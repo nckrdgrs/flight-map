@@ -71,6 +71,37 @@ function lineChart(values, {labels, unit, digits = 0, every = 1}) {
       labels.map((label, i) => el("span", {text: i % every ? "" : label}))));
 }
 
+/* One cell per value, stronger for more. rows: [{label, values}];
+   null values leave a gap. labels (one per column), unit and every as
+   in columnChart. */
+function heatmapChart(rows, {labels, unit, every = 1}) {
+  const cells = rows.flatMap((row, y) => row.values.map((v, x) =>
+    ({v, x, y, name: row.label + " " + labels[x]}))).filter(c => c.v != null);
+  const low = cells.reduce((a, b) => b.v < a.v ? b : a);
+  const high = cells.reduce((a, b) => b.v > a.v ? b : a);
+  const count = c => fmtCount(Math.round(c.v)) + " " + unit;
+  const marks = cells.map(c => {
+    const title = svg("title", {});
+    title.textContent = c.name + ": " + count(c);
+    const share = high.v > low.v ? (c.v - low.v) / (high.v - low.v) : 1;
+    return svg("rect", {class: "mark", x: c.x + 0.04, y: c.y + 0.04, width: 0.92,
+                        height: 0.92, "fill-opacity": (0.12 + 0.88 * share).toFixed(2)},
+               title);
+  });
+  const highest = count(high) + " (" + high.name + ")";
+  return el("figure", {class: "page-chart heatmap"},
+    el("figcaption", {class: "muted", text: "Highest: " + highest}),
+    el("div", {class: "heatmap-rows", "aria-hidden": "true"},
+      rows.map(row => el("span", {text: row.label}))),
+    svg("svg", {viewBox: "0 0 " + labels.length + " " + rows.length,
+                preserveAspectRatio: "none", role: "img",
+                "aria-label": "Heatmap. Highest: " + highest + "."}, ...marks),
+    el("div", {class: "chart-labels", "aria-hidden": "true"},
+      labels.map((text, i) => el("span", {text: i % every ? "" : text}))),
+    el("div", {class: "heatmap-scale muted"}, fmtCount(Math.round(low.v)),
+      el("span", {"aria-hidden": "true"}), count(high)));
+}
+
 /* ---------- range by bearing ----------
    sectors, previous: [{bearing_deg, max_nm}] around the compass;
    previous may be null. dead: /api/coverage's dead_sectors. */
@@ -121,6 +152,6 @@ function polarChart(sectors, previous, dead) {
 }
 
 Object.assign(globalThis, {
-  HOURS, columnChart, lineChart, polarChart,
+  HOURS, columnChart, lineChart, heatmapChart, polarChart,
 });
 })();

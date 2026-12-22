@@ -4,11 +4,13 @@ needs the history database to be on (httpapi/pages.py checks)."""
 import heapq
 import math
 import re
+import statistics
 import time
 from collections import Counter
 
 import airports
 import airspace
+import anomalies
 import config
 import countries
 import dayreport
@@ -19,6 +21,7 @@ import icons
 import net
 import operators
 import planealert
+import values
 
 TOP_ROWS = 20
 RECORD_ROWS = 5
@@ -26,6 +29,17 @@ GAP_ROWS = 10
 PASS_ROWS = 50
 VEHICLE_ROWS = 500
 SPECIAL_ROWS = 500
+HEATMAP_DAYS = 56
+VOLUME_DAYS = 7
+VOLUME_MIN_OTHERS = 3   # samples of the same hour to compare with
+REGULAR_DAYS = 28
+REGULAR_ROWS = 300
+MIN_REGULAR_DAYS = 4
+MAX_SPREAD_MIN = 45      # mean distance from the usual time
+LATE_MIN = 60
+ANOMALY_DAYS = 7
+ANOMALY_ROWS = 300       # of each kind
+GPS_ALERT_AIRCRAFT = 3   # in one clock hour
 AIRPORT_NM = 4          # a vehicle this close belongs to the airport
 AIRPORT_CELL = 0.05     # degrees: vehicles looked up together
 NEW_DAYS = 30
@@ -232,6 +246,148 @@ def special(days_back, category=None):
                 counts.items(), key=lambda kv: (-kv[1], kv[0]))],
             "items": items, "total": len(wanted),
             "plane_alert_enabled": config.PLANE_ALERT_ENABLE}
+
+
+def heatmap(now=None):
+    """Aircraft per hour on the whole map by local weekday (Monday
+    first) and clock hour: mean and n (samples) as 7 x 24 lists, and
+    volume, last week's hours far from the others of their slot."""
+    now = time.time() if now is None else now
+    running = now // 3600 * 3600
+    slots = {}
+    for b in historydb.history.rhythm(days=HEATMAP_DAYS, now=now)["buckets"]:
+        if b["ts"] < running:
+            t = time.localtime(b["ts"])
+            slots.setdefault((t.tm_wday, t.tm_hour), []).append(
+                (b["ts"], b["military"] + b["civil"]))
+    mean = [[None] * 24 for _ in range(7)]
+    n = [[0] * 24 for _ in range(7)]
+    volume = []
+    for (day, hour), samples in slots.items():
+        mean[day][hour] = round(statistics.fmean(c for _, c in samples), 1)
+        n[day][hour] = len(samples)
+        if len(samples) <= VOLUME_MIN_OTHERS:
+            continue
+        for ts, count in samples:
+            if ts < now - VOLUME_DAYS * 86400:
+                continue
+            others = [c for other, c in samples if other != ts]
+            usual = statistics.fmean(others)
+            if abs(count - usual) > max(3 * statistics.stdev(others),
+                                        0.25 * usual):
+                volume.append({"ts": ts, "count": count,
+                               "expected": round(usual),
+                               "pct": round(100 * (count - usual) / usual)})
+    volume.sort(key=lambda v: -v["ts"])
+    return {"mean": mean, "n": n, "volume": volume}
+
+
+def _minute(ts):
+    t = time.localtime(ts)
+    return t.tm_hour * 60 + t.tm_min + t.tm_sec / 60
+
+
+def _off(minute, usual):
+    """Minutes from usual to minute around the clock, -720..720."""
+    return (minute - usual + 720) % 1440 - 720
+
+
+def _usual_minute(minutes):
+    """The circular mean of minutes since midnight, or None when
+    they are scattered."""
+    angles = [m * math.pi / 720 for m in minutes]
+    usual = math.atan2(sum(map(math.sin, angles)),
+                       sum(map(math.cos, angles))) * 720 / math.pi
+    spread = statistics.fmean(abs(_off(m, usual)) for m in minutes)
+    return round(usual) % 1440 if spread <= MAX_SPREAD_MIN else None
+
+
+def _regular(rows, now):
+    """The regulars() row of one callsign's visits, or None."""
+    firsts = {}
+    for row in rows:
+        firsts.setdefault(days.day_key(row["min_ts"]), row["min_ts"])
+    if len(firsts) < MIN_REGULAR_DAYS:
+        return None
+    usual = _usual_minute([_minute(ts) for ts in firsts.values()])
+    if usual is None:
+        return None
+    came = {}
+    for row in rows:
+        # A flight due around midnight belongs to the day it was due.
+        off = _off(_minute(row["min_ts"]), usual)
+        due_ts = row["min_ts"] - off * 60 if abs(off) <= 180 \
+            else row["min_ts"]
+        came.setdefault(days.day_key(due_ts), row["min_ts"])
+    today = days.day_key(now)
+    expected = sum(days.shift(today, -7 * n) in came
+                   for n in range(1, 5)) >= 3 \
+        or sum(days.shift(today, -n) in came for n in range(1, 8)) >= 6
+    if today in came:
+        status = "seen"
+    elif not expected:
+        status = "not_today"
+    else:
+        status = "missing" if _minute(now) > usual + LATE_MIN else "due"
+    last = rows[-1]
+    return {"flight": last["flight"], "op": operators.code(last["flight"]),
+            "t": last["t"], "hex": last["hex"], "days": len(came),
+            "usual_minute": usual, "status": status,
+            "today_ts": came.get(today)}
+
+
+def regulars(rows, now):
+    """Callsigns that pass nearby at about the same time on several
+    days, from visits_since() rows: {items, total}, those that did
+    not show up today first."""
+    flights = {}
+    for row in rows:
+        flights.setdefault(row["flight"], []).append(row)
+    found = [r for r in (_regular(v, now) for v in flights.values()) if r]
+    order = ("missing", "due", "seen", "not_today")
+    found.sort(key=lambda r: (order.index(r["status"]), r["usual_minute"],
+                              r["flight"]))
+    return {"items": found[:REGULAR_ROWS], "total": len(found)}
+
+
+def _gps_alert(items):
+    """{ts, aircraft} of the latest clock hour in which several
+    aircraft lost their GPS accuracy, or None."""
+    hours = {}
+    for item in items:
+        t = time.localtime(item["ts"])
+        start = int(item["ts"]) - t.tm_min * 60 - t.tm_sec
+        hours.setdefault(start, set()).add(item["hex"])
+    busy = [ts for ts, found in hours.items()
+            if len(found) >= GPS_ALERT_AIRCRAFT]
+    return {"ts": max(busy), "aircraft": len(hours[max(busy)])} \
+        if busy else None
+
+
+def patterns(now=None):
+    """What /api/patterns sends."""
+    now = time.time() if now is None else now
+    hist = historydb.history
+    traffic = heatmap(now)
+    # Whole days: a flight of 28 days ago counts all day today.
+    first = days.shift(days.day_key(now), -REGULAR_DAYS)
+    regular = regulars(hist.visits_since(days.day_bounds(first)[0]), now)
+    found = {kind: hist.anomalies(now - ANOMALY_DAYS * 86400, kind=kind,
+                                  limit=ANOMALY_ROWS + 1)
+             for kind in anomalies.KINDS}
+    return {
+        "heatmap": {"mean": traffic["mean"], "n": traffic["n"]},
+        "volume": traffic["volume"],
+        "regulars": regular["items"], "regulars_total": regular["total"],
+        "anomalies": sorted((a for rows in found.values()
+                             for a in rows[:ANOMALY_ROWS]),
+                            key=lambda a: -a["ts"]),
+        "anomalies_truncated": any(len(rows) > ANOMALY_ROWS
+                                   for rows in found.values()),
+        "gps_alert": _gps_alert(found["gps-degraded"]),
+        "nearby_radius_nm": config.NEARBY_RADIUS_NM,
+        "receiver_set": values.valid_lat_lon(config.RECEIVER_LAT,
+                                             config.RECEIVER_LON)}
 
 
 def _vehicle_kind(category, t):

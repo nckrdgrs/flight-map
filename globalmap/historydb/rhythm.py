@@ -3,6 +3,7 @@ rhythm chart (History mixin)."""
 import threading
 import time
 
+from .ground import NOT_GROUND
 from .reports import icon_coverage_settings
 
 
@@ -99,7 +100,7 @@ class RhythmMixin:
     def build_rhythm_rollup(self, max_hours=48, now=None,
                             deadline_s=None, hours=None):
         """Finalize hourly distinct-aircraft counts (military vs
-        civil) into rhythm_hours, newest missing hour first,
+        civil, no ground vehicles) into rhythm_hours, newest missing hour first,
         bounded per call and resumable. Each hour is one indexed
         ts-range COUNT(DISTINCT hex) -- exact, and the chart
         request path never scans positions. Returns hours
@@ -120,8 +121,8 @@ class RhythmMixin:
                 counts = {0: 0, 1: 0}
                 for mil, n in self._reader().execute(
                         "SELECT military, COUNT(DISTINCT hex)"
-                        " FROM positions WHERE ts>=? AND ts<?"
-                        " GROUP BY military", (hour, hour + 3600)):
+                        " FROM positions WHERE ts>=? AND ts<? AND "
+                        + NOT_GROUND + " GROUP BY military", (hour, hour + 3600)):
                     counts[1 if mil else 0] = n or 0
                 with self._lock:
                     self._conn.executemany(
@@ -226,8 +227,8 @@ class RhythmMixin:
             b = {"ts": hour, "military": 0, "civil": 0}
             for mil, n in self._reader().execute(
                     "SELECT military, COUNT(DISTINCT hex)"
-                    " FROM positions WHERE ts>=? AND ts<=?"
-                    " GROUP BY military", (hour, now)):
+                    " FROM positions WHERE ts>=? AND ts<=? AND "
+                    + NOT_GROUND + " GROUP BY military", (hour, now)):
                 b["military" if mil else "civil"] = n or 0
             if b["military"] or b["civil"] or hour in buckets:
                 buckets[hour] = b

@@ -1,5 +1,6 @@
 """Nearby visits: one row per pass within NEARBY_RADIUS_NM of the
-receiver, from any source, with its closest point (History mixin)."""
+receiver, from any source, with its closest point. Also the log of
+anomalies found there (History mixin)."""
 import time
 
 import values
@@ -13,6 +14,8 @@ SEGMENT_S = 120   # positions this close are joined by a line
 
 COLS = ("hex", "flight", "type", "reg", "military", "start_ts",
         "end_ts", "min_nm", "min_ts", "min_alt", "low_alt")
+# In the order of the table's columns.
+ANOMALY_KEYS = ("ts", "hex", "kind", "flight", "t", "lat", "lon", "detail")
 
 
 def _text(value):
@@ -182,3 +185,26 @@ class NearbyMixin:
         """One aircraft's visits, newest first."""
         return self._visit_rows(
             "hex=? ORDER BY start_ts DESC LIMIT ?", (hex_id, int(limit)))
+
+    # ---- anomalies ----
+    def log_anomaly(self, item):
+        """Store one item as anomalies() returns it."""
+        if not self.enabled:
+            return
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO anomalies VALUES (?,?,?,?,?,?,?,?)",
+                [item[k] for k in ANOMALY_KEYS])
+
+    def anomalies(self, since, kind=None, limit=500):
+        """Logged anomalies, newest first."""
+        if not self.enabled:
+            return []
+        where, args = "ts>=?", [since]
+        if kind is not None:
+            where += " AND kind=?"
+            args.append(kind)
+        return [dict(zip(ANOMALY_KEYS, r)) for r in self._reader().execute(
+            "SELECT ts,hex,kind,flight,type,lat,lon,detail FROM anomalies"
+            " WHERE %s AND %s ORDER BY ts DESC LIMIT ?"
+            % (where, NOT_GROUND), args + [int(limit)])]

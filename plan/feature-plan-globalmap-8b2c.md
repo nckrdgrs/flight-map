@@ -550,12 +550,12 @@ From here on, "the test command" also has `--deselect tests/test_e2e_pages.py::E
 
 ### Phase 7: Patterns
 
-- [ ] **7.1** Heatmap and unusual volume
+- [x] **7.1** Heatmap and unusual volume
   - Details: `insights.heatmap(now)`: `historydb.history.rhythm(days=56)` buckets, military plus civil, grouped by local weekday (Monday first) and clock hour, leaving out the running hour. Returns `mean` and `n` as 7 × 24 arrays. `volume`: each completed hour of the last 7 days compared with the other samples of its slot; listed when there are at least 3 others and `abs(x - mean) > max(3 * stdev, 0.25 * mean)`, as `{ts, count, expected, pct}`.
   - Depends on: 5.1
   - Verify: tests with a seeded `rhythm_hours`: the slot mean is right, a doubled hour is listed, a normal one is not
 
-- [ ] **7.2** Regulars
+- [x] **7.2** Regulars
   - Details: pure `insights.regulars(rows, now)` on `visits_since(now - 28*86400)`:
     - Per callsign keep the first visit of each local day and its `min_ts`. Need at least 4 different days.
     - Usual time: circular mean of minutes since midnight. Keep it only when the mean absolute circular deviation is at most 45 minutes.
@@ -565,7 +565,7 @@ From here on, "the test command" also has `--deselect tests/test_e2e_pages.py::E
   - Depends on: 2.2
   - Verify: tests for: daily at 14:05 and absent at 15:30 -> missing; same at 13:00 -> due; times around midnight average to midnight, not noon; scattered times -> not listed
 
-- [ ] **7.3** Detect and log anomalies
+- [x] **7.3** Detect and log anomalies
   - Details:
     - `merge.py`, `normalize()`: after `rec.update(...)` set `rec["_nac_p"] = row.get("nac_p")` if finite else `None` (always set, so `_carry_forward` never revives an old one). `merge_partial()` builds its own record: set `_nac_p` to `None` there too, in its position branch. Underscore keys never reach the API or the storage layers.
     - `reports.py`, `corridors(self, days=7, cell=0.25, limit=300, source=None, max_rows=600000)`: with `source` add `AND source=?`; replace the literals 600001/600000 with `max_rows + 1` / `max_rows`. Defaults keep today's behaviour for `analysis.corridors_cached`.
@@ -580,7 +580,7 @@ From here on, "the test command" also has `--deselect tests/test_e2e_pages.py::E
   - Depends on: 2.2
   - Verify: `python3 -m pytest -q tests/test_anomalies.py tests/test_analysis.py tests/test_merge.py` (first one new) -> passes: a circling trail logs one orbit across two runs; a `nac_p` drop from 9 to 0 held 60 s logs once; one from 3 to 0 does not; existing deviation tests are unchanged
 
-- [ ] **7.4** Patterns page
+- [x] **7.4** Patterns page
   - Details: `GET /api/patterns`, cached 300 s: `{heatmap, volume, regulars, regulars_total, anomalies (last 7 days), gps_alert, nearby_radius_nm, receiver_set}`. `gps_alert` is `{ts, aircraft}` for the latest clock hour with at least 3 distinct `gps-degraded` hexes, else null. `js/pages/patterns.js` (new), route `/patterns`, nav "Patterns", `every: 300000`: heatmap ("Average aircraft per hour, last 8 weeks, whole map"); GPS notice ("3 aircraft lost GPS accuracy around 14:00: possible jamming"); Regulars, missing first ("Did not show up", "Expected later", "Came today", "Other regulars"); anomalies filtered by kind, with unusual volume. State "within 100 nm of your receiver" for the last two. Too little data: "Regulars appear after about a week of recording."
   - Depends on: 7.1, 7.2, 7.3
   - Verify: a route test for the shape and for `gps_alert`; `/patterns` in `pages.js` with a seeded regular's callsign
@@ -706,3 +706,12 @@ Independently reviewed on 2026-12-22 by a read-only subagent: 1 blocker, 8 gaps,
   - For later pages: `ui.js` now shares `fmtDayTime`, `fmtFeet`, `choice` and `pageFilters`; `charts.js` has `lineChart` and `polarChart`.
   - Browser test: the seeded record range is now 423.4 nm, because the live feed reaches 252 nm.
   - Phase check: both browser tests and the test command pass; lint has no errors.
+- 2026-12-22: Phase 7 done. Corrections, none of which changes a planned table:
+  - 7.1: `rhythm_hours` leaves out ground vehicles from now on, also for the map's rhythm chart. Hours stored before this keep the vehicles they counted.
+  - 7.2: a flight up to 3 hours from its usual time counts for the day it was due, so one due at 00:05 that comes at 23:55 is not "missing". The visits are read from the start of the day 28 days back; `now - 28*86400` would drop that day's flight for part of today.
+  - 7.2: a flight due after 23:00 is never "missing", because the day ends before it is an hour late.
+  - 7.3: `detect(recs, now)` gets the recorder's `flying`, by the rule for ground vehicles. `anomalies()` takes an optional `kind`.
+  - 7.3: before measuring the turn, trail points less than 0.25 nm apart are left out. `_trail_bearings()` ignores steps under 0.2 nm, so an aircraft slower than about 140 kt with a position every 5 s would never orbit. The map's own detector (`interesting_aircraft()`) still has that limit.
+  - 7.4: the latest 300 anomalies of each kind are sent, so frequent orbits cannot push out the others; `anomalies_truncated` says when there are more. The kind filter is kept in the address.
+  - Measured: one detector run takes 0.6 s with 1,500 aircraft nearby, 1.7 s when it also scans the corridors (every 6 hours). Regulars from 140,000 visits take 0.9 s, at most every 5 minutes.
+  - Phase check: both browser tests and the test command pass; lint has no errors. A live run with a slow circling aircraft logged one orbit.

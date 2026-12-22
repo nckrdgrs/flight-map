@@ -108,10 +108,12 @@ class ReportsMixin:
     locks and settings (self.*) set up in History.__init__.
     """
 
-    def corridors(self, days=7, cell=0.25, limit=300):
+    def corridors(self, days=7, cell=0.25, limit=300, source=None,
+                  max_rows=600000):
         """Heuristic route corridors: directed transitions between
         grid cells from recorded tracks, plus dominant heading per
-        busy cell (used for deviation detection)."""
+        busy cell (used for deviation detection). source: only
+        positions from that one."""
         if not self.enabled:
             return {"edges": [], "cells": [], "truncated": False}
         since = time.time() - days * 86400
@@ -121,9 +123,12 @@ class ReportsMixin:
         rows = self._reader().execute(
             "SELECT hex,ts,lat,lon FROM positions WHERE ts>=?"
             " AND lat IS NOT NULL AND lon IS NOT NULL"
-            " ORDER BY ts DESC LIMIT 600001", (since,)).fetchall()
-        truncated = len(rows) > 600000
-        rows = sorted(rows[:600000], key=lambda r: (r[0], r[1]))
+            + (" AND source=?" if source else "")
+            + " ORDER BY ts DESC LIMIT ?",
+            (since, *([source] if source else []),
+             max_rows + 1)).fetchall()
+        truncated = len(rows) > max_rows
+        rows = sorted(rows[:max_rows], key=lambda r: (r[0], r[1]))
         edges = {}
         cell_dir = {}
         prev = {}

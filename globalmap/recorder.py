@@ -14,6 +14,7 @@ import geofences
 import hotcold
 import feedhealth
 import analysis
+import anomalies
 import days
 import dayreport
 
@@ -129,6 +130,12 @@ def recorder():
                                st["max_range_nm"], now=now)
             except Exception as exc:
                 _warn("history sample", exc)
+            if config.RECEIVER_LAT is not None:
+                try:
+                    logger.debug("stage: anomalies")
+                    anomalies.detect(flying, now)
+                except Exception as exc:
+                    _warn("anomaly detection", exc)
             try:
                 stored = dayreport.finalise_due(now)
                 if stored is not None:

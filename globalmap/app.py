@@ -13,6 +13,7 @@ modules, each describing what it owns in its docstring:
   countries, operators      country by hex; airline names by callsign
   planealert, watchlists    plane-alert-db; named watchlists
   alerts, analysis          alert rules/webhooks; detectors
+  anomalies                 unusual flying nearby, logged
   historydb/                SQLite history (History + mixins)
   stores, hotcold           storage layers; compaction + routed reads
   recorder                  the background loop

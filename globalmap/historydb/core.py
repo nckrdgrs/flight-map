@@ -204,6 +204,12 @@ class History(SightingsMixin, CoverageMixin, RhythmMixin, ReportsMixin,
                 " ON nearby_visits(start_ts)",
                 "CREATE INDEX IF NOT EXISTS idx_visit_hex"
                 " ON nearby_visits(hex, start_ts)",
+                # Unusual flying near the receiver (see anomalies.py).
+                "CREATE TABLE IF NOT EXISTS anomalies ("
+                " ts REAL, hex TEXT, kind TEXT, flight TEXT,"
+                " type TEXT, lat REAL, lon REAL, detail TEXT)",
+                "CREATE INDEX IF NOT EXISTS idx_anomaly_ts"
+                " ON anomalies(ts)",
                 # One row per 7500/7600/7700 event (see
                 # emergencies.py); track is JSON
                 # [[ts, lat, lon, alt, gs], ...].
@@ -386,6 +392,7 @@ class History(SightingsMixin, CoverageMixin, RhythmMixin, ReportsMixin,
         with self._lock:
             for table, days in (("source_samples", 7),
                                 ("stats_samples", 90),
+                                ("anomalies", 90),
                                 ("visitor_log", 365)):
                 self._conn.execute(
                     "DELETE FROM %s WHERE ts < ?" % table,

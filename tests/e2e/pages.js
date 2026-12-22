@@ -29,6 +29,9 @@ const PAGES = [
   {path: "/stats", nav: "Stats", expect: [
     "Aircraft seen305", "Types12", "G-SEED · A32042", "423.4", "45,000",
     "absent 12 days", "DH8D"]},
+  {path: "/patterns", nav: "Patterns", expect: [
+    "Highest: 123 aircraft (Mon 23:00)", "3 aircraft lost GPS accuracy around",
+    "REG77DH8D12:0028", "ODD34A320Orbit720 degrees of turn", "33118-72%"]},
   {path: "/collection", nav: "Collection", expect: [
     "Caught 12 of 268 types", "Helicopters (0 of 43)", "DH8D1"]},
   {path: "/receiver", nav: "Receiver", expect: [
@@ -213,6 +216,16 @@ function expect(cond, msg) { if (!cond) throw new Error(msg); }
     await shows(["All categories (1)"]);
     await page.goto(BASE + "/military?category=nope");
     await shows(["No aircraft of this category in this period."]);
+  });
+
+  await check("the patterns page filters anomalies", async () => {
+    await page.goto(BASE + "/patterns");
+    await shows(["ODD34", "ODD44"]);
+    expect(await page.locator(".heatmap .mark").count() === 168, "heatmap cells");
+    await page.getByLabel("Kind").selectOption("orbit");
+    await page.waitForURL("**/patterns?kind=orbit");
+    await shows(["ODD34"]);
+    expect(!(await page.textContent("#pageMain")).includes("ODD44"), "other kinds are listed");
   });
 
   await check("the overhead log filters by height and sorts", async () => {

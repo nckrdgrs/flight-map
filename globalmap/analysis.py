@@ -559,15 +559,13 @@ def corridors_cached(days=7):
     return _corridor_cache["data"]
 
 
-def deviations():
-    """Live aircraft flying against their cell's dominant heading."""
-    data = corridors_cached()
+def deviation_items(data, recs):
+    """The records flying against their cell's dominant heading in
+    data, a corridors() result."""
     cells = {(round(c["lat"], 3), round(c["lon"], 3)): c
              for c in data["cells"]}
     cell = data["cells"][0]["cell"] if data["cells"] else 0.25
     out = []
-    with airspace.lock:
-        recs = [dict(r) for r in airspace.aircraft.values()]
     for rec in recs:
         if not values.finite_number(rec.get("track")):
             continue
@@ -591,7 +589,15 @@ def deviations():
                                       rec["track"], info["bearing_deg"],
                                       (info["bearing_deg"] + 180) % 360,
                                       info["count"])})
-    return {"items": out}
+    return out
+
+
+def deviations():
+    """Live aircraft flying against their cell's dominant heading."""
+    data = corridors_cached()
+    with airspace.lock:
+        recs = [dict(r) for r in airspace.aircraft.values()]
+    return {"items": deviation_items(data, recs)}
 
 
 def receiver_stats():

@@ -39,6 +39,22 @@ class NormalizeTest(unittest.TestCase):
         self.assertEqual(rec["flight"], "UAL123")
         self.assertEqual(rec["_pos_time"], 998.0)
 
+    def test_position_accuracy_is_never_carried_over(self):
+        def merged(source, ts, **row):
+            merge.merge(merge.normalize({"now": ts, "aircraft": [
+                dict(row, hex="abc123", lat=1.0, lon=2.0)]}, source, ts))
+            return airspace.aircraft["abc123"]["_nac_p"]
+        self.addCleanup(airspace.aircraft.clear)
+        airspace.aircraft.clear()
+        self.assertEqual(merged("local", NOW, nac_p=9), 9)
+        self.assertIsNone(merged("adsbfi", NOW + 5))
+        self.assertEqual(merged("local", NOW + 10, nac_p=0), 0)
+        self.assertIsNone(merged("local", NOW + 15, nac_p="9"))
+        merged("local", NOW + 20, nac_p=9)
+        merge.merge_partial("abc123", {"lat": 1.0, "lon": 2.0}, "adsbhub",
+                            NOW + 25)
+        self.assertIsNone(airspace.aircraft["abc123"]["_nac_p"])
+
     def test_v2_payload_ms_timestamp(self):
         payload = {"now": 1000000000000, "ac": [  # ms epoch, v2 style
             {"hex": "abc123", "lat": 1.0, "lon": 2.0, "seen_pos": 5}]}
