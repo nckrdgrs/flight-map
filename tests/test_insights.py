@@ -32,6 +32,91 @@ class InsightsCase(ReportCase):
         self.ledger("a00001", "", "N1", 3)
 
 
+class CountryTest(InsightsCase):
+    def country(self, code="GB"):
+        with mock.patch.object(operators, "_names", {}):
+            return insights.country(code, self.at(12))
+
+    def vehicle(self, hex_id):
+        self.sql("INSERT INTO ground_vehicles VALUES (?,'C2',?,0,0)",
+                 (hex_id, self.start))
+
+    def test_all_countries(self):
+        self.seed_ledger()
+        self.ledger("400099", visits=99)
+        self.vehicle("400099")
+        data = insights.all_countries()
+        self.assertEqual(data["unknown"], 1)
+        self.assertEqual(
+            [(e["code"], e["name"], e["aircraft"], e["military"],
+              e["visits"]) for e in data["items"]],
+            [("GB", "United Kingdom", 2, 0, 11),
+             ("US", "United States", 2, 1, 4),
+             ("DE", "Germany", 1, 0, 9)])
+        self.assertEqual(data["items"][0]["last_ts"], self.start)
+
+    def test_only_its_own_aircraft(self):
+        self.seed_ledger()
+        # Around the borders of 400000-43ffff, and no ICAO address.
+        for hex_id in ("3fffff", "400000", "43ffff", "440000", "~400001",
+                       "4000011"):
+            self.ledger(hex_id)
+        self.ledger("400099", "GND", visits=999)
+        self.vehicle("400099")
+        data = self.country()
+        self.assertEqual((data["name"], data["total"], data["visits"],
+                          data["military"], data["distinct"]),
+                         ("United Kingdom", 4, 13, 0,
+                          {"types": 1, "operators": 1}))
+        self.assertEqual(data["first_ts"], self.start - 90 * 86400)
+        self.assertEqual([r["hex"] for r in data["top_airframes"]],
+                         ["400001", "400002", "400000", "43ffff"])
+        self.assertEqual(data["top_types"], [{"key": "A320", "n": 2}])
+        self.assertEqual(data["top_operators"], [{"key": "EZY", "n": 2}])
+        self.assertEqual(self.country("US")["military"], 1)
+
+    def test_days_and_records(self):
+        self.ledger("400001", "A320", "EZY1", reg="G-EZAA")
+        self.flew("400001", alt=38000, nm=100.5)
+        self.flew("400001", day=days.shift(DAY, -1), alt=39000)
+        self.flew("400002", alt=36000, gs=500)
+        self.flew("3c6444", alt=45000, gs=600, nm=300)
+        # One day too old.
+        self.flew("400003", day=days.shift(DAY, -30), alt=50000)
+        data = self.country()
+        self.assertEqual(len(data["per_day"]), 30)
+        self.assertEqual(data["per_day"][-2:], [
+            {"day": "2026-12-21", "n": 1}, {"day": "2026-12-22", "n": 2}])
+        self.assertEqual(
+            {kind: [(r["hex"], r["r"], r["value"], r["ts"]) for r in rows]
+             for kind, rows in data["records"].items()},
+            {"furthest": [("400001", "G-EZAA", 100.5, self.at(12))],
+             "highest": [("400001", "G-EZAA", 39000,
+                          self.at(12, day=days.shift(DAY, -1))),
+                         ("400002", "", 36000, self.at(12))],
+             "fastest": [("400002", "", 500, self.at(12))]})
+
+    def test_pages_and_orders(self):
+        for i, visits in enumerate((5, 9, 1)):
+            self.ledger("40000%d" % i, visits=visits,
+                        first_ts=self.start - 100 * i)
+        with mock.patch.object(insights, "COUNTRY_ROWS", 2):
+            for order, page, want in (
+                    ("last", 1, ["400000", "400001"]),
+                    ("last", 2, ["400002"]), ("last", 3, []),
+                    ("visits", 1, ["400001", "400000"]),
+                    ("first", 2, ["400002"])):
+                self.assertEqual(
+                    [r["hex"] for r in insights.country_aircraft(
+                        "GB", order, page)], want, (order, page))
+
+    def test_nothing_recorded(self):
+        data = self.country("FR")
+        self.assertEqual((data["total"], data["first_ts"]), (0, None))
+        self.assertEqual(insights.all_countries(),
+                         {"items": [], "unknown": 0})
+
+
 class StatsTest(InsightsCase):
     def stats(self, hour=12):
         return insights.stats(self.at(hour))
@@ -62,9 +147,9 @@ class StatsTest(InsightsCase):
             {"key": "EZY", "n": 2, "name": "easyJet"},
             {"key": "DLH", "n": 1}])
         self.assertEqual(data["top_countries"], [
-            {"key": "United Kingdom", "n": 2},
-            {"key": "United States", "n": 2},
-            {"key": "Germany", "n": 1}, {"key": "Unknown", "n": 1}])
+            {"key": "United Kingdom", "n": 2, "code": "GB"},
+            {"key": "United States", "n": 2, "code": "US"},
+            {"key": "Germany", "n": 1, "code": "DE"}, {"key": "Unknown", "n": 1}])
         # Free text is no type designator.
         self.assertEqual([e["t"] for e in data["rarest_types"]],
                          ["B52", "B738", "A320"])
@@ -378,7 +463,8 @@ class YearTest(InsightsCase):
             {"key": "EZY", "n": 3, "name": "easyJet"},
             {"key": "DLH", "n": 1}])
         self.assertEqual(data["countries"][0],
-                         {"key": "United Kingdom", "n": 4})
+                         {"key": "United Kingdom", "n": 4,
+                          "code": "GB"})
         self.assertEqual([(r["hex"], r["value"])
                           for r in data["records"]["highest"]],
                          [("400001", 41000)])

@@ -27,6 +27,7 @@ ENDPOINTS = ["/api/report/live", "/api/report/2026-12-22",
              "/api/report/nonsense", "/api/report-days",
              "/api/live-events", "/api/page-stats",
              "/api/collection",
+             "/api/countries", "/api/country/GB", "/api/country/XX",
              "/api/aircraft-profile/400001", "/api/aircraft-profile/no.hex",
              "/api/vehicles", "/api/receiver-history", "/api/patterns",
              "/api/airport-movements", "/api/airport-movements?day=x",
@@ -102,6 +103,24 @@ class PagesApiTest(test_dayreport.ReportCase):
         data, code = self.get("/api/collection")
         self.assertEqual((code, data["caught"], data["total"]),
                          (200, 2, 268))
+
+    def test_countries(self):
+        self.seed()
+        data, code = self.get("/api/countries")
+        self.assertEqual((code, sum(e["aircraft"] for e in data["items"])
+                          + data["unknown"]), (200, 4))
+
+    def test_country(self):
+        self.seed()
+        for path in ("US", "us?order=visits&page=1"):
+            data, code = self.get("/api/country/" + path)
+            self.assertEqual((code, data["code"], data["page"]),
+                             (200, "US", 1), path)
+            self.assertIn("ae0001", [r["hex"] for r in data["items"]])
+        for bad in ("XX", "USA", "a/b"):
+            self.assertEqual(self.get("/api/country/" + bad)[1], 404, bad)
+        for bad in ("order=hex", "page=0", "page=x", "page=-1"):
+            self.assertEqual(self.get("/api/country/US?" + bad)[1], 400, bad)
 
     def test_aircraft_profile(self):
         self.seed()

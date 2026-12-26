@@ -27,10 +27,24 @@ class CountryTest(unittest.TestCase):
 
     def test_table(self):
         self.assertEqual(len(countries.RANGES), 188)
-        for start, end, name in countries.RANGES:
+        for start, end, name, _code in countries.RANGES:
             self.assertLess(start, end, name)
         for a, b in zip(countries.RANGES, countries.RANGES[1:]):
             self.assertLess(a[1], b[0], (a, b))
+
+    def test_codes(self):
+        # One range, one name and one code per country.
+        self.assertEqual(len(countries.NAMES), 188)
+        self.assertEqual(len(countries.CODES), 188)
+        for code, name in countries.NAMES.items():
+            self.assertRegex(code, r"^[A-Z]{2}$", name)
+        for name, code in (("United Kingdom", "GB"), ("Germany", "DE"),
+                           ("Switzerland", "CH"), ("Turkey", "TR"),
+                           ("Democratic Republic of the Congo", "CD"),
+                           ("Republic of the Congo", "CG"),
+                           ("Niger", "NE"), ("Nigeria", "NG")):
+            self.assertEqual(countries.CODES[name], code)
+        self.assertEqual(countries.SPANS["ZW"], ("004000", "0043ff"))
 
 
 if __name__ == "__main__":

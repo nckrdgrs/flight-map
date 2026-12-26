@@ -45,6 +45,8 @@ MOVEMENT_ROWS = 500
 AIRPORT_NM = 4          # a vehicle this close belongs to the airport
 AIRPORT_CELL = 0.05     # degrees: vehicles looked up together
 NEW_DAYS = 30
+COUNTRY_DAYS = 30       # of a country's records and daily counts
+COUNTRY_ROWS = 200      # aircraft per page
 YEAR_ROWS = 10
 YEAR_PICKS = 12
 FULL_DAY_PCT = 90       # recorder uptime of a day that can be quietest
@@ -146,7 +148,7 @@ def stats(now=None):
         "top_types": heapq.nsmallest(TOP_ROWS, types, key=lambda e: (
             -e["aircraft"], -e["visits"], e["t"])),
         "top_operators": dayreport._top(codes, names),
-        "top_countries": dayreport._top(nations),
+        "top_countries": dayreport._top_countries(nations),
         "rarest_types": heapq.nsmallest(
             TOP_ROWS, (e for e in types if TYPE_RE.fullmatch(e["t"])),
             key=lambda e: (e["aircraft"], e["visits"], e["t"])),
@@ -154,6 +156,92 @@ def stats(now=None):
         "longest_gaps": [_aircraft(row, gap_s=row[8], returned_ts=row[9])
                          for row in hist.longest_gaps(GAP_ROWS)],
         "new_per_day": _new_per_day(now)}
+
+
+def all_countries():
+    """What /api/countries sends: every country with aircraft in the
+    ledger, most aircraft first, and how many have no country."""
+    found, unknown = {}, 0
+    for row in historydb.history.ledger():
+        name = countries.country_for_hex(row[0])
+        if name is None:
+            unknown += 1
+            continue
+        entry = found.get(name)
+        if entry is None:
+            entry = found[name] = {
+                "code": countries.CODES[name], "name": name, "aircraft": 0,
+                "military": 0, "visits": 0, "last_ts": 0}
+        entry["aircraft"] += 1
+        entry["military"] += bool(row[6])
+        entry["visits"] += row[7]
+        entry["last_ts"] = max(entry["last_ts"], row[2])
+    return {"items": sorted(found.values(), key=lambda e: (
+                -e["aircraft"], e["name"])),
+            "unknown": unknown}
+
+
+def _country_days(span, now):
+    """(per_day, records) of a country's last COUNTRY_DAYS days."""
+    hist = historydb.history
+    today = days.day_key(now)
+    per_day = []
+    best = {"furthest": {}, "highest": {}, "fastest": {}}
+    for back in range(COUNTRY_DAYS - 1, -1, -1):
+        day = days.shift(today, -back)
+        rows = hist.span_day(day, span)
+        per_day.append({"day": days.day_text(day), "n": len(rows)})
+        for hex_id, ts, *found in rows:
+            for kind, value in zip(best, found):
+                old = best[kind].get(hex_id)
+                if value is not None and (old is None or value > old[0]):
+                    best[kind][hex_id] = (value, ts)
+    records = {}
+    for kind, found in best.items():
+        top = heapq.nsmallest(RECORD_ROWS, found.items(),
+                              key=lambda kv: (-kv[1][0], kv[0]))
+        records[kind] = [_aircraft(
+            hist.ledger_row(hex_id) or (hex_id, ts, ts, "", "", "", 0, 0),
+            value=value, ts=ts) for hex_id, (value, ts) in top]
+    return per_day, records
+
+
+def country(code, now=None):
+    """What /api/country/<code> sends, but for the list of aircraft
+    (country_aircraft): one country's part of the ledger."""
+    now = time.time() if now is None else now
+    span = countries.SPANS[code]
+    types, codes = Counter(), Counter()
+    rows = list(historydb.history.ledger(span))
+    for row in rows:
+        if row[3]:
+            types[row[3]] += 1
+        op = operators.code(row[4])
+        if op:
+            codes[op] += 1
+    top_codes = dayreport._top(codes)
+    per_day, records = _country_days(span, now)
+    return {
+        "code": code, "name": countries.NAMES[code], "total": len(rows),
+        "military": sum(bool(row[6]) for row in rows),
+        "visits": sum(row[7] for row in rows),
+        "first_ts": min((row[1] for row in rows), default=None),
+        "distinct": {"types": len(types), "operators": len(codes)},
+        "top_airframes": [_aircraft(row) for row in heapq.nsmallest(
+            TOP_ROWS, rows, key=lambda row: (-row[7], row[0]))],
+        "top_types": dayreport._top(types),
+        "top_operators": dayreport._top(
+            codes, operators.names([e["key"] for e in top_codes])),
+        "per_day": per_day, "records": records}
+
+
+def country_aircraft(code, order, page):
+    """One page of a country's aircraft, by historydb's
+    LEDGER_ORDERS."""
+    return [_aircraft(row, first_ts=row[1], last_ts=row[2])
+            for row in historydb.history.ledger_page(
+                countries.SPANS[code], order, COUNTRY_ROWS,
+                (page - 1) * COUNTRY_ROWS)]
 
 
 def collection():
@@ -201,6 +289,7 @@ def profile(hex_id):
         live = hex_id in airspace.aircraft
     return _aircraft(
         row, first_ts=row[1], last_ts=row[2], op=code,
+        country_code=countries.CODES.get(countries.country_for_hex(hex_id)),
         op_name=operators.names([code]).get(code) if code else None,
         pa=planealert.plane_alert_lookup(hex_id), live=live,
         vehicle=hex_id in hist.ground_hexes(),
@@ -539,7 +628,7 @@ def year(yyyy):
         "totals": dict(sums), "months": monthly,
         "types": dayreport._top(types)[:YEAR_ROWS],
         "operators": dayreport._top(codes, names)[:YEAR_ROWS],
-        "countries": dayreport._top(nations)[:YEAR_ROWS],
+        "countries": dayreport._top_countries(nations)[:YEAR_ROWS],
         "records": _best(records),
         "picks": heapq.nsmallest(YEAR_PICKS, picks, key=lambda p: (
             -p["score"], p["day"]))}

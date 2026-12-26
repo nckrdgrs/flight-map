@@ -37,6 +37,11 @@ const PAGES = [
     "REG77DH8D12:0028", "ODD34A320Orbit720 degrees of turn", "33118-72%"]},
   {path: "/collection", nav: "Collection", expect: [
     "Caught 12 of 268 types", "Helicopters (0 of 43)", "DH8D1"]},
+  {path: "/country", nav: "Countries", expect: [
+    "United Kingdom", "GB", "Germany", "Canada"]},
+  {path: "/country/GB", nav: "Countries", expect: [
+    "United Kingdom (GB)", "Aircraft seen2", "Visits43", "G-SEED · A32042",
+    "38,000", "Aircraft (2)"]},
   {path: "/receiver", nav: "Receiver", expect: [
     "Record range423.4 nm", "SEED01B52423.4", "Highest: 540 messages/s",
     "Local receiver", "Dead sectors"]},
@@ -196,6 +201,46 @@ function expect(cond, msg) { if (!cond) throw new Error(msg); }
     const drawn = await page.locator(".type-icon").first().evaluate(
       n => getComputedStyle(n).maskImage);
     expect(/\/icons\/\w+\.svg/.test(drawn), "icon mask: " + drawn);
+  });
+
+  await check("countries lead to their aircraft", async () => {
+    await page.goto(BASE + "/stats");
+    await page.click('.bars a:text-is("United Kingdom")');
+    await page.waitForURL("**/country/GB");
+    await shows(["Aircraft (2)"]);
+    expect(!/N-SEED|D-SEED/.test(await page.textContent("#pageMain")),
+           "aircraft of other countries are listed");
+    await page.getByLabel("Order").selectOption("visits");
+    await page.waitForURL("**/country/GB?order=visits");
+    await shows(["Aircraft (2)"]);
+    await page.click("text=All countries");
+    await page.waitForURL("**/country");
+    await page.click('a:text-is("Germany")');
+    await page.waitForURL("**/country/DE");
+    await shows(["Germany (DE)", "D-SEED"]);
+    await page.goto(BASE + "/country/fr");
+    await shows(["France (FR)", "No aircraft of this country recorded yet."]);
+    await page.goto(BASE + "/country/xx");
+    await shows(["There is no country with the code XX."]);
+    await page.goto(BASE + "/aircraft/400001");
+    await page.click('a:text-is("United Kingdom")');
+    await page.waitForURL("**/country/GB");
+  });
+
+  await check("a long country list has pages", async () => {
+    await page.route("**/api/country/GB?*", async route => {
+      const response = await route.fetch(), data = await response.json();
+      return route.fulfill({response, json: {...data, total: 450}});
+    });
+    await page.goto(BASE + "/country/GB?order=visits");
+    await shows(["Page 1 of 3"]);
+    await page.click("text=Next →");
+    await page.waitForURL("**/country/GB?order=visits&page=2");
+    await shows(["Page 2 of 3", "No aircraft on this page."]);
+    await page.getByLabel("Order").selectOption("first");
+    await page.waitForURL("**/country/GB?order=first");
+    await shows(["Page 1 of 3"]);
+    await page.unroute("**/api/country/GB?*");
   });
 
   await check("coverage shows the period before and dead sectors", async () => {
