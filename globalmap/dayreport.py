@@ -265,6 +265,12 @@ def _top(counts, names=None):
     return out
 
 
+def _top_countries(counts):
+    """_top() with each country's code, for the link to its page."""
+    return [dict(e, code=countries.CODES[e["key"]])
+            if e["key"] in countries.CODES else e for e in _top(counts)]
+
+
 def _average(day):
     """Mean totals of the stored reports of the 7 days before."""
     reports = historydb.history.load_reports(days.shift(day, -7),
@@ -312,7 +318,7 @@ def payload(day, now=None):
     return dict(
         report,
         types=_top(report["types"]),
-        countries=_top(report["countries"]),
+        countries=_top_countries(report["countries"]),
         operators=_top(report["operators"], operators.names(top_codes)),
         distinct={"types": len(report["types"]),
                   "operators": len(report["operators"]),

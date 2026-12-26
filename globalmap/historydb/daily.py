@@ -19,6 +19,10 @@ FLUSH_S = 60     # buffer written this often
 PAIR_S = 300     # two readings this close confirm each other
 REBUILD_S = 3600   # a stored report is rebuilt at most this often
 GAP_S = 180      # samples further apart: the recorder was down
+# The addresses of a country; "~" ones are longer and not ICAO's.
+IN_SPAN = "hex BETWEEN ? AND ? AND length(hex)=6"
+LEDGER_ORDERS = {"last": "last_ts", "visits": "sightings",
+                 "first": "first_ts"}
 
 
 def _smaller(new, old):
@@ -386,15 +390,40 @@ class DailyMixin:
                     " GROUP BY 1 ORDER BY 1", (MAX_RANGE_NM, since))]
 
     # ---- all-time numbers (see insights.py) ----
-    def ledger(self):
+    def ledger(self, span=None):
         """Iterate over every aircraft ever seen (ground vehicles
         left out, as in all of these but ledger_row): (hex, first_ts,
-        last_ts, type, flight, reg, military, sightings)."""
+        last_ts, type, flight, reg, military, sightings). span:
+        only the addresses of one country (countries.SPANS)."""
         if not self.enabled:
             return iter(())
         return iter(self._reader().execute(
             "SELECT hex,first_ts,last_ts,type,flight,reg,military,"
-            "sightings FROM seen_aircraft WHERE " + NOT_GROUND))
+            "sightings FROM seen_aircraft WHERE " + NOT_GROUND
+            + (" AND " + IN_SPAN if span else ""), span or ()))
+
+    def ledger_page(self, span, order, limit, offset=0):
+        """Part of a country's ledger() rows, by one of
+        LEDGER_ORDERS."""
+        if not self.enabled:
+            return []
+        return self._reader().execute(
+            "SELECT hex,first_ts,last_ts,type,flight,reg,military,"
+            "sightings FROM seen_aircraft WHERE " + NOT_GROUND
+            + " AND " + IN_SPAN + " ORDER BY " + LEDGER_ORDERS[order]
+            + " DESC,hex LIMIT ? OFFSET ?",
+            (*span, int(limit), int(offset))).fetchall()
+
+    def span_day(self, day, span):
+        """A country's aircraft of one day: (hex, first_ts, max_nm,
+        max_alt, max_gs)."""
+        if not self.enabled:
+            return []
+        # One day at a time: the primary key then finds the span.
+        return self._reader().execute(
+            "SELECT hex,first_ts,max_nm,max_alt,max_gs"
+            " FROM day_aircraft WHERE day=? AND " + NOT_GROUND
+            + " AND " + IN_SPAN, (day, *span)).fetchall()
 
     def ledger_row(self, hex_id):
         """One aircraft's ledger() row, or None."""

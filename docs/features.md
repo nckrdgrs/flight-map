@@ -184,6 +184,11 @@ Ranges are always those of your own receivers.
   anomalies (orbits, aircraft off the usual corridors, lost GPS accuracy).
 - **Collection** (`/collection`) — 268 aircraft types by category, caught
   or missing, with the date of the first sighting.
+- **Countries** (`/country`, `/country/<code>`) — the countries of
+  registration, and for one of them (ISO code, e.g. `/country/GB`) every
+  aircraft seen, its most common airframes, types and operators, aircraft
+  per day and the records of the last 30 days. The country comes from the
+  ICAO address. Opened by the country names on the other pages.
 - **Receiver** (`/receiver`) — your own receiver: range, message rate and
   aircraft per day, the furthest aircraft, coverage by bearing with dead
   sectors, and the health of each source.

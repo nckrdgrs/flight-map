@@ -53,10 +53,12 @@ function barList(items) {
       el("span", {text: fmtCount(i.n)}));
   }));
 }
-/* items: [{key, n, name}] as the API sends top lists. */
+/* items: [{key, n, name, code}] as the API sends top lists; only
+   countries have a code. */
 function keyBars(items) {
   return items.length ? barList(items.map(i => ({
-    label: i.name ? i.name + " (" + i.key + ")" : i.key, n: i.n})))
+    label: i.name ? i.name + " (" + i.key + ")" : i.key, n: i.n,
+    href: i.code ? countryUrl(i.code) : null})))
     : note("None identified.");
 }
 function fmtCount(n) { return n == null ? "—" : n.toLocaleString(); }
@@ -86,11 +88,13 @@ function choice(label, options, value, onChange) {
 }
 /* Filters kept in the address, so a filtered page can be linked.
    filters: [{name, label, options}], the first option the default.
+   Any change leads back to the first page of a list.
    Returns {values: {name: value}, bar, href(changes)}. */
 function pageFilters(filters) {
   const query = new URLSearchParams(location.search);
   const href = changes => {
     const next = new URLSearchParams(query);
+    next.delete("page");
     for (const [name, value] of Object.entries(changes))
       if (value) next.set(name, value); else next.delete(name);
     return location.pathname + (next.size ? "?" + next : "");
@@ -109,6 +113,7 @@ function pageFilters(filters) {
 }
 function aircraftName(row) { return row.flight || row.r || row.hex; }
 function aircraftUrl(row) { return "/aircraft/" + encodeURIComponent(row.hex); }
+function countryUrl(code) { return "/country/" + code; }
 function aircraftLink(row) {
   return el("a", {href: aircraftUrl(row),
                   class: row.military ? "mil-text" : null,
@@ -169,7 +174,7 @@ function photoCard(row, caption) {
 
 Object.assign(globalThis, {
   el, note, section, tiles, table, barList, keyBars, fmtCount, fmtWhen, fmtDay,
-  fmtDate, fmtDayTime, fmtFeet, choice, pageFilters, aircraftUrl,
+  fmtDate, fmtDayTime, fmtFeet, choice, pageFilters, aircraftUrl, countryUrl,
   aircraftLink, photoCard,
 });
 })();

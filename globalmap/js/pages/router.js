@@ -2,7 +2,8 @@
 /* global $, schedule, setupScheduler, el, note, renderReport,
    renderStats, renderPatterns, renderCollection, renderAircraft,
    renderReceiver, renderMilitary, renderOverhead,
-   renderEmergencies, renderAirports, renderYear, renderVehicles */
+   renderEmergencies, renderAirports, renderYear, renderVehicles,
+   renderCountries, renderCountry */
 
 (() => {
 /* ---------- which page is this? ----------
@@ -25,6 +26,9 @@ const ROUTES = [
   {path: /^\/collection$/, title: "Collection",
    nav: {href: "/collection", label: "Collection"},
    render: () => renderCollection(), every: 0},
+  {path: /^\/country(?:\/([a-zA-Z]{2}))?$/, title: "Countries",
+   nav: {href: "/country", label: "Countries"},
+   render: m => m[1] ? renderCountry(m[1]) : renderCountries(), every: 0},
   {path: /^\/aircraft\/(~?[0-9a-zA-Z-]{1,16})$/, title: "Aircraft profile",
    nav: null, render: m => renderAircraft(m[1]), every: 0},
   {path: /^\/receiver$/, title: "Receiver",

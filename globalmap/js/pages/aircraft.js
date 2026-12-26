@@ -1,6 +1,7 @@
 "use strict";
 /* global getJSON, safeUrl, fmtNum, el, note, section, table, barList, fmtCount,
-   fmtWhen, fmtDayTime, fmtFeet, photoCard, HOURS, columnChart, createTrackMap */
+   fmtWhen, fmtDayTime, fmtFeet, photoCard, countryUrl, HOURS, columnChart,
+   createTrackMap */
 
 (() => {
 /* ---------- Aircraft profile: one airframe's whole record ---------- */
@@ -11,7 +12,9 @@ function header(data) {
   const facts = [
     ["Registration", data.r], ["Type", data.t], ["Hex", data.hex.toUpperCase()],
     ["Operator", data.op_name ? data.op_name + " (" + data.op + ")" : data.op],
-    ["Country", data.country], ["Military", data.military ? "yes" : null],
+    ["Country", data.country_code
+      ? el("a", {href: countryUrl(data.country_code), text: data.country}) : null],
+    ["Military", data.military ? "yes" : null],
     ["Plane-Alert", [pa.category, pa.operator, pa.type, ...(pa.tags || [])]
       .filter(Boolean).join(" · ")],
     ["First seen", fmtDayTime(data.first_ts)],
@@ -23,7 +26,7 @@ function header(data) {
     photoCard(data, data.t),
     el("div", null,
       el("table", null, el("tbody", null, facts.map(([name, value]) =>
-        el("tr", null, el("th", {scope: "row", text: name}), el("td", {text: value}))))),
+        el("tr", null, el("th", {scope: "row", text: name}), el("td", null, value))))),
       data.live ? el("p", null, el("a", {text: "Show on map",
         href: "/#sel=" + encodeURIComponent(data.hex)})) : null,
       link ? el("p", null, el("a", {href: link, target: "_blank", rel: "noopener",

@@ -100,6 +100,7 @@ class HandlerTest(unittest.TestCase):
                      "/stats", "/patterns", "/collection", "/receiver",
                      "/military", "/overhead", "/emergencies",
                      "/airports", "/year", "/year/2026",
+                     "/country", "/country/GB",
                      "/aircraft/abc123"):
             h = self.handler()
             h.route(path, {})

@@ -7,6 +7,7 @@ import urllib.parse
 
 import alerts
 import config
+import countries
 import dayreport
 import days
 import historydb
@@ -74,6 +75,31 @@ class PageRoutes:
             return
         self.send_json(net.cached("page-stats", insights.cache_s(),
                                   insights.stats))
+
+    def get_countries(self, path, qs):
+        # GET /api/countries
+        if not self._history_ready():
+            return
+        self.send_json(net.cached("countries", insights.cache_s(),
+                                  insights.all_countries))
+
+    def get_country(self, path, qs):
+        # GET /api/country/<code>?order=last|visits|first&page=1
+        if not self._history_ready():
+            return
+        code = path.rsplit("/", 1)[1].upper()
+        if code not in countries.NAMES:
+            self.send_json({"error": "unknown country code"}, 404)
+            return
+        order = _one_of(qs, "order", ("last", "visits", "first"))
+        page = qs.get("page", ["1"])[0]
+        if not re.fullmatch(r"[1-9][0-9]{0,5}", page):
+            raise ValueError("page")
+        data = net.cached("country-" + code, insights.cache_s(),
+                          lambda: insights.country(code))
+        self.send_json(dict(
+            data, page=int(page), page_rows=insights.COUNTRY_ROWS,
+            items=insights.country_aircraft(code, order, int(page))))
 
     def get_collection(self, path, qs):
         # GET /api/collection
